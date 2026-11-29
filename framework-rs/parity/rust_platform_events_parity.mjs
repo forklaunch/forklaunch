@@ -27,11 +27,12 @@ const actions=[
  ...[null,[],42,{feature:'email',type:'event'},{id:42,feature:'email',type:'event'},{id:'id',feature:42,type:'event'},{id:'id',feature:'email',type:42}].map(value=>action({body:JSON.stringify(value)})),
  malformed,malformed,
  action({body:JSON.stringify({...payload,data:{large:'x'.repeat(1024*1024)}}),stronger:true}),
- // Actual TS expires a nonce five minutes after receipt, permitting reuse of a
- // still-valid future-dated signature. Native keeps it through signed expiry.
+ // Both runtimes reject reuse of a future-dated signature inside its window
+ // (TypeScript since #529). At the last instant the signature is still fresh,
+ // actual TS has let the nonce go and accepts the reuse; native still holds it.
  action({timestamp:now+300000,nonce:'future-boundary'}),
  action({timestamp:now+300000,nonce:'future-window'}),
- action({timestamp:now+300000,nonce:'future-window',now:now+300001,stronger:true}),
+ action({timestamp:now+300000,nonce:'future-window',now:now+300001}),
  action({timestamp:now+300000,nonce:'future-boundary',now:now+600000,stronger:true}),
 ];
 const expected=actions.map(action=>{try{return {ok:verifyPlatformEvent({method:action.method,path:action.path,headers:{authorization:action.authorization},body:action.body},{hmacKey:secret,now:()=>action.now})};}catch{return {error:true};}});
@@ -46,4 +47,4 @@ for(let i=0;i<actions.length;i++){
 }
 assert.equal(actual.concurrentWinners,1);assert.equal(actual.boundedInclusiveExpiry,true);assert.equal(actual.redactedConfiguration,true);
 for(const result of actual.results.filter(result=>result.error))assert.doesNotMatch(JSON.stringify(result),/instance-secret-fixture|message_fixture|Unicode/);
-console.log(`PASS ${actions.length} actual TypeScript/native platform-event cases: exact bytes, shape, method/path/key binding, skew boundaries, replay, malformed delivery and event-ID redelivery; native additionally bounds bodies/nonces, rejects future-window replay and has one concurrent claim winner`);
+console.log(`PASS ${actions.length} actual TypeScript/native platform-event cases: exact bytes, shape, method/path/key binding, skew boundaries, replay, malformed delivery and event-ID redelivery; native additionally bounds bodies/nonces, rejects replay at the end of a future-dated window and has one concurrent claim winner`);
