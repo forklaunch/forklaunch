@@ -1072,6 +1072,7 @@ const serviceDependencies = runtimeDependencies.chain({
             "S3_SECRET_ACCESS_KEY",
             "S3_URL",
             "S3_PREFIX",
+            "S3_PRESIGN_ROLE_ARN",
         ] {
             let at = transformed_code.find(&format!("{key}: {{")).expect(key);
             assert!(
@@ -1081,6 +1082,8 @@ const serviceDependencies = runtimeDependencies.chain({
         }
         assert!(transformed_code.contains("prefix: S3_PREFIX"));
         assert!(transformed_code.contains("maxUploadSeconds: S3_PRESIGN_MAX_UPLOAD_SECONDS"));
+        // Links are signed by the platform's narrow presign role when it is set.
+        assert!(transformed_code.contains("presignRoleArn: S3_PRESIGN_ROLE_ARN"));
         assert!(!transformed_code.contains("credentials: {"));
     }
 

@@ -1530,8 +1530,9 @@ export const createDependencyContainer = (envFilePath: string) => ({
             added.contains("  S3_BUCKET: {\n    lifetime: Lifetime.Singleton,\n    type: string,")
         );
         assert!(added.contains(
-            "    value: Number(getEnvVar('S3_PRESIGN_MAX_DOWNLOAD_SECONDS')) || undefined\n  }\n});"
+            "    value: Number(getEnvVar('S3_PRESIGN_MAX_DOWNLOAD_SECONDS')) || undefined\n  },\n  S3_PRESIGN_ROLE_ARN: {"
         ));
+        assert!(added.contains("    value: getEnvVar('S3_PRESIGN_ROLE_ARN')\n  }\n});"));
         assert!(added.contains(
             "  ObjectStore: {\n    lifetime: Lifetime.Singleton,\n    type: S3ObjectStore,"
         ));
@@ -1565,7 +1566,8 @@ export const createDependencyContainer = (envFilePath: string) => ({
                 "S3_BUCKET",
                 "S3_PREFIX",
                 "S3_PRESIGN_MAX_UPLOAD_SECONDS",
-                "S3_PRESIGN_MAX_DOWNLOAD_SECONDS"
+                "S3_PRESIGN_MAX_DOWNLOAD_SECONDS",
+                "S3_PRESIGN_ROLE_ARN"
             ]
         );
         let added = add_to_registrations(REGISTRATIONS, &Infrastructure::S3, "hv").unwrap();

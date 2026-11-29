@@ -353,7 +353,7 @@ pub(crate) const WORKER_KAFKA_VERSION: &str = "~2.0.0";
 // @forklaunch/infrastructure-redis
 pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.5.0";
 // @forklaunch/infrastructure-s3
-pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.5.5";
+pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.6.0";
 // @forklaunch/interfaces-billing
 pub(crate) const BILLING_INTERFACES_VERSION: &str = "~2.0.0";
 // @forklaunch/interfaces-ecommerce
