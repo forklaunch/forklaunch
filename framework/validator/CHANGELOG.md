@@ -1,5 +1,12 @@
 # @forklaunch/validator
 
+## 1.3.1
+
+### Patch Changes
+
+- Updated dependencies
+  - @forklaunch/common@2.0.0
+
 ## 1.3.0
 
 ### Minor Changes

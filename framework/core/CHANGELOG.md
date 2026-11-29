@@ -1,5 +1,56 @@
 # @forklaunch/core
 
+## 4.1.1
+
+### Patch Changes
+
+- 8c17154: Retention enforcement now actually runs, and its one-shot process always exits.
+
+  - Fix forklaunch#197: the compliance, retention and user-id registries and the encryption tenant context/encryptor now live on `globalThis` (`Symbol.for` keys). With `--no-splitting` the `persistence` and `services` bundles each inlined their own copy, so `RetentionService` (services) never saw policies registered by `defineComplianceEntity` (persistence) and every run reported "No retention policies registered". The tenant bound by `withEncryptionContext` in services was also invisible to encrypted columns in persistence.
+  - `runRetentionEnforcement` exits on success (0), on enforcement errors or a thrown error (1), and after a 30-minute watchdog (2). It takes optional `{ close, timeoutMs, closeTimeoutMs }`; `close` (e.g. the ORM) is bounded at 5 seconds and never blocks the exit.
+
+- `safeStringify` now JSON-encodes strings (`safeStringify('123')` is `'"123"'`)
+  instead of returning them as-is, so `safeParse(safeStringify(s))` gives back the
+  same string. Before, a string that looked like a number, boolean or JSON came
+  back as that type; Redis cache values were affected.
+
+  New `toPlainString` for headers, form fields and query values, where a string
+  should stay unquoted. The express and hyper-express `setHeader` wrappers, the
+  universal SDK and the MCP generator use it, so header, form and query values
+  are unchanged on the wire. Mixed-type enum columns keep storing strings
+  unquoted, so existing rows still match queries.
+
+  Two outputs do change for strings:
+  - A string passed as `body.json` to the universal SDK is now sent as a JSON
+    string (quoted). If you were passing pre-serialized JSON text, pass the
+    object instead, or it is encoded twice.
+  - An MCP tool whose JSON response is a top-level string now shows it quoted,
+    as the Rust MCP server already did.
+
+  Cached string values written before this change were stored unquoted. They
+  still read back, but one that looks like JSON (`'123'`) reads as that type
+  until it is written again. The Rust `JsonRecordCodec` in TypeScript-compatible
+  mode now also writes strings as JSON, so both sides agree.
+
+  hyper-express `setHeader` changes for arrays and newlines, to match express:
+  - An array value is now sent as one header line per item instead of one value
+    joined with `\n`.
+  - A header value containing CR, LF or NUL now throws a `TypeError` instead of
+    being written to the response, where it could add headers of its own.
+
+  If you call `safeStringify` on a string and expect the raw string back, switch
+  to `toPlainString`.
+
+  This is a major version of `@forklaunch/common` so that already published
+  packages, which depend on `@forklaunch/common` `^1`, keep the old
+  `safeStringify`. Their code still passes header, query and enum values through
+  it and would send them quoted. Every package that depends on common is released
+  with this change and depends on `^2`.
+
+- Updated dependencies
+  - @forklaunch/common@2.0.0
+  - @forklaunch/validator@1.3.1
+
 ## 4.1.0
 
 ### Minor Changes

@@ -1,5 +1,14 @@
 # @forklaunch/infrastructure-redis
 
+## 1.5.1
+
+### Patch Changes
+
+- Updated dependencies [8c17154]
+- Updated dependencies
+  - @forklaunch/core@4.1.1
+  - @forklaunch/common@2.0.0
+
 ## 1.5.0
 
 ### Minor Changes
