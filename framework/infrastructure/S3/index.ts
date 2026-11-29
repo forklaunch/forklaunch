@@ -110,6 +110,12 @@ const DEFAULT_MAX_DOWNLOAD_SECONDS = 300;
 const PRESIGN_SESSION_SECONDS = 3600;
 /** A link must expire at least this long before the credentials that signed it. */
 const PRESIGN_CREDENTIAL_MARGIN_SECONDS = 60;
+/**
+ * After a failed AssumeRole, links are signed with the store's own
+ * credentials for this long before the role is tried again, so an
+ * unreachable STS (no endpoint, no route) does not slow every link.
+ */
+const PRESIGN_ROLE_RETRY_SECONDS = 300;
 
 interface PresignCredentials {
   accessKeyId: string;
@@ -176,6 +182,7 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
   private presigner?: S3Client;
   private presignCredentials?: PresignCredentials;
   private presignRefresh?: Promise<PresignCredentials>;
+  private presignRoleRetryAt = 0;
 
   constructor(
     private openTelemetryCollector: OpenTelemetryCollector<MetricsDefinition>,
@@ -254,7 +261,10 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
   private async assumePresignRole(): Promise<PresignCredentials> {
     if (!this.sts) {
       const region = this.presigner?.config.region;
-      this.sts = new STSClient(region ? { region } : {});
+      this.sts = new STSClient({
+        ...(region ? { region } : {}),
+        maxAttempts: 2
+      });
     }
     const result = await this.sts.send(
       new AssumeRoleCommand({
@@ -286,13 +296,14 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
    * when one is configured and reachable, otherwise this store's own.
    */
   private async signerFor(lifetime: number): Promise<S3Client> {
-    if (!this.presigner) return this.s3;
+    if (!this.presigner || Date.now() < this.presignRoleRetryAt) return this.s3;
     try {
       await this.signingCredentials(lifetime);
       return this.presigner;
     } catch (error) {
+      this.presignRoleRetryAt = Date.now() + PRESIGN_ROLE_RETRY_SECONDS * 1000;
       this.openTelemetryCollector.warn(
-        '[S3ObjectStore] Could not assume the presign role; signing with the service credentials instead',
+        `[S3ObjectStore] Could not assume the presign role; signing with the service credentials for the next ${PRESIGN_ROLE_RETRY_SECONDS}s`,
         {
           presignRoleArn: this.presignRoleArn,
           error: error instanceof Error ? error.message : String(error)

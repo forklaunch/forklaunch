@@ -146,6 +146,32 @@ describe('presigned links signed by the presign role', () => {
     );
   });
 
+  it('stops trying the role for a while after it fails, then tries again', async () => {
+    const stub = sts([
+      () => {
+        throw new Error('connect ETIMEDOUT');
+      },
+      () => credentials(SIGNER_KEY, 3600)
+    ]);
+    const { store, warn } = makeStore({
+      presignRoleArn: ROLE,
+      stsClient: stub
+    });
+    vi.useFakeTimers({ now: new Date(), toFake: ['Date'] });
+    try {
+      expect(await store.presignDownload('a')).toContain(SERVICE_KEY);
+      expect(await store.presignDownload('b')).toContain(SERVICE_KEY);
+      // One attempt and one warning, not one per link.
+      expect(stub.calls).toHaveLength(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 301_000);
+      expect(await store.presignDownload('c')).toContain(SIGNER_KEY);
+      expect(stub.calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('signs with the service credentials when no role is configured', async () => {
     const stub = sts([() => credentials(SIGNER_KEY, 3600)]);
     const { store } = makeStore({ stsClient: stub });

@@ -150,10 +150,15 @@ impl AwsS3ObjectStore {
         lifetime: Duration,
     ) -> FrameworkResult<(url::Url, Credentials)> {
         let mut last = signing_error();
-        for client in self.signing_clients() {
+        for (client, is_presigner) in self.signing_clients() {
             match self.resolve_post_signer_with(client, now, lifetime).await {
                 Ok(resolved) => return Ok(resolved),
-                Err(failure) => last = failure,
+                Err(failure) => {
+                    if is_presigner {
+                        self.presigner_failed();
+                    }
+                    last = failure;
+                }
             }
         }
         Err(last)
@@ -658,6 +663,44 @@ mod tests {
                 ),
             ))
         }
+    }
+
+    #[derive(Debug)]
+    struct CountingFailure(Arc<AtomicUsize>);
+    impl ProvideCredentials for CountingFailure {
+        fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+        where
+            Self: 'a,
+        {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            future::ProvideCredentials::ready(Err(
+                aws_credential_types::provider::error::CredentialsError::not_loaded(
+                    "sts unreachable",
+                ),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_presign_client_is_skipped_for_a_while() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let store = store(credentials(), "http://127.0.0.1:9")
+            .with_presign_client(signer_client(CountingFailure(Arc::clone(&attempts))));
+        for _ in 0..3 {
+            let grant = store.presign_upload("valid", &options()).await.unwrap();
+            assert!(grant.fields["x-amz-credential"].starts_with("post-test-access/"));
+        }
+        let tried = attempts.load(Ordering::SeqCst);
+        assert!(tried >= 1);
+        store
+            .presign_download("valid", &crate::aws::PresignDownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            tried,
+            "retried within the back-off"
+        );
     }
 
     #[tokio::test]
