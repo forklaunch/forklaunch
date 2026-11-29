@@ -6,6 +6,7 @@
   "linked": [],
   "access": "restricted",
   "baseBranch": "main",
+  "format": "prettier",
   "updateInternalDependencies": "patch",
   "ignore": [
     "@forklaunch/blueprint-billing-base",
