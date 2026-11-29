@@ -30,6 +30,7 @@ import {
   type PresignedPostOptions
 } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts';
 import { Readable } from 'stream';
 
 // v4 is the randomized, stamped envelope native (Rust) writers produce.
@@ -76,6 +77,22 @@ interface S3ObjectStoreOptions {
    * Defaults: 900 for uploads, 300 for downloads.
    */
   presignLimits?: { maxUploadSeconds?: number; maxDownloadSeconds?: number };
+  /**
+   * A role whose short-lived credentials sign presigned links
+   * (`S3_PRESIGN_ROLE_ARN`, set by the platform). It may only read and write
+   * objects in this bucket, so a leaked link grants nothing else, and links a
+   * browser uses from outside AWS are no longer signed with the service's own
+   * runtime credentials (which GuardDuty rightly treats as a theft signal).
+   *
+   * Unset (local development, MinIO, or an older platform): links are signed
+   * with the client's own credentials, as before. If assuming the role fails,
+   * the store logs a warning and falls back to the same.
+   */
+  presignRoleArn?: string;
+  /** Session name for the signing role, shown in CloudTrail. */
+  presignSessionName?: string;
+  /** STS client used to assume `presignRoleArn`. Injected in tests. */
+  stsClient?: STSClient;
 }
 
 /** A file body: bytes, text or a stream (streams upload in parts). */
@@ -89,6 +106,17 @@ export type {
 
 const DEFAULT_MAX_UPLOAD_SECONDS = 900;
 const DEFAULT_MAX_DOWNLOAD_SECONDS = 300;
+/** IAM's ceiling for a role session reached by AssumeRole: one hour. */
+const PRESIGN_SESSION_SECONDS = 3600;
+/** A link must expire at least this long before the credentials that signed it. */
+const PRESIGN_CREDENTIAL_MARGIN_SECONDS = 60;
+
+interface PresignCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+  expiration: Date;
+}
 
 /**
  * S3 client configuration from the usual environment variables.
@@ -142,6 +170,12 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
   private createBucketIfMissing: boolean;
   private maxUploadSeconds: number;
   private maxDownloadSeconds: number;
+  private presignRoleArn?: string;
+  private presignSessionName: string;
+  private sts?: STSClient;
+  private presigner?: S3Client;
+  private presignCredentials?: PresignCredentials;
+  private presignRefresh?: Promise<PresignCredentials>;
 
   constructor(
     private openTelemetryCollector: OpenTelemetryCollector<MetricsDefinition>,
@@ -164,6 +198,108 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
       options.presignLimits?.maxDownloadSeconds,
       DEFAULT_MAX_DOWNLOAD_SECONDS
     );
+    this.presignSessionName = (
+      options.presignSessionName || 'forklaunch-presign'
+    ).slice(0, 64);
+    // A custom endpoint is MinIO or another S3-compatible store: there is no
+    // STS there, so a configured role is ignored rather than failing locally.
+    if (options.presignRoleArn && !options.clientConfig?.endpoint) {
+      this.presignRoleArn = options.presignRoleArn;
+      this.sts = options.stsClient;
+      const baseConfig = { ...(options.clientConfig ?? {}) };
+      delete baseConfig.credentials;
+      this.presigner = new S3Client({
+        ...baseConfig,
+        ...(baseConfig.region
+          ? {}
+          : options.client
+            ? { region: options.client.config.region }
+            : {}),
+        credentials: async () => {
+          if (!this.presignCredentials) {
+            throw new Error('presign credentials were not resolved');
+          }
+          return this.presignCredentials;
+        }
+      });
+    }
+  }
+
+  /**
+   * Credentials of the signing role, valid for at least `lifetime` more
+   * seconds. Refreshed (one AssumeRole in flight at a time) when the cached
+   * session would expire before a link signed now.
+   */
+  private async signingCredentials(
+    lifetime: number
+  ): Promise<PresignCredentials> {
+    const needed =
+      Date.now() + (lifetime + PRESIGN_CREDENTIAL_MARGIN_SECONDS) * 1000;
+    const cached = this.presignCredentials;
+    if (cached && cached.expiration.getTime() > needed) return cached;
+    if (!this.presignRefresh) {
+      this.presignRefresh = this.assumePresignRole().finally(() => {
+        this.presignRefresh = undefined;
+      });
+    }
+    const fresh = await this.presignRefresh;
+    if (fresh.expiration.getTime() <= needed) {
+      throw new Error(
+        `Presign role session ends before a ${lifetime}s link would expire`
+      );
+    }
+    return fresh;
+  }
+
+  private async assumePresignRole(): Promise<PresignCredentials> {
+    if (!this.sts) {
+      const region = this.presigner?.config.region;
+      this.sts = new STSClient(region ? { region } : {});
+    }
+    const result = await this.sts.send(
+      new AssumeRoleCommand({
+        RoleArn: this.presignRoleArn,
+        RoleSessionName: this.presignSessionName,
+        DurationSeconds: PRESIGN_SESSION_SECONDS
+      })
+    );
+    const c = result.Credentials;
+    if (
+      !c?.AccessKeyId ||
+      !c.SecretAccessKey ||
+      !c.SessionToken ||
+      !c.Expiration
+    ) {
+      throw new Error('AssumeRole returned no credentials');
+    }
+    this.presignCredentials = {
+      accessKeyId: c.AccessKeyId,
+      secretAccessKey: c.SecretAccessKey,
+      sessionToken: c.SessionToken,
+      expiration: new Date(c.Expiration)
+    };
+    return this.presignCredentials;
+  }
+
+  /**
+   * The client that signs a link of `lifetime` seconds: the signing role's
+   * when one is configured and reachable, otherwise this store's own.
+   */
+  private async signerFor(lifetime: number): Promise<S3Client> {
+    if (!this.presigner) return this.s3;
+    try {
+      await this.signingCredentials(lifetime);
+      return this.presigner;
+    } catch (error) {
+      this.openTelemetryCollector.warn(
+        '[S3ObjectStore] Could not assume the presign role; signing with the service credentials instead',
+        {
+          presignRoleArn: this.presignRoleArn,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      );
+      return this.s3;
+    }
   }
 
   /** The full object key for a key relative to this store. */
@@ -389,7 +525,10 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
       Fields: { 'Content-Type': options.contentType },
       Expires: expires
     };
-    const { url, fields } = await createPresignedPost(this.s3, post);
+    const { url, fields } = await createPresignedPost(
+      await this.signerFor(expires),
+      post
+    );
     return {
       url,
       fields,
@@ -409,7 +548,7 @@ export class S3ObjectStore implements ObjectStore<S3Client> {
       'download'
     );
     return getSignedUrl(
-      this.s3,
+      await this.signerFor(expiresIn),
       new GetObjectCommand({
         Bucket: this.bucket,
         Key: this.key(objectKey),

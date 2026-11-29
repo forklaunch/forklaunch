@@ -59,6 +59,11 @@ pub struct ObjectPage {
 #[derive(Debug, Clone)]
 pub struct AwsS3ObjectStore {
     client: Client,
+    /// Signs presigned links when set: a client whose credentials come from a
+    /// narrow role that may only read and write this bucket's objects. Links a
+    /// browser uses from outside AWS then never carry the service's own runtime
+    /// credentials. Every other operation keeps using `client`.
+    presigner: Option<Client>,
     config: S3ObjectStoreConfig,
     options: AwsS3Options,
 }
@@ -97,9 +102,24 @@ impl AwsS3ObjectStore {
         }
         Ok(Self {
             client,
+            presigner: None,
             config,
             options,
         })
+    }
+
+    /// Sign presigned links with `client` instead of the store's own client.
+    /// If signing with it fails, a link is signed with the store's client, as
+    /// before this option existed.
+    #[must_use]
+    pub fn with_presign_client(mut self, client: Client) -> Self {
+        self.presigner = Some(client);
+        self
+    }
+
+    /// The clients to try, in order, for signing one link.
+    pub(crate) fn signing_clients(&self) -> impl Iterator<Item = &Client> {
+        self.presigner.iter().chain(std::iter::once(&self.client))
     }
 
     #[must_use]
@@ -214,27 +234,27 @@ impl AwsS3ObjectStore {
                     "download lifetime must be whole positive seconds within its configured cap",
                 ));
             }
-            let mut request = self
-                .client
-                .get_object()
-                .bucket(&self.config.bucket)
-                .key(wire);
-            if let Some(filename) = options.filename.as_deref().filter(|name| !name.is_empty()) {
-                if filename.len() > 1024 {
-                    return Err(error(
-                        "s3_presign_invalid",
-                        "download filename exceeds 1024 UTF-8 bytes",
-                    ));
-                }
-                request = request.response_content_disposition(content_disposition(filename));
+            let filename = options.filename.as_deref().filter(|name| !name.is_empty());
+            if filename.is_some_and(|name| name.len() > 1024) {
+                return Err(error(
+                    "s3_presign_invalid",
+                    "download filename exceeds 1024 UTF-8 bytes",
+                ));
             }
-            let signing = PresigningConfig::expires_in(lifetime)
-                .map_err(|_| error("s3_presign_invalid", "invalid download lifetime"))?;
-            let signed = request
-                .presigned(signing)
-                .await
-                .map_err(|_| request_error())?;
-            Ok(signed.uri().to_owned())
+            let mut last = request_error();
+            for client in self.signing_clients() {
+                let mut request = client.get_object().bucket(&self.config.bucket).key(&wire);
+                if let Some(filename) = filename {
+                    request = request.response_content_disposition(content_disposition(filename));
+                }
+                let signing = PresigningConfig::expires_in(lifetime)
+                    .map_err(|_| error("s3_presign_invalid", "invalid download lifetime"))?;
+                match request.presigned(signing).await {
+                    Ok(signed) => return Ok(signed.uri().to_owned()),
+                    Err(_) => last = request_error(),
+                }
+            }
+            Err(last)
         })
         .await
     }

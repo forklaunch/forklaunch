@@ -149,6 +149,22 @@ impl AwsS3ObjectStore {
         now: SystemTime,
         lifetime: Duration,
     ) -> FrameworkResult<(url::Url, Credentials)> {
+        let mut last = signing_error();
+        for client in self.signing_clients() {
+            match self.resolve_post_signer_with(client, now, lifetime).await {
+                Ok(resolved) => return Ok(resolved),
+                Err(failure) => last = failure,
+            }
+        }
+        Err(last)
+    }
+
+    async fn resolve_post_signer_with(
+        &self,
+        client: &aws_sdk_s3::Client,
+        now: SystemTime,
+        lifetime: Duration,
+    ) -> FrameworkResult<(url::Url, Credentials)> {
         const SENTINEL: &str = "__forklaunch_post_endpoint__";
         // Let the official endpoint/signing resolver choose the bucket URL
         // and credential scope. Capture the very identity used for signing
@@ -160,8 +176,7 @@ impl AwsS3ObjectStore {
             .build()
             .map_err(|_| signing_error())?;
         let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let inner = self
-            .client
+        let inner = client
             .config()
             .auth_schemes()
             .find(|scheme| scheme.scheme_id().inner() == "aws.auth#sigv4")
@@ -170,8 +185,7 @@ impl AwsS3ObjectStore {
                     aws_runtime::auth::sigv4::SigV4AuthScheme::new(),
                 )
             });
-        let resolved = self
-            .client
+        let resolved = client
             .get_object()
             .bucket(&self.config.bucket)
             .key(SENTINEL)
@@ -591,6 +605,94 @@ mod tests {
                     .code(),
                 "s3_presign_invalid"
             );
+        }
+    }
+
+    fn signer_client(provider: impl ProvideCredentials + 'static) -> Client {
+        Client::from_conf(
+            aws_sdk_s3::Config::builder()
+                .region(Region::new("us-east-1"))
+                .credentials_provider(provider)
+                .endpoint_url("http://127.0.0.1:9")
+                .force_path_style(true)
+                .retry_config(RetryConfig::disabled())
+                .behavior_version_latest()
+                .build(),
+        )
+    }
+    fn signer_credentials() -> Credentials {
+        Credentials::new(
+            "presign-role-access",
+            "presign-role-secret-only",
+            Some("presign-role-token".into()),
+            Some(SystemTime::now() + Duration::from_secs(3600)),
+            "presign-role",
+        )
+    }
+
+    #[tokio::test]
+    async fn a_presign_client_signs_upload_forms_and_downloads() {
+        let store = store(credentials(), "http://127.0.0.1:9")
+            .with_presign_client(signer_client(signer_credentials()));
+        let grant = store.presign_upload("valid", &options()).await.unwrap();
+        assert!(grant.fields["x-amz-credential"].starts_with("presign-role-access/"));
+        assert_eq!(grant.fields["x-amz-security-token"], "presign-role-token");
+        let link = store
+            .presign_download("valid", &crate::aws::PresignDownloadOptions::default())
+            .await
+            .unwrap();
+        assert!(link.contains("presign-role-access"));
+        assert!(!link.contains("post-test-access"));
+    }
+
+    #[derive(Debug)]
+    struct FailingProvider;
+    impl ProvideCredentials for FailingProvider {
+        fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+        where
+            Self: 'a,
+        {
+            future::ProvideCredentials::ready(Err(
+                aws_credential_types::provider::error::CredentialsError::not_loaded(
+                    "role cannot be assumed",
+                ),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_presign_client_falls_back_to_the_store_client() {
+        let store = store(credentials(), "http://127.0.0.1:9")
+            .with_presign_client(signer_client(FailingProvider));
+        let grant = store.presign_upload("valid", &options()).await.unwrap();
+        assert!(grant.fields["x-amz-credential"].starts_with("post-test-access/"));
+        let link = store
+            .presign_download("valid", &crate::aws::PresignDownloadOptions::default())
+            .await
+            .unwrap();
+        assert!(link.contains("post-test-access"));
+    }
+
+    #[test]
+    fn the_presign_role_is_read_from_the_environment() {
+        let vars = |role: Option<&'static str>| {
+            move |name: &str| match name {
+                "S3_BUCKET" => Some("bucket".to_owned()),
+                "S3_PRESIGN_ROLE_ARN" => role.map(str::to_owned),
+                _ => None,
+            }
+        };
+        let set = crate::aws::environment::S3Environment::from_vars(vars(Some(
+            "  arn:aws:iam::111111111111:role/bucket-presign  ",
+        )))
+        .unwrap();
+        assert_eq!(
+            set.presign_role_arn(),
+            Some("arn:aws:iam::111111111111:role/bucket-presign")
+        );
+        for unset in [None, Some(""), Some("   ")] {
+            let env = crate::aws::environment::S3Environment::from_vars(vars(unset)).unwrap();
+            assert_eq!(env.presign_role_arn(), None);
         }
     }
 }
