@@ -48,8 +48,8 @@
     "test": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "@forklaunch/common": "^1.2.32",
-    "@mikro-orm/core": "7.2.10"
+    "@forklaunch/common": "^2.0.0",
+    "@mikro-orm/core": "7.2.13"
   },
   "devDependencies": {
     "depcheck": "^1.4.7",
