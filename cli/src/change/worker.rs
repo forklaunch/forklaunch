@@ -299,7 +299,9 @@ fn change_type(
                 project_package_json,
                 &manifest_data.runtime.parse()?,
                 true,
-            );
+                base_path,
+                rendered_templates_cache,
+            )?;
 
             rendered_templates_cache.insert(
                 base_path.join("mikro-orm.config.ts").to_string_lossy(),

@@ -16,6 +16,24 @@ const BUILD_TOOL: &str = "/forklaunch/production-build.mjs";
 const BUILD_PLAN: &str = "/forklaunch/production.json";
 const PRODUCTION_BUILD_SOURCE: &str = include_str!("typescript_image/production_build.mjs");
 
+/// The daily retention script, relative to a service package.
+const RETENTION_SOURCE: &str = "scripts/enforce-retention.ts";
+
+/// Points the image's `retention:enforce` script at the bundled retention run.
+///
+/// The platform's schedule starts the daily data-retention job by overriding
+/// the container command with `cd <service> && <pm> run retention:enforce`.
+/// In the source tree that script is `pnpm tsx scripts/enforce-retention.ts`
+/// (or `bun run …`), which cannot run in the production image: it has no tsx
+/// and no TypeScript sources. Only the copy inside the image changes; the
+/// repository keeps the development script.
+fn retention_script_rewrite(runtime: &str, relative: &str) -> String {
+    let script = format!("{runtime} --enable-source-maps production/retention.mjs");
+    format!(
+        "RUN {runtime} -e \"const fs=require('fs');const f='/out/{relative}/package.json';const p=JSON.parse(fs.readFileSync(f,'utf8'));p.scripts={{...p.scripts,'retention:enforce':'{script}'}};fs.writeFileSync(f,JSON.stringify(p,null,2)+'\\\\n')\"\n"
+    )
+}
+
 /// `build:production` scripts earlier CLI builds wrote before the bundler moved
 /// into the generated Dockerfile; they are removed when the image regenerates.
 fn retired_production_script(script: &str) -> bool {
@@ -668,6 +686,12 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
         if !entries.contains(&json!(entry)) {
             entries.push(json!(entry));
         }
+        // The daily retention run is a process of its own: the platform's
+        // schedule starts it as `<pm> run retention:enforce`, which the image
+        // points at this bundle (see RETENTION_SCRIPT below).
+        if path.join(RETENTION_SOURCE).is_file() && !entries.contains(&json!("retention")) {
+            entries.push(json!("retention"));
+        }
         // A fresh service may not have created its first migration directory yet.
         // Its database contract still owns a migration process (initially a no-op).
         if let Some(database) = manifest
@@ -1054,6 +1078,24 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
         docker.push_str(
             "RUN cd /out && bun install --production --frozen-lockfile --ignore-scripts\n",
         );
+    }
+    for project in projects.values() {
+        if project["entries"]
+            .as_array()
+            .is_some_and(|entries| entries.contains(&json!("retention")))
+        {
+            let directory = project["directory"].as_str().unwrap();
+            let relative = if bun {
+                packages[project["package"].as_str().unwrap()]
+                    .0
+                    .strip_prefix(&workspace)?
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                directory.to_owned()
+            };
+            docker.push_str(&retention_script_rewrite(runtime, &relative));
+        }
     }
     let has_ca_bundle = workspace
         .join("core/certs/aws-rds-global-bundle.pem")
@@ -1828,6 +1870,112 @@ mod tests {
         )
         .unwrap();
         assert!(preflight(root.path()).is_err());
+    }
+
+    #[test]
+    fn retention_script_runs_from_the_image_under_the_platform_schedule() {
+        let root = fixture();
+        let api = root.path().join("modules/api");
+        create_dir_all(api.join("scripts")).unwrap();
+        write(api.join("scripts/enforce-retention.ts"), "export {};\n").unwrap();
+        reconcile(root.path()).unwrap();
+        let docker = read_to_string(root.path().join("Dockerfile.typescript")).unwrap();
+
+        // The bundler builds production/retention.mjs for api (and only api).
+        let plan_start = docker
+            .find(&format!("COPY <<\"FORKLAUNCH_EOF\" {BUILD_PLAN}\n"))
+            .unwrap();
+        let plan_text = &docker[plan_start..];
+        let plan_text = &plan_text
+            [plan_text.find('\n').unwrap() + 1..plan_text.find("FORKLAUNCH_EOF\n").unwrap()];
+        let plan: JsonValue = serde_json::from_str(plan_text).unwrap();
+        let processes = plan["processes"].as_array().unwrap();
+        let entries = |directory: &str| {
+            processes
+                .iter()
+                .find(|process| process["directory"] == directory)
+                .unwrap()["entries"]
+                .clone()
+        };
+        assert!(
+            entries("api")
+                .as_array()
+                .unwrap()
+                .contains(&json!("retention"))
+        );
+        assert!(
+            !entries("jobs")
+                .as_array()
+                .unwrap()
+                .contains(&json!("retention"))
+        );
+        assert!(PRODUCTION_BUILD_SOURCE.contains("retention: 'scripts/enforce-retention.js'"));
+
+        // The schedule runs `cd api && pnpm run retention:enforce`: inside the
+        // image that script must start the bundle, not `pnpm tsx`.
+        let rewrite = retention_script_rewrite("node", "api");
+        assert!(docker.contains(&rewrite), "{docker}");
+        assert!(docker.find(&rewrite).unwrap() > docker.find("--prod deploy").unwrap());
+        assert!(
+            rewrite.contains(
+                "'retention:enforce':'node --enable-source-maps production/retention.mjs'"
+            )
+        );
+        assert!(rewrite.contains("/out/api/package.json"));
+        assert_eq!(docker.matches("'retention:enforce'").count(), 1);
+
+        // The repository keeps its development script; the package gains the
+        // production entry the other processes have.
+        let package: JsonValue =
+            serde_json::from_str(&read_to_string(api.join("package.json")).unwrap()).unwrap();
+        assert_eq!(
+            package["scripts"]["start:production:retention"],
+            "node --enable-source-maps production/retention.mjs"
+        );
+
+        // Regenerating is stable.
+        reconcile(root.path()).unwrap();
+        assert_eq!(
+            read_to_string(root.path().join("Dockerfile.typescript")).unwrap(),
+            docker
+        );
+    }
+
+    #[test]
+    fn retention_rewrite_writes_valid_javascript_for_the_image() {
+        let rewrite = retention_script_rewrite("node", "api");
+        let body = rewrite
+            .strip_prefix("RUN node -e \"")
+            .and_then(|rest| rest.strip_suffix("\"\n"))
+            .unwrap();
+        // The shell turns `\\n` inside double quotes into `\n` for JavaScript.
+        let js = body.replace("\\\\", "\\");
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out/api");
+        create_dir_all(&out).unwrap();
+        write(
+            out.join("package.json"),
+            r#"{"name":"api","scripts":{"start":"x","retention:enforce":"pnpm tsx scripts/enforce-retention.ts"}}"#,
+        )
+        .unwrap();
+        let js = js.replace(
+            "/out/api/package.json",
+            &out.join("package.json").to_string_lossy(),
+        );
+        let status = std::process::Command::new("node")
+            .args(["-e", &js])
+            .status();
+        let Ok(status) = status else {
+            return; // node is not installed on this machine
+        };
+        assert!(status.success());
+        let package: JsonValue =
+            serde_json::from_str(&read_to_string(out.join("package.json")).unwrap()).unwrap();
+        assert_eq!(
+            package["scripts"]["retention:enforce"],
+            "node --enable-source-maps production/retention.mjs"
+        );
+        assert_eq!(package["scripts"]["start"], "x");
     }
 
     #[test]

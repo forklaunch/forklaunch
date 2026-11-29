@@ -85,9 +85,12 @@ for (const process of config.processes) {
   if (!member) throw new Error('Process package is not in the TypeScript workspace');
   const output = config.packageOutputs ? path.join(member.directory, "production") : path.resolve(root, config.output, process.directory);
   await mkdir(output, { recursive: true });
+  // `retention` is the daily data-retention run (scripts/enforce-retention.ts),
+  // started by the platform's schedule through the `retention:enforce` script.
+  const sources = { server: 'server.js', worker: 'worker.js', retention: 'scripts/enforce-retention.js' };
   for (const entry of process.entries) {
-    if (!['server', 'worker'].includes(entry)) throw new Error('Unsupported process entrypoint');
-    await bundle({ entryPoints: [await existingFile(path.join(member.directory, 'dist', `${entry}.js`))] }, path.join(output, `${entry}.mjs`));
+    if (!Object.hasOwn(sources, entry)) throw new Error('Unsupported process entrypoint');
+    await bundle({ entryPoints: [await existingFile(path.join(member.directory, 'dist', sources[entry]))] }, path.join(output, `${entry}.mjs`));
   }
   if (!process.database) continue;
   if (!/^[a-z][a-z0-9-]*$/.test(process.database)) throw new Error('Unsupported migration directory');

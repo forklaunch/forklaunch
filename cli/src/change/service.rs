@@ -327,7 +327,9 @@ fn change_database(
         project_package_json,
         &manifest_data.runtime.parse()?,
         true, // changing database type means we have a database
-    );
+        base_path,
+        rendered_templates_cache,
+    )?;
 
     let removal_template = change_database_base_entity(
         base_path,

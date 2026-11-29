@@ -31,7 +31,23 @@ export type CompliantValue<V, L, O = Record<never, never>> = L extends
 // Registry
 // ---------------------------------------------------------------------------
 
-const complianceRegistry = new Map<string, Map<string, ComplianceLevel>>();
+/**
+ * Registries live on `globalThis` under `Symbol.for` keys, not in module
+ * scope. The package is built with `--no-splitting`, so this module is
+ * inlined separately into the `persistence` and `services` bundles. With
+ * module-scoped Maps, `defineComplianceEntity` (persistence) and
+ * `RetentionService` (services) held two different registries, and retention
+ * enforcement always saw zero policies (forklaunch#197).
+ */
+function sharedRegistry<K, V>(key: string): Map<K, V> {
+  return ((globalThis as Record<symbol, unknown>)[
+    Symbol.for(`forklaunch.persistence.${key}`)
+  ] ??= new Map<K, V>()) as Map<K, V>;
+}
+
+const complianceRegistry = sharedRegistry<string, Map<string, ComplianceLevel>>(
+  'complianceRegistry'
+);
 
 export function registerEntityCompliance(
   entityName: string,
@@ -130,14 +146,18 @@ export function subtractDuration(from: Date, duration: ParsedDuration): Date {
   return result;
 }
 
-const retentionRegistry = new Map<string, RetentionPolicy>();
+const retentionRegistry = sharedRegistry<string, RetentionPolicy>(
+  'retentionRegistry'
+);
 
 // ---------------------------------------------------------------------------
 // User ID field registry — maps entity name to the field linking records to a user
 // ---------------------------------------------------------------------------
 
 const DEFAULT_USER_ID_FIELD = 'userId';
-const userIdFieldRegistry = new Map<string, string>();
+const userIdFieldRegistry = sharedRegistry<string, string>(
+  'userIdFieldRegistry'
+);
 
 export function registerEntityUserIdField(
   entityName: string,

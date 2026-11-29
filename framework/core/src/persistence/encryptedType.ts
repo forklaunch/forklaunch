@@ -12,25 +12,41 @@ function isEncrypted(value: string): boolean {
 // Module-level state
 // ---------------------------------------------------------------------------
 
-let _encryptor: FieldEncryptor | undefined;
+/**
+ * Shared through `globalThis` for the same reason as the compliance
+ * registries (see complianceTypes.ts, forklaunch#197): this module is inlined
+ * into both the `persistence` and `services` bundles. `RetentionService` and
+ * `ComplianceDataService` (services) call `withEncryptionContext`; the
+ * encrypted column types (persistence) read the tenant and the encryptor. One
+ * state object keeps both copies looking at the same tenant and encryptor.
+ */
+const _encryptionState = ((globalThis as Record<symbol, unknown>)[
+  Symbol.for('forklaunch.persistence.encryptionState')
+] ??= {
+  encryptor: undefined,
+  tenantContext: new AsyncLocalStorage<{ tenantId: string }>()
+}) as {
+  encryptor: FieldEncryptor | undefined;
+  tenantContext: AsyncLocalStorage<{ tenantId: string }>;
+};
 
 /**
  * AsyncLocalStorage for the current tenant ID. This is set automatically
  * by `withEncryptionContext()` — users don't interact with it directly.
  */
-const _tenantContext = new AsyncLocalStorage<{ tenantId: string }>();
+const _tenantContext = _encryptionState.tenantContext;
 
 /**
  * Register the FieldEncryptor instance for use by EncryptedType.
  * Call this once at application bootstrap (e.g., in mikro-orm.config.ts).
  */
 export function registerEncryptor(encryptor: FieldEncryptor): void {
-  _encryptor = encryptor;
+  _encryptionState.encryptor = encryptor;
 }
 
 /** The encryptor registered with {@link registerEncryptor}, if any. */
 export function getRegisteredEncryptor(): FieldEncryptor | undefined {
-  return _encryptor;
+  return _encryptionState.encryptor;
 }
 
 /**
@@ -295,7 +311,7 @@ export class EncryptedType extends Type<unknown, string | null> {
       }
     }
 
-    if (!_encryptor) {
+    if (!_encryptionState.encryptor) {
       return this.serialize(value);
     }
 
@@ -309,8 +325,10 @@ export class EncryptedType extends Type<unknown, string | null> {
     // under `''` which simply matched nothing — a silent empty result set,
     // not an error.
     return (
-      _encryptor.encrypt(serialized, requireBoundTenantId('write')) ??
-      serialized
+      _encryptionState.encryptor.encrypt(
+        serialized,
+        requireBoundTenantId('write')
+      ) ?? serialized
     );
   }
 
@@ -325,7 +343,7 @@ export class EncryptedType extends Type<unknown, string | null> {
       return this.deserialize(value);
     }
 
-    if (!_encryptor) {
+    if (!_encryptionState.encryptor) {
       throw new Error(
         'EncryptedType: no encryptor registered but database contains encrypted value. ' +
           'Call registerEncryptor() at application bootstrap.'
@@ -335,7 +353,7 @@ export class EncryptedType extends Type<unknown, string | null> {
     let decrypted: string | null;
     const tenantId = requireBoundTenantId('read');
     try {
-      decrypted = _encryptor.decrypt(value, tenantId);
+      decrypted = _encryptionState.encryptor.decrypt(value, tenantId);
     } catch (err) {
       throw new Error(
         `Failed to decrypt encrypted column value: ${err instanceof Error ? err.message : String(err)}`,
