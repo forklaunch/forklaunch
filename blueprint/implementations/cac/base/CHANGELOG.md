@@ -1,5 +1,13 @@
 # @forklaunch/implementation-cac-base
 
+## 0.3.2
+
+### Patch Changes
+
+- d8df1e0: Republish on the current framework: `@forklaunch/common` 2.0.0, `@forklaunch/core` 4.1.1 and MikroORM 7.2.13. The previous versions on npm still pinned core 4.1.0 and MikroORM 7.2.10, so apps on core 4.1.1 got two MikroORM copies.
+- Updated dependencies [d8df1e0]
+  - @forklaunch/interfaces-cac@0.3.1
+
 ## 0.3.1
 
 ### Patch Changes
