@@ -1748,9 +1748,7 @@ pub(crate) fn add_database_to_docker_compose(
                     matches!(manifest_data, ManifestData::Service(service_data) if service_data.is_mlse),
                     docker_compose.services.get("postgresql"),
                 ));
-                docker_compose
-                    .services
-                    .insert("postgresql".to_string(), service);
+                docker_compose.services.insert("postgresql".to_string(), service);
                 environment.insert("DB_NAME".to_string(), format!("{}-{}-dev", app_name, name));
                 environment.insert("DB_HOST".to_string(), "postgresql".to_string());
                 environment.insert("DB_USER".to_string(), "postgresql".to_string());
