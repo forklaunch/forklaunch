@@ -1,5 +1,6 @@
 //! Bounded, manifest-directed consumption of Rust storage classifications.
 //! Parsing declarations never proves runtime encryption, tenant policy or lifecycle.
+use super::audit::{EntityReport, FieldReport};
 use crate::{
     CliCommand,
     core::{
@@ -8,7 +9,6 @@ use crate::{
         validate::require_manifest,
     },
 };
-use super::audit::{EntityReport, FieldReport};
 use anyhow::Result;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde::{Deserialize, Serialize};
@@ -149,9 +149,10 @@ pub(crate) fn entity_reports(declarations: &RustDeclarations) -> Vec<EntityRepor
         };
         for entity in &artifact.entities {
             let protected: Vec<&str> = match &entity.binding {
-                Some(Binding::ProtectedModel { protected_members }) => {
-                    protected_members.iter().map(|m| m.member.as_str()).collect()
-                }
+                Some(Binding::ProtectedModel { protected_members }) => protected_members
+                    .iter()
+                    .map(|m| m.member.as_str())
+                    .collect(),
                 _ => Vec::new(),
             };
             let mut fields: Vec<FieldReport> = entity
