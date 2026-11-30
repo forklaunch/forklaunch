@@ -28,6 +28,41 @@ function isEncrypted(value: string): boolean {
 }
 
 /**
+ * Env vars the platform sets on an app in a shared Redis pool, in the order
+ * read. The BullMQ worker reads the same two (`tenantIsolation.ts` in
+ * `@forklaunch/implementation-worker-bullmq`), so a service's cache and its
+ * queues land in the same namespace.
+ */
+const TENANT_PREFIX_VARS = [
+  'REDIS_KEY_PREFIX',
+  'FORKLAUNCH_REDIS_KEY_PREFIX'
+] as const;
+
+/**
+ * The key prefix of this app's namespace in a shared Redis pool, or undefined
+ * on a dedicated Redis.
+ *
+ * In a pool, each app's Redis user may only touch keys matching
+ * `~<appPrefix>:*`. Any other key gets `NOPERM`, so a cache that writes bare
+ * keys fails on every call. The prefix always ends in one `:`, so the keys
+ * match that pattern.
+ */
+export function tenantKeyPrefix(
+  env: Record<string, string | undefined> = process.env
+): string | undefined {
+  for (const name of TENANT_PREFIX_VARS) {
+    const value = env[name]?.trim();
+    if (value) return value.replace(/:*$/, ':');
+  }
+  return undefined;
+}
+
+/** Escape glob characters so a literal string can lead a SCAN MATCH pattern. */
+function escapeGlob(value: string): string {
+  return value.replace(/[*?[\]\\]/g, '\\$&');
+}
+
+/**
  * Options for configuring encryption on the Redis cache.
  * Required — every consumer must explicitly configure encryption.
  */
@@ -42,11 +77,16 @@ export interface RedisCacheEncryptionOptions {
  *
  * Encryption is activated per-operation when a `compliance` context is provided.
  * Without it, values are stored and read as plaintext.
+ *
+ * In a shared Redis pool, every key and queue name is stored under the app's
+ * prefix (see {@link tenantKeyPrefix}). Callers use and get back bare keys;
+ * only `getClient()` exposes the prefixed keyspace.
  */
 export class RedisTtlCache implements TtlCache {
   private client;
   private telemetryOptions;
   private encryptor?: FieldEncryptor;
+  private keyPrefix: string;
 
   /**
    * Creates an instance of RedisTtlCache.
@@ -56,16 +96,25 @@ export class RedisTtlCache implements TtlCache {
    * @param {RedisClientOptions} options - Configuration options for the Redis client
    * @param {TelemetryOptions} telemetryOptions - Configuration options for telemetry
    * @param {RedisCacheEncryptionOptions} encryption - Encryption configuration
+   * @param env - Where to read the pool's key prefix from; `process.env` by default
    */
   constructor(
     private ttlMilliseconds: number,
     private openTelemetryCollector: OpenTelemetryCollector<MetricsDefinition>,
     options: RedisClientOptions,
     telemetryOptions: TelemetryOptions,
-    encryption: RedisCacheEncryptionOptions
+    encryption: RedisCacheEncryptionOptions,
+    env: Record<string, string | undefined> = process.env
   ) {
     this.telemetryOptions = evaluateTelemetryOptions(telemetryOptions);
-    this.client = createClient(options);
+    // The pool's prefix wins over one passed in options: any other prefix is
+    // outside the Redis user's key pattern, so every command would be refused.
+    this.keyPrefix =
+      tenantKeyPrefix(env) ??
+      (options.keyPrefix == null ? '' : String(options.keyPrefix));
+    this.client = createClient(
+      this.keyPrefix ? { ...options, keyPrefix: this.keyPrefix } : options
+    );
     this.encryptor = encryption.encryptor;
     if (this.telemetryOptions.enabled.logging) {
       this.client.on('error', (err) => this.openTelemetryCollector.error(err));
@@ -297,7 +346,7 @@ export class RedisTtlCache implements TtlCache {
   ): Promise<TtlCacheRecord<T>[]> {
     const keys = Array.isArray(cacheRecordKeysOrPrefix)
       ? cacheRecordKeysOrPrefix
-      : await this.client.keys(cacheRecordKeysOrPrefix + '*');
+      : await this.scanKeys(cacheRecordKeysOrPrefix);
     const multiCommand = this.client.multi();
     for (const key of keys) {
       multiCommand.get(key);
@@ -329,7 +378,29 @@ export class RedisTtlCache implements TtlCache {
   }
 
   async listKeys(pattern_prefix: string): Promise<string[]> {
-    return this.client.keys(pattern_prefix + '*');
+    return this.scanKeys(pattern_prefix);
+  }
+
+  /**
+   * Keys starting with `pattern_prefix`, without the pool's prefix.
+   *
+   * SCAN, not KEYS: a pool's Redis user may not run KEYS (`-@dangerous`), and
+   * KEYS blocks the server while it walks the keyspace. The client prefixes
+   * command keys but not MATCH patterns or the keys SCAN returns, so both are
+   * handled here.
+   */
+  private async scanKeys(pattern_prefix: string): Promise<string[]> {
+    const keys = new Set<string>();
+    for await (const page of this.client.scanIterator({
+      MATCH: `${escapeGlob(this.keyPrefix)}${pattern_prefix}*`,
+      COUNT: 100
+    })) {
+      for (const key of page) {
+        // SCAN may return a key more than once; the Set keeps one.
+        keys.add(String(key).slice(this.keyPrefix.length));
+      }
+    }
+    return [...keys];
   }
 
   async peekRecord(cacheRecordKey: string): Promise<boolean> {
@@ -342,7 +413,7 @@ export class RedisTtlCache implements TtlCache {
   ): Promise<boolean[]> {
     const keys = Array.isArray(cacheRecordKeysOrPrefix)
       ? cacheRecordKeysOrPrefix
-      : await this.client.keys(cacheRecordKeysOrPrefix + '*');
+      : await this.scanKeys(cacheRecordKeysOrPrefix);
     const multiCommand = this.client.multi();
     for (const key of keys) {
       multiCommand.exists(key);
