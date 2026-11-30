@@ -52,9 +52,28 @@ export function tenantKeyPrefix(
 ): string | undefined {
   for (const name of TENANT_PREFIX_VARS) {
     const value = env[name]?.trim();
-    if (value) return value.replace(/:*$/, ':');
+    if (!value) continue;
+    // Trim trailing colons by hand: a regex anchored at the end backtracks
+    // on a long run of them.
+    let end = value.length;
+    while (end > 0 && value[end - 1] === ':') end--;
+    if (end > 0) return `${value.slice(0, end)}:`;
   }
   return undefined;
+}
+
+/**
+ * The prefix the cache stores keys under: the pool's, unless the client
+ * options already name one inside the pool's namespace (for example
+ * `fl_app:orders:` in a pool whose prefix is `fl_app:`). Any other prefix is
+ * outside the Redis user's key pattern, so the pool's wins.
+ */
+function effectiveKeyPrefix(
+  poolPrefix: string | undefined,
+  optionsPrefix: string
+): string {
+  if (!poolPrefix) return optionsPrefix;
+  return optionsPrefix.startsWith(poolPrefix) ? optionsPrefix : poolPrefix;
 }
 
 /** Escape glob characters so a literal string can lead a SCAN MATCH pattern. */
@@ -107,11 +126,10 @@ export class RedisTtlCache implements TtlCache {
     env: Record<string, string | undefined> = process.env
   ) {
     this.telemetryOptions = evaluateTelemetryOptions(telemetryOptions);
-    // The pool's prefix wins over one passed in options: any other prefix is
-    // outside the Redis user's key pattern, so every command would be refused.
-    this.keyPrefix =
-      tenantKeyPrefix(env) ??
-      (options.keyPrefix == null ? '' : String(options.keyPrefix));
+    this.keyPrefix = effectiveKeyPrefix(
+      tenantKeyPrefix(env),
+      options.keyPrefix == null ? '' : String(options.keyPrefix)
+    );
     this.client = createClient(
       this.keyPrefix ? { ...options, keyPrefix: this.keyPrefix } : options
     );

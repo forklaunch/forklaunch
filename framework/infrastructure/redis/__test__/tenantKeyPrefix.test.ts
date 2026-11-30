@@ -35,6 +35,24 @@ describe('tenantKeyPrefix', () => {
     expect(tenantKeyPrefix({ REDIS_KEY_PREFIX: ' fl_a ' })).toBe('fl_a:');
     expect(tenantKeyPrefix({ REDIS_KEY_PREFIX: 'fl_a::' })).toBe('fl_a:');
   });
+
+  it('ignores a value that is only colons', () => {
+    expect(tenantKeyPrefix({ REDIS_KEY_PREFIX: ':::' })).toBeUndefined();
+    expect(
+      tenantKeyPrefix({
+        REDIS_KEY_PREFIX: ':',
+        FORKLAUNCH_REDIS_KEY_PREFIX: 'fl_a:'
+      })
+    ).toBe('fl_a:');
+  });
+
+  it('stays fast on a long run of colons', () => {
+    const start = Date.now();
+    expect(
+      tenantKeyPrefix({ REDIS_KEY_PREFIX: `fl_a${':'.repeat(100_000)}x` })
+    ).toBe(`fl_a${':'.repeat(100_000)}x:`);
+    expect(Date.now() - start).toBeLessThan(100);
+  });
 });
 
 describe('RedisTtlCache in a shared pool', () => {
@@ -254,6 +272,16 @@ describe('RedisTtlCache in a shared pool', () => {
       );
       await cache.putRecord({ key: 'k', value: 1, ttlMilliseconds: TTL });
       expect(await storedKeys()).toEqual([`${APP_PREFIX}k`]);
+    });
+
+    it('keeps an options prefix that is already inside the pool', async () => {
+      const cache = makeCache(
+        { keyPrefix: `${APP_PREFIX}orders:` },
+        { REDIS_KEY_PREFIX: APP_PREFIX }
+      );
+      await cache.enqueueRecord('pending', { id: 7 });
+      expect(await storedKeys()).toEqual([`${APP_PREFIX}orders:pending`]);
+      expect(await cache.dequeueRecord('pending')).toEqual({ id: 7 });
     });
   });
 });

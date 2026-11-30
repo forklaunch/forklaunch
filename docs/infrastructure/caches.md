@@ -149,7 +149,7 @@ In production, this points to your ElastiCache cluster.
 
 ### Shared Redis pools
 
-On a shared pool, the platform gives each app a Redis user that may only touch keys under the app's prefix. It sets that prefix as `REDIS_KEY_PREFIX` (and `FORKLAUNCH_REDIS_KEY_PREFIX`). `RedisTtlCache` reads it and stores every key and queue under the prefix, so your code keeps using bare keys like `user:123`, and `listKeys` returns them bare. Locally and on a dedicated Redis neither variable is set, and keys are stored as written.
+On a shared pool, the platform gives each app a Redis user that may only touch keys under the app's prefix. It sets that prefix as `REDIS_KEY_PREFIX` (and `FORKLAUNCH_REDIS_KEY_PREFIX`). `RedisTtlCache` reads it and stores every key and queue under the prefix, so your code keeps using bare keys like `user:123`, and `listKeys` returns them bare. If you pass your own `keyPrefix` in the client options, the cache keeps it when it starts with the pool's prefix, and uses the pool's prefix otherwise. Locally and on a dedicated Redis neither variable is set, so keys are stored as written, or under your own `keyPrefix` if you set one.
 
 ## Related Documentation
 
