@@ -818,11 +818,29 @@ pub(crate) fn registration_is_generated(text: &str, infrastructure: &Infrastruct
     let Ok((open, close)) = config_object(text, &class, "runtimeDependencies") else {
         return false;
     };
-    let wanted = normalize(&adapt_entry(template, text, &detect_style(text), ""));
+    let adapted = adapt_entry(template, text, &detect_style(text), "");
+    let wanted = normalize(&adapted);
+    // What earlier CLI versions wrote, before links were signed by the
+    // platform's role. It is still this command's to remove.
+    let earlier = normalize(&without_presign_role(&adapted));
     list_items(text, &class, open, close)
         .iter()
         .find(|item| item_key(text, item) == spec.runtime_first_key)
-        .is_some_and(|item| normalize(&text[item.start..item.end]) == wanted)
+        .is_some_and(|item| {
+            let found = normalize(&text[item.start..item.end]);
+            found == wanted || found == earlier
+        })
+}
+
+/// The generated registration without the presign role: the factory does not
+/// read `S3_PRESIGN_ROLE_ARN` and the store gets no `presignRoleArn`.
+fn without_presign_role(entry: &str) -> String {
+    let option =
+        Regex::new(r",\s*(?://[^\n]*\n\s*)*presignRoleArn:\s*S3_PRESIGN_ROLE_ARN").unwrap();
+    let parameter = Regex::new(r"\bS3_PRESIGN_ROLE_ARN,\s*").unwrap();
+    parameter
+        .replace_all(&option.replace_all(entry, ""), "")
+        .into_owned()
 }
 
 /// The environment variables `add_to_registrations` would introduce: the
@@ -1530,8 +1548,9 @@ export const createDependencyContainer = (envFilePath: string) => ({
             added.contains("  S3_BUCKET: {\n    lifetime: Lifetime.Singleton,\n    type: string,")
         );
         assert!(added.contains(
-            "    value: Number(getEnvVar('S3_PRESIGN_MAX_DOWNLOAD_SECONDS')) || undefined\n  }\n});"
+            "    value: Number(getEnvVar('S3_PRESIGN_MAX_DOWNLOAD_SECONDS')) || undefined\n  },\n  S3_PRESIGN_ROLE_ARN: {"
         ));
+        assert!(added.contains("    value: getEnvVar('S3_PRESIGN_ROLE_ARN')\n  }\n});"));
         assert!(added.contains(
             "  ObjectStore: {\n    lifetime: Lifetime.Singleton,\n    type: S3ObjectStore,"
         ));
@@ -1565,7 +1584,8 @@ export const createDependencyContainer = (envFilePath: string) => ({
                 "S3_BUCKET",
                 "S3_PREFIX",
                 "S3_PRESIGN_MAX_UPLOAD_SECONDS",
-                "S3_PRESIGN_MAX_DOWNLOAD_SECONDS"
+                "S3_PRESIGN_MAX_DOWNLOAD_SECONDS",
+                "S3_PRESIGN_ROLE_ARN"
             ]
         );
         let added = add_to_registrations(REGISTRATIONS, &Infrastructure::S3, "hv").unwrap();
@@ -1583,6 +1603,38 @@ export const createDependencyContainer = (envFilePath: string) => ({
         let own = added.replace("bucket: S3_BUCKET,", "bucket: `${S3_BUCKET}-own`,");
         assert_ne!(own, added);
         assert!(registers(&own, &Infrastructure::S3));
+        assert!(!registration_is_generated(&own, &Infrastructure::S3));
+    }
+
+    #[test]
+    fn a_registration_from_before_the_presign_role_is_still_the_generated_one() {
+        let added = add_to_registrations(REGISTRATIONS, &Infrastructure::S3, "hv").unwrap();
+        // What `infra add` wrote before it passed the presign role.
+        let earlier = added
+            .replace(
+                ",\n  S3_PRESIGN_ROLE_ARN: {\n    lifetime: Lifetime.Singleton,\n    type: optional(string),\n    value: getEnvVar('S3_PRESIGN_ROLE_ARN')\n  }",
+                "",
+            )
+            .replace("      S3_PRESIGN_ROLE_ARN,\n", "");
+        let option = earlier.find("presignRoleArn: S3_PRESIGN_ROLE_ARN").unwrap();
+        let comma = earlier[..option].rfind("},").unwrap() + 1;
+        let earlier = format!(
+            "{}{}",
+            &earlier[..comma],
+            &earlier[option + "presignRoleArn: S3_PRESIGN_ROLE_ARN".len()..]
+        );
+        assert!(!earlier.contains("PRESIGN_ROLE") && !earlier.contains("presignRoleArn"));
+        assert!(earlier.contains(
+            "maxDownloadSeconds: S3_PRESIGN_MAX_DOWNLOAD_SECONDS\n          }\n        },"
+        ));
+        assert!(registration_is_generated(&earlier, &Infrastructure::S3));
+        let removed = remove_from_registrations(&earlier, &Infrastructure::S3, "hv").unwrap();
+        assert_eq!(removed, REGISTRATIONS);
+        // A presign role wired some other way is the service's own.
+        let own = added.replace(
+            "presignRoleArn: S3_PRESIGN_ROLE_ARN",
+            "presignRoleArn: `${S3_PRESIGN_ROLE_ARN}`",
+        );
         assert!(!registration_is_generated(&own, &Infrastructure::S3));
     }
 
