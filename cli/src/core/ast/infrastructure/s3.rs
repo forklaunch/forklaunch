@@ -142,7 +142,8 @@ pub(crate) fn s3_object_store_runtime_dependency<'a>(
             maxDownloadSeconds: S3_PRESIGN_MAX_DOWNLOAD_SECONDS
           }},
           // Set by the platform: links are signed by a role that may only
-          // read and write this bucket, not by the service's own credentials.
+          // read and write this bucket. If that role cannot be assumed, the
+          // store signs with the service's own credentials instead.
           presignRoleArn: S3_PRESIGN_ROLE_ARN
         }},
         {{
