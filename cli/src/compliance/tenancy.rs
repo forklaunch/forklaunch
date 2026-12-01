@@ -185,6 +185,23 @@ pub(crate) const DEFAULT_DATA_ACCESS_SEVERITY: RuleSeverity = RuleSeverity::Warn
 pub(crate) const GENERATED_APP_DATA_ACCESS_SEVERITY: Option<RuleSeverity> =
     Some(RuleSeverity::Error);
 
+/// Whether errors fail the run: `[compliance.tenancy] block` in the manifest,
+/// `true` unless it says `false`.
+pub(crate) fn blocks(compliance: Option<&ComplianceManifestConfig>) -> bool {
+    compliance
+        .and_then(|c| c.tenancy.as_ref())
+        .and_then(|t| t.block)
+        .unwrap_or(true)
+}
+
+/// `block = false`: every error becomes a warning, so it is still printed but
+/// fails the run only under `--strict`.
+pub(crate) fn downgrade_errors(findings: &mut [TenancyFinding]) {
+    for finding in findings {
+        finding.severity = TenancySeverity::Warning;
+    }
+}
+
 /// The rules `DEFAULT_DATA_ACCESS_SEVERITY` governs.
 const DATA_ACCESS_RULES: &[&str] = &[
     RULE_UNBOUND_ORM_ACCESS,
@@ -202,6 +219,7 @@ fn manifest_compliance_for(severity: Option<RuleSeverity>) -> Option<ComplianceM
     let severity = severity?.as_str().to_string();
     Some(ComplianceManifestConfig {
         tenancy: Some(TenancyManifestConfig {
+            block: Some(true),
             unbound_orm_access: Some(severity.clone()),
             unbound_orm_handoff: Some(severity.clone()),
             tenant_filter_off: Some(severity.clone()),
@@ -860,6 +878,10 @@ impl CliCommand for AuditTenancyCommand {
         let modules_path = app_root.join(&manifest.modules_path);
         let severities = TenancySeverities::from_manifest(manifest.compliance.as_ref())?;
         let mut report = audit_tenancy(&modules_path, &severities)?;
+        let blocking = blocks(manifest.compliance.as_ref());
+        if !blocking {
+            downgrade_errors(&mut report.findings);
+        }
         let strict = matches.get_flag("strict");
 
         let baseline_path = matches
@@ -910,6 +932,12 @@ impl CliCommand for AuditTenancyCommand {
                 report.files_scanned,
                 modules_path.display()
             );
+            if !blocking {
+                log_warn!(
+                    stdout,
+                    "[compliance.tenancy] block = false in .forklaunch/manifest.toml: findings are reported as warnings and do not fail this run"
+                );
+            }
             for finding in &report.findings {
                 match finding.severity {
                     TenancySeverity::Error => log_error!(
@@ -1392,6 +1420,104 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
         for rule in DATA_ACCESS_RULES {
             assert_eq!(existing.0[rule], RuleSeverity::Warn);
         }
+    }
+
+    #[test]
+    fn a_rule_set_to_warn_or_off_in_the_manifest_no_longer_fails_the_run() {
+        let modules = probe_modules();
+        let failing = |report: &TenancyReport| {
+            report
+                .findings
+                .iter()
+                .filter(|f| f.severity == TenancySeverity::Error)
+                .map(|f| (f.line, f.rule))
+                .collect::<Vec<_>>()
+        };
+        let generated =
+            TenancySeverities::from_manifest(generated_manifest_compliance().as_ref()).unwrap();
+        let all_errors = audit_tenancy(modules.path(), &generated).unwrap();
+        assert!(failing(&all_errors).contains(&(5, RULE_RAW_SQL)));
+
+        // The generated section with two rules edited.
+        let edited = toml::to_string(&generated_manifest_compliance())
+            .unwrap()
+            .replace("raw-sql = \"error\"", "raw-sql = \"warn\"")
+            .replace(
+                "tenant-filter-off = \"error\"",
+                "tenant-filter-off = \"off\"",
+            );
+        let report = audit_tenancy(modules.path(), &manifest_severities(&edited).unwrap()).unwrap();
+        let mut errors = failing(&report);
+        errors.sort();
+        assert_eq!(
+            errors,
+            vec![
+                (3, RULE_UNBOUND_ORM_ACCESS),
+                (7, RULE_BLANK_TENANT_WRITE),
+                (7, RULE_UNBOUND_ORM_ACCESS),
+            ],
+            "{edited}"
+        );
+        // `warn` is still printed; `off` is not reported at all.
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule == RULE_RAW_SQL && f.severity == TenancySeverity::Warning)
+        );
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.rule == RULE_TENANT_FILTER_OFF)
+        );
+    }
+
+    #[test]
+    fn block_false_turns_every_error_into_a_warning() {
+        let generated = generated_manifest_compliance();
+        assert!(blocks(generated.as_ref()), "new apps block");
+        assert!(blocks(None), "no section: errors still fail");
+        assert!(
+            toml::to_string(&generated)
+                .unwrap()
+                .contains("[tenancy]\nblock = true\n")
+        );
+
+        let off: ComplianceManifestConfig = toml::from_str(
+            &toml::to_string(&generated)
+                .unwrap()
+                .replace("block = true", "block = false"),
+        )
+        .unwrap();
+        assert!(!blocks(Some(&off)));
+        // Every rule stays at error; the one switch is what changes.
+        let severities = TenancySeverities::from_manifest(Some(&off)).unwrap();
+        assert_eq!(severities, TenancySeverities::all(RuleSeverity::Error));
+
+        let modules = probe_modules();
+        // An always-error rule too, not only the configurable ones.
+        fs::write(
+            modules.path().join("cac/services/empty.service.ts"),
+            "const em = wrapEmWithTenantContext(orm.em.fork(), '');\n",
+        )
+        .unwrap();
+        let mut report = audit_tenancy(modules.path(), &severities).unwrap();
+        let before = report.findings.len();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule == RULE_EMPTY_TENANT && f.severity == TenancySeverity::Error)
+        );
+        downgrade_errors(&mut report.findings);
+        assert_eq!(report.findings.len(), before, "findings are still printed");
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.severity == TenancySeverity::Warning)
+        );
     }
 
     #[test]

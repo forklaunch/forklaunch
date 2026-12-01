@@ -253,8 +253,10 @@ const TENANCY_AUDIT: &str = r#"      - name: Install the forklaunch CLI this app
             "https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64"
           chmod +x "$RUNNER_TEMP/forklaunch/forklaunch"
           echo "$RUNNER_TEMP/forklaunch" >> "$GITHUB_PATH"
-      # Fails on any code that can reach another organization's rows: severities
-      # are [compliance.tenancy] in .forklaunch/manifest.toml. A deliberate
+      # Fails on findings at "error" severity: code that can reach another
+      # organization's rows. Set per rule in [compliance.tenancy] in
+      # .forklaunch/manifest.toml ("error", "warn" or "off"); `block = false`
+      # there reports everything as warnings without failing. A deliberate
       # crossing takes `// forklaunch-tenancy: allow <reason>` on the line above.
       - name: Tenant isolation
         run: forklaunch compliance audit-tenancy

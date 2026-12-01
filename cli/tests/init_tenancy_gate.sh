@@ -26,6 +26,7 @@ for rule in unbound-orm-access unbound-orm-handoff tenant-filter-off raw-sql bla
     grep -q "^$rule = \"error\"$" .forklaunch/manifest.toml || { echo "manifest does not set $rule = \"error\""; exit 1; }
 done
 grep -q '^\[compliance.tenancy\]$' .forklaunch/manifest.toml || { echo "manifest has no [compliance.tenancy]"; exit 1; }
+grep -q '^block = true$' .forklaunch/manifest.toml || { echo "manifest does not write block = true"; exit 1; }
 
 grep -q 'run: forklaunch compliance audit-tenancy$' .github/workflows/ci.yml || { echo "ci.yml does not run audit-tenancy"; exit 1; }
 grep -q 'releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64' .github/workflows/ci.yml || { echo "ci.yml does not install the pinned CLI"; exit 1; }
@@ -51,6 +52,25 @@ set -e
 cat probe.log
 [ "$status" = 1 ] || { echo "audit-tenancy exited $status with the probe; expected 1"; exit 1; }
 grep -q 'tenancyProbe.service.ts:5 \[unbound-orm-access\]' probe.log || { echo "the probe was not reported"; exit 1; }
+
+# Per rule: the probe's rule at warn passes and is still printed; at off it
+# is not reported.
+cp .forklaunch/manifest.toml manifest.orig
+sed -i.bak 's/^unbound-orm-access = "error"$/unbound-orm-access = "warn"/' .forklaunch/manifest.toml
+$FL compliance audit-tenancy > probe.log 2>&1 || { cat probe.log; echo "unbound-orm-access = warn still failed"; exit 1; }
+grep -q 'tenancyProbe.service.ts:5 \[unbound-orm-access\]' probe.log || { echo "a warn finding was not printed"; exit 1; }
+sed -i.bak 's/^unbound-orm-access = "warn"$/unbound-orm-access = "off"/' .forklaunch/manifest.toml
+$FL compliance audit-tenancy > probe.log 2>&1 || { cat probe.log; echo "unbound-orm-access = off still failed"; exit 1; }
+! grep -q 'tenancyProbe' probe.log || { echo "an off rule was reported"; exit 1; }
+
+# The one switch: every rule back at error, block = false.
+cp manifest.orig .forklaunch/manifest.toml
+sed -i.bak 's/^block = true$/block = false/' .forklaunch/manifest.toml
+$FL compliance audit-tenancy > probe.log 2>&1 || { cat probe.log; echo "block = false still failed"; exit 1; }
+grep -q 'tenancyProbe.service.ts:5 \[unbound-orm-access\]' probe.log || { echo "block = false hid the finding"; exit 1; }
+grep -q 'block = false' probe.log || { echo "block = false was not announced"; exit 1; }
+cp manifest.orig .forklaunch/manifest.toml
+rm -f manifest.orig .forklaunch/manifest.toml.bak
 
 rm src/modules/cac/services/tenancyProbe.service.ts probe.log
 $FL compliance audit-tenancy

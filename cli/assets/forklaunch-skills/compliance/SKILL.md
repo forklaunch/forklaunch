@@ -519,6 +519,7 @@ carries an allow comment with its reason (below):
 
 ```toml
 [compliance.tenancy]
+block = true
 unbound-orm-access = "error"
 unbound-orm-handoff = "error"
 tenant-filter-off = "error"
@@ -526,9 +527,26 @@ raw-sql = "error"
 blank-tenant-write = "error"
 ```
 
-Do not lower a rule to make CI pass: fix the query (bind the tenant), or, for a
-deliberate crossing, add the allow comment so the reason is reviewed with the
-code.
+Blocking is configurable per app, in the manifest (the CLI reads it, so local
+runs and CI agree):
+
+- **One rule:** set it to `"warn"` (printed, does not fail CI) or `"off"` (not
+  reported), e.g. `raw-sql = "warn"`.
+- **The whole check:** set `block = false`. Every error, from every rule
+  including `empty-tenant` and `unbound-resolve`, is reported as a warning
+  and the run exits 0 (unless `--strict`). Per-rule settings stay as written,
+  so setting `block = true` again restores them:
+
+  ```toml
+  [compliance.tenancy]
+  block = false
+  ```
+
+  A missing `block` key means `true`.
+
+Prefer not to lower a rule to make CI pass: fix the query (bind the tenant),
+or, for a deliberate crossing, add the allow comment so the reason is reviewed
+with the code.
 
 Apps created before this have no `[compliance.tenancy]` section, so every
 rule stays at `warn` and their CI gets no audit step. To opt in, add the

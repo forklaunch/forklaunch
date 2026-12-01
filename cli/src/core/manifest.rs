@@ -511,6 +511,12 @@ pub(crate) struct ComplianceManifestConfig {
 #[derive(Debug, Serialize, Deserialize, Content, Clone, Default, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct TenancyManifestConfig {
+    /// `block = false` turns every error of the check (every rule, including
+    /// the fixed-severity ones) into a warning: findings are still printed,
+    /// and the run (and so CI) fails only under `--strict`. Absent or `true`:
+    /// errors fail the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) block: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unbound_orm_access: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
