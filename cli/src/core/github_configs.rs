@@ -230,8 +230,8 @@ fn detect(root: &Path) -> Result<Shape> {
         .get("docker_compose_path")
         .and_then(toml::Value::as_str)
         .unwrap_or("docker-compose.yaml");
-    let compose_requires_local_values = fs::read_to_string(root.join(compose_path))
-        .is_ok_and(|compose| {
+    let compose_requires_local_values =
+        fs::read_to_string(root.join(compose_path)).is_ok_and(|compose| {
             regex::Regex::new(r"\$\{[A-Z0-9_]+:\?")
                 .expect("fixed pattern")
                 .is_match(&compose)
@@ -873,7 +873,9 @@ mod tests {
         let install = docker
             .find("      - name: Install the forklaunch CLI this application pins\n")
             .unwrap();
-        let sync = docker.find("        run: forklaunch environment sync\n").unwrap();
+        let sync = docker
+            .find("        run: forklaunch environment sync\n")
+            .unwrap();
         let smoke = docker.find("container-smoke.mjs Dockerfile").unwrap();
         assert!(install < sync && sync < smoke, "{rust}");
         serde_yml::from_str::<serde_yml::Value>(&rust).unwrap();
@@ -884,7 +886,10 @@ mod tests {
             &[
                 ("src/package.json", TS_SCRIPTS),
                 ("Dockerfile", "FROM node"),
-                ("docker-compose.yaml", "services:\n  orders:\n    environment:\n      PORT: '8000'\n"),
+                (
+                    "docker-compose.yaml",
+                    "services:\n  orders:\n    environment:\n      PORT: '8000'\n",
+                ),
             ],
         );
         let docker = &typescript[typescript.find("  docker:").unwrap()..];
