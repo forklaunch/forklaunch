@@ -26,6 +26,7 @@ The ForkLaunch CLI provides commands for managing your application development.
 | `forklaunch depcheck` | Check dependency alignment across projects | - |
 | `forklaunch eject` | Eject dependencies from ForkLaunch management | - |
 | `forklaunch config` | Manage application configuration | - |
+| `forklaunch compliance audit-tenancy` | Find code that can reach another tenant's rows ([details](/docs/compliance/overview.md#tenant-isolation-check)) | - |
 
 ## Platform Commands
 

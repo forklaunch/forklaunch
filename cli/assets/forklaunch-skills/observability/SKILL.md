@@ -92,6 +92,49 @@ failures are logged, never thrown. Tests:
 `observability-api/__test__/notifier.service.test.ts` (mock fetch/SES) —
 follow that pattern for delivery assertions.
 
+## App Alarms and GuardDuty Findings (alert delivery)
+
+CloudWatch alarms in an app's generated stack, and its GuardDuty findings, are
+delivered by platform-management (since 2026-11-30, #1814). Before that the
+alarm topic emailed admins through SNS email subscriptions that nobody
+confirmed, so alarms reached no one.
+
+- **Generated stack** (`pulumi-generator.service.ts`,
+  `templates/guard-duty-findings.pulumi.ts`): the alarm topic has no email
+  subscriptions; it has an HTTPS subscription to the platform receiver
+  (`endpointAutoConfirms: false`, so a platform outage cannot fail an app
+  deploy) and keeps its SQS archive queue. With GuardDuty on, an EventBridge
+  rule (severity >= 4, or any RDS finding) publishes to a
+  `<stack>-guardduty-findings` topic subscribed to the same receiver. The
+  endpoint comes from the compliance pulumi-config (`alertDelivery.endpoint`).
+- **Receiver**: public `POST /alert-delivery/sns/:applicationId/:environment/:region/:token`.
+  Checks, in order: the address token (HMAC of app/env/region), the SNS
+  signature (`core/http/sns-signature.ts`), the topic region. It confirms a
+  subscription only from `https://sns.<topic region>.amazonaws.com`.
+- **Fan-out**: an email to the org's admins, the org's Slack webhook if one
+  is saved, and ForkLaunch's own Slack webhook. Messages carry names, states
+  and a link only, never request or user data. Limits: one message per alarm
+  state per 30 minutes, each GuardDuty finding once per 6 hours, 60 per
+  address per hour. If nothing accepts an alert it answers 502 so SNS retries.
+- **GuardDuty attribution**: the resource's `ApplicationId` tag, then the
+  reserved stack-name prefix. A finding no app owns goes only to ForkLaunch's
+  channel.
+- **Settings**: org admins `GET/PUT /alert-delivery/organization-settings`
+  (`{ slackWebhookUrl }`, must be `https://hooks.slack.com/...`, `null`
+  clears, only a masked hint is returned) and
+  `POST /alert-delivery/organization-settings/test`. Dashboard:
+  `/dashboard/organization/settings/alerts`. Platform operators set
+  `publicBaseUrl` and ForkLaunch's webhook with
+  `GET/PUT /alert-delivery/platform-settings`; until `publicBaseUrl` is saved,
+  deploys keep only the SQS archive.
+- **An app subscribes on its next deploy.** Apps deployed before #1814 still
+  have the old, unconfirmed email subscriptions until they are redeployed.
+- **Not covered yet**: alarms of shared pool stacks (`Pool ALB Alarms`) are
+  created without the delivery endpoint, so they reach only the archive.
+
+This is separate from the alert rules below, which evaluate PromQL in
+observability-api.
+
 ## Security-Event Alerting
 
 Taxonomy + emission: see the `security` skill and
@@ -113,6 +156,21 @@ per module via `retention:enforce` (ECS scheduled task).
   `TracesService` (Tempo), CloudWatch bridge in
   `cloudwatch-logs.service.ts`.
 - CLI: `forklaunch observe` for logs/metrics/traces/live health.
+
+## Logs from Apps (known issues)
+
+- `@forklaunch/core` 4.0.0 to 4.1.1 dropped every `PinoLogger` record before
+  the collector: the logger emitted on `@opentelemetry/api-logs`' global while
+  `NodeSDK` registers its logger provider on `@opentelemetry/api`'s. Traces and
+  metrics still arrived and nothing errored. Fixed in 4.2.0 (#612). An app
+  with traces in Tempo but no TypeScript lines in Loki is on an affected core:
+  move to `^4.2.0` (CLI 1.41.1 generates `~4.2.0`) and redeploy.
+- Scale-to-zero (MicroVM) services cannot reach `otel-collector` (that name
+  exists only through ECS Service Connect). On an app with its own monitoring
+  stack they send OTLP to the app's monitoring listener on port 4318, with
+  `OTEL_EXPORTER_OTLP_HEADERS=X-Monitoring-Secret=...` from SSM. TypeScript
+  services and workers get `OTEL_LOG_LEVEL=error` by default, so a failed
+  export prints to stderr; a value the user sets wins.
 
 ## Gotchas
 

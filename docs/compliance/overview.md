@@ -50,6 +50,31 @@ ForkLaunch provides several security controls that map to compliance requirement
 - **Container security**: ECS Fargate with no SSH access to containers
 - **Network segmentation**: load balancers in public subnets, services in private subnets
 
+## Tenant Isolation Check
+
+`forklaunch compliance audit-tenancy` reads your TypeScript code and reports places that could read or write another organization's rows. For example: a query with no tenant bound, the tenant filter switched off, raw SQL without a tenant condition, or a new row with a blank tenant. It runs offline and needs no login.
+
+Apps created with CLI 1.41.0 or later turn this check on by default. Their `.forklaunch/manifest.toml` has:
+
+```toml
+[compliance.tenancy]
+block = true
+unbound-orm-access = "error"
+unbound-orm-handoff = "error"
+tenant-filter-off = "error"
+raw-sql = "error"
+blank-tenant-write = "error"
+```
+
+and their CI runs the check, so a finding fails the build.
+
+- Set one rule to `"warn"` to report it without failing, or `"off"` to stop reporting it.
+- Set `block = false` to report every finding as a warning.
+- If a line crosses tenants on purpose, put `// forklaunch-tenancy: allow <reason>` on the line above it. The reason is shown with the code in review.
+- To adopt the check on an existing app, add the section above and run `forklaunch compliance audit-tenancy --write-baseline` once. Only new findings fail after that.
+
+Apps created before 1.41.0 have no `[compliance.tenancy]` section. Every rule reports as a warning, and their CI does not run the check until you add the section and run `forklaunch sync` (sync adds the CI step only to a `ci.yml` you have not edited). The check reads TypeScript only; Rust services are not covered.
+
 ## Shared Responsibility
 
 ForkLaunch provides the infrastructure and application framework. You are responsible for:
