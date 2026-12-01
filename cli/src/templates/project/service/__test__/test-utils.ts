@@ -9,7 +9,8 @@ import {
 } from '@forklaunch/testing';
 {{#is_database_enabled}}import { EntityManager } from '@mikro-orm/core';{{/is_database_enabled}}
 import dotenv from 'dotenv';
-import * as path from 'path';
+{{#is_database_enabled}}import { existsSync, readdirSync } from 'fs';
+{{/is_database_enabled}}import * as path from 'path';
 
 export { TEST_TOKENS, TestSetupResult };
 
@@ -17,6 +18,25 @@ let harness: BlueprintTestHarness;
 
 dotenv.config({ path: path.join(__dirname, '../.env.test') });
 
+// .env.test is git-ignored, so a fresh checkout (CI) has none: these test-only
+// values apply wherever it does not set its own.
+const testEnvDefaults: Record<string, string> = {
+  DATABASE_TYPE: '{{database}}',
+  MIGRATIONS_PATH: '../migrations-{{database}}',
+  ENCRYPTION_KEY: 'test-encryption-key-not-a-real-secret',
+  DB_SSL: 'false'
+};
+for (const [key, value] of Object.entries(testEnvDefaults)) {
+  process.env[key] ??= value;
+}
+{{#is_database_enabled}}
+const migrationsPath = path.join(__dirname, getEnvVar('MIGRATIONS_PATH'));
+// A new service has no migrations until `pnpm migrate:init` writes the first
+// one, so the schema comes from the entities until then.
+const hasMigrations =
+  existsSync(migrationsPath) &&
+  readdirSync(migrationsPath).some((file) => /^Migration.*\.(js|ts)$/.test(file));
+{{/is_database_enabled}}
 export const setupTestDatabase = async (): Promise<TestSetupResult> => {
   harness = new BlueprintTestHarness({
     {{#is_database_enabled}}getConfig: async () => {
@@ -30,18 +50,17 @@ export const setupTestDatabase = async (): Promise<TestSetupResult> => {
       return { ...config, discovery: { ...config.discovery } };
     },
     databaseType: getEnvVar('DATABASE_TYPE') as DatabaseType,
-    useMigrations: true,
-    migrationsPath: path.join(__dirname, getEnvVar("MIGRATIONS_PATH")),
+    useMigrations: hasMigrations,
+    migrationsPath,
     {{/is_database_enabled}}needsRedis: {{#is_cache_enabled}}true{{/is_cache_enabled}}{{^is_cache_enabled}}{{#is_request_cache_needed}}true{{/is_request_cache_needed}}{{^is_request_cache_needed}}false{{/is_request_cache_needed}}{{/is_cache_enabled}},
     {{#is_kafka_enabled}}needsKafka: true,
     {{/is_kafka_enabled}}{{#is_s3_enabled}}needsS3: true,
     s3Bucket: 'test-bucket',
-    {{/is_s3_enabled}}{{#is_iam_configured}}customEnvVars: {
-      IAM_URL: 'http://localhost:8000'{{#is_billing_configured}},
+    {{/is_s3_enabled}}customEnvVars: {
+      PROTOCOL: 'http'{{#is_iam_configured}},
+      IAM_URL: 'http://localhost:8000'{{/is_iam_configured}}{{#is_billing_configured}},
       BILLING_URL: 'http://localhost:8001'{{/is_billing_configured}}
-    }{{/is_iam_configured}}{{^is_iam_configured}}{{#is_billing_configured}}customEnvVars: {
-      BILLING_URL: 'http://localhost:8001'
-    }{{/is_billing_configured}}{{/is_iam_configured}}
+    }
   });
 
   return await harness.setup();
