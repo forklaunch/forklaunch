@@ -11,7 +11,10 @@ use crate::{
     constants::RELEASE_MANIFEST_SCHEMA_VERSION,
     core::{
         ast::infrastructure::{
-            compliance::scan_all_compliance, integrations::Integration,
+            compliance::{
+                EntityKey, FieldClassificationsByEntity, RetentionByEntity, scan_all_compliance,
+            },
+            integrations::Integration,
             worker_config::WorkerConfig as AstWorkerConfig,
         },
         library_scanner::{
@@ -216,6 +219,12 @@ pub(crate) struct ReleaseComplianceData {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleaseEntityCompliance {
     pub name: String,
+    /// The module (service directory) that declares this entity. Two modules
+    /// can each declare an entity with the same name, so `name` alone does not
+    /// identify one. Optional and additive: a reader that ignores it sees the
+    /// same shape as before, and older manifests without it still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     pub fields: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention: Option<ReleaseRetentionConfig>,
@@ -1188,31 +1197,7 @@ pub(crate) fn generate_release_manifest(
     let compliance_data = scan_all_compliance(&modules_root).ok().map(
         |(field_classifications, retention_policies)| {
             let compliance_config = manifest.compliance.as_ref();
-            let mut entity_names: std::collections::BTreeSet<String> =
-                std::collections::BTreeSet::new();
-            entity_names.extend(field_classifications.keys().cloned());
-            entity_names.extend(retention_policies.keys().cloned());
-
-            let entities: Vec<ReleaseEntityCompliance> = entity_names
-                .into_iter()
-                .map(|name| {
-                    let fields = field_classifications
-                        .get(&name)
-                        .cloned()
-                        .unwrap_or_default();
-                    let retention = retention_policies
-                        .get(&name)
-                        .map(|r| ReleaseRetentionConfig {
-                            duration: r.duration.clone(),
-                            action: r.action.clone(),
-                        });
-                    ReleaseEntityCompliance {
-                        name,
-                        fields,
-                        retention,
-                    }
-                })
-                .collect();
+            let entities = release_compliance_entities(&field_classifications, &retention_policies);
 
             ReleaseComplianceData {
                 entities,
@@ -1248,6 +1233,38 @@ pub(crate) fn generate_release_manifest(
         libraries: scan_project_libraries(&app_root.join("package.json")).ok(),
         compliance: compliance_data,
     })
+}
+
+/// One compliance record per (module, entity). Keyed by bare name, two
+/// modules that each declare a `Patient` collapsed into whichever directory
+/// was read last; each now gets its own record, in a stable order, with the
+/// module that declares it.
+fn release_compliance_entities(
+    field_classifications: &FieldClassificationsByEntity,
+    retention_policies: &RetentionByEntity,
+) -> Vec<ReleaseEntityCompliance> {
+    let mut entity_keys: std::collections::BTreeSet<EntityKey> = std::collections::BTreeSet::new();
+    entity_keys.extend(field_classifications.keys().cloned());
+    entity_keys.extend(retention_policies.keys().cloned());
+
+    entity_keys
+        .into_iter()
+        .map(|key| {
+            let fields = field_classifications.get(&key).cloned().unwrap_or_default();
+            let retention = retention_policies
+                .get(&key)
+                .map(|r| ReleaseRetentionConfig {
+                    duration: r.duration.clone(),
+                    action: r.action.clone(),
+                });
+            ReleaseEntityCompliance {
+                name: key.entity,
+                module: Some(key.module),
+                fields,
+                retention,
+            }
+        })
+        .collect()
 }
 
 /// Platform-held capabilities as resources, one per capability, bound to the
@@ -1431,6 +1448,59 @@ mod tests {
 
     use super::*;
     use crate::core::manifest::{ProjectMetadata, ResourceInventory};
+
+    #[test]
+    fn compliance_entities_keep_same_named_entities_per_module() {
+        use crate::core::ast::infrastructure::compliance::RetentionInfo;
+
+        let mut fields = FieldClassificationsByEntity::new();
+        fields.insert(
+            EntityKey::new("visits", "Patient"),
+            HashMap::from([("notes".to_string(), "phi".to_string())]),
+        );
+        fields.insert(
+            EntityKey::new("cac", "Patient"),
+            HashMap::from([("ssn".to_string(), "phi".to_string())]),
+        );
+        let mut retention = RetentionByEntity::new();
+        retention.insert(
+            EntityKey::new("cac", "Patient"),
+            RetentionInfo {
+                duration: "P7Y".to_string(),
+                action: "anonymize".to_string(),
+            },
+        );
+
+        let entities = release_compliance_entities(&fields, &retention);
+        let json = serde_json::to_value(&entities).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {
+                    "name": "Patient",
+                    "module": "cac",
+                    "fields": { "ssn": "phi" },
+                    "retention": { "duration": "P7Y", "action": "anonymize" }
+                },
+                {
+                    "name": "Patient",
+                    "module": "visits",
+                    "fields": { "notes": "phi" }
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn compliance_entity_without_module_still_parses() {
+        // Manifests written before `module` existed carry only the name.
+        let entity: ReleaseEntityCompliance =
+            serde_json::from_value(serde_json::json!({ "name": "Order", "fields": {} })).unwrap();
+        assert_eq!(entity.name, "Order");
+        assert!(entity.module.is_none());
+        let back = serde_json::to_value(&entity).unwrap();
+        assert!(back.get("module").is_none());
+    }
 
     fn rust_release_test_manifest() -> ApplicationManifestData {
         ApplicationManifestData {

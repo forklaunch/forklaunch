@@ -15,7 +15,8 @@ use crate::{
     constants::get_platform_management_api_url,
     core::{
         ast::infrastructure::compliance::{
-            RetentionInfo, scan_all_compliance, scan_entity_compliance,
+            EntityKey, FieldClassificationsByEntity, RetentionByEntity, scan_all_compliance,
+            scan_entity_compliance,
         },
         command::command,
         hmac::AuthMode,
@@ -1005,19 +1006,22 @@ fn format_key(key: &str) -> String {
 /// `release create`, which attaches it to the release as the field inventory
 /// the platform's compliance documents describe.
 fn build_entity_reports(
-    field_classifications: &HashMap<String, HashMap<String, String>>,
-    retention_policies: &HashMap<String, RetentionInfo>,
+    field_classifications: &FieldClassificationsByEntity,
+    retention_policies: &RetentionByEntity,
     module_ctx: &ModuleEncryptionContext,
 ) -> Vec<EntityReport> {
-    let mut entity_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    entity_names.extend(field_classifications.keys().cloned());
-    entity_names.extend(retention_policies.keys().cloned());
+    // Keyed by (module, entity): two modules that each declare a `Patient`
+    // are two tables, and both belong in the report.
+    let mut entity_keys: std::collections::BTreeSet<EntityKey> = std::collections::BTreeSet::new();
+    entity_keys.extend(field_classifications.keys().cloned());
+    entity_keys.extend(retention_policies.keys().cloned());
 
-    entity_names
+    entity_keys
         .into_iter()
-        .map(|name| {
+        .map(|key| {
+            let module_protected = module_ctx.module_is_protected(&key.module);
             let mut field_reports: Vec<FieldReport> = field_classifications
-                .get(&name)
+                .get(&key)
                 .map(|fields| {
                     fields
                         .iter()
@@ -1027,7 +1031,7 @@ fn build_entity_reports(
                             // alike) — but only if the owning module registered an
                             // encryptor.
                             let encrypts = classification_encrypts(classification);
-                            let protected = encrypts && module_ctx.entity_is_protected(&name);
+                            let protected = encrypts && module_protected;
                             FieldReport {
                                 name: field_name.clone(),
                                 compliance: classification.clone(),
@@ -1040,13 +1044,13 @@ fn build_entity_reports(
             // `field_classifications` is a HashMap, so its fields iterate in a non-deterministic
             // order — sort by name so the report (and `--json`) is byte-stable for the same code.
             field_reports.sort_by(|a, b| a.name.cmp(&b.name));
-            let retention = retention_policies.get(&name).map(|r| RetentionReport {
+            let retention = retention_policies.get(&key).map(|r| RetentionReport {
                 duration: r.duration.clone(),
                 action: r.action.clone(),
             });
             EntityReport {
-                module: module_ctx.entity_module.get(&name).cloned(),
-                name,
+                module: Some(key.module),
+                name: key.entity,
                 fields: field_reports,
                 retention,
             }
@@ -1154,8 +1158,6 @@ fn classification_encrypts(classification: &str) -> bool {
 /// registers a `FieldEncryptor`.
 #[derive(Default)]
 struct ModuleEncryptionContext {
-    /// entity name -> owning module name
-    entity_module: HashMap<String, String>,
     /// module name -> registers a FieldEncryptor
     module_registers_encryptor: HashMap<String, bool>,
     /// module name -> number of classified (pii/phi/pci) fields it declares
@@ -1163,13 +1165,12 @@ struct ModuleEncryptionContext {
 }
 
 impl ModuleEncryptionContext {
-    /// True when the entity's module wires an encryptor. Unknown ownership is
-    /// treated as unprotected: claiming protection we cannot prove is the
-    /// failure mode that made this report untrustworthy in the first place.
-    fn entity_is_protected(&self, entity: &str) -> bool {
-        self.entity_module
-            .get(entity)
-            .and_then(|m| self.module_registers_encryptor.get(m))
+    /// True when the module wires an encryptor. An unknown module is treated
+    /// as unprotected: claiming protection we cannot prove is the failure mode
+    /// that made this report untrustworthy in the first place.
+    fn module_is_protected(&self, module: &str) -> bool {
+        self.module_registers_encryptor
+            .get(module)
             .copied()
             .unwrap_or(false)
     }
@@ -1194,8 +1195,8 @@ impl ModuleEncryptionContext {
     }
 }
 
-/// Detect, per module, which entities it owns and whether it registers a
-/// FieldEncryptor. Registration is looked for in the module's mikro-orm config
+/// Detect, per module, whether it registers a FieldEncryptor and how many
+/// classified fields it declares. Registration is looked for in the module's mikro-orm config
 /// and its DI registrations — the two places the platform wires one.
 fn scan_module_encryption_context(modules_path: &Path) -> ModuleEncryptionContext {
     let mut ctx = ModuleEncryptionContext::default();
@@ -1236,8 +1237,6 @@ fn scan_module_encryption_context(modules_path: &Path) -> ModuleEncryptionContex
             *ctx.module_classified_fields
                 .entry(module_name.clone())
                 .or_insert(0) += classified;
-            ctx.entity_module
-                .insert(entity.entity_name.clone(), module_name.clone());
         }
     }
 
