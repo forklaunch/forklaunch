@@ -909,14 +909,8 @@ mod tests {
     fn the_no_terminal_message_carries_the_account_the_user_typed() {
         let hint = account_hint_for(&AccountSource::Flag, Some("forklaunch"));
         let message = no_terminal_message(&hint);
-        assert!(
-            message.contains("forklaunch login --start --account forklaunch"),
-            "{message}"
-        );
-        assert!(
-            message.contains("forklaunch login --finish --account forklaunch"),
-            "{message}"
-        );
+        assert!(message.contains("forklaunch login --start --account forklaunch"));
+        assert!(message.contains("forklaunch login --finish --account forklaunch"));
         // The first two lines are the copyable commands.
         let lines: Vec<&str> = message.lines().collect();
         assert!(
