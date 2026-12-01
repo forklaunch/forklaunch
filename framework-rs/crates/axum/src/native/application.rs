@@ -50,6 +50,8 @@ impl NativeApplication {
         policy.validate_contracts(&registry)?;
         let mut options = McpServerOptions::new(service, version);
         options.transport = options.transport.with_allowed_origins([origin.to_owned()]);
+        options.protected_resource =
+            forklaunch_core::mcp::server::McpProtectedResource::from_env()?;
         Ok(Self {
             router,
             registry,

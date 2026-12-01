@@ -6,6 +6,7 @@ import { JWTPayload } from 'jose';
 import { ForklaunchRequest, MapSessionSchema } from './apiDefinition.types';
 import { SessionObject } from './contractDetails.types';
 import { DocsConfiguration } from './docsConfiguration.types';
+import type { McpOAuthOptions } from '../mcpGenerator/mcpOAuth';
 
 /**
  * Default subscription data structure.
@@ -279,6 +280,13 @@ export type ExpressLikeApplicationOptions<
         authenticate?: (
           request: http.IncomingMessage
         ) => Promise<Record<string, unknown> | undefined>;
+        /**
+         * OAuth per the MCP authorization spec: Protected Resource Metadata
+         * at `/.well-known/oauth-protected-resource`, 401 challenges naming
+         * it, and only tokens issued for this server (RFC 8707 audience)
+         * accepted. Also enabled by `MCP_AUTHORIZATION_SERVERS`.
+         */
+        oauth?: McpOAuthOptions;
         /**
          * Additional tools to register with the MCP server.
          */

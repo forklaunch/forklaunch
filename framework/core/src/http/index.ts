@@ -37,6 +37,16 @@ export {
   createRouteMcpAuthenticate,
   type McpAuthenticate
 } from './mcpGenerator/mcpAuth';
+export {
+  canonicalMcpResource,
+  createMcpOAuthAuthenticate,
+  mcpBearerChallenge,
+  McpInsufficientScopeError,
+  mcpProtectedResourceMetadata,
+  resolveMcpOAuth,
+  type McpOAuthOptions,
+  type ResolvedMcpOAuth
+} from './mcpGenerator/mcpOAuth';
 export * from './middleware/request/createContext.middleware';
 export * from './middleware/response/enrichExpressLikeSend.middleware';
 export * from './openApiV3Generator/openApiV3Generator';

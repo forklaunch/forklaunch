@@ -569,3 +569,47 @@ describe('MCP in front of authenticated routes (hyper-express)', () => {
     await client.close();
   });
 });
+
+describe('MCP authorization (OAuth protected resource, hyper-express)', () => {
+  const PORT = BASE_PORT + 20;
+  const RESOURCE = `http://127.0.0.1:${PORT}/mcp`;
+  const ISSUER = 'https://iam.example.test/api/auth';
+  let stop: () => Promise<void>;
+
+  beforeAll(async () => {
+    stop = await start(
+      buildApp({
+        oauth: {
+          authorizationServers: [ISSUER],
+          resource: RESOURCE,
+          jwksUrl: 'http://127.0.0.1:9/jwks'
+        }
+      }),
+      PORT
+    );
+  });
+
+  afterAll(async () => {
+    await stop();
+  });
+
+  it('serves the metadata and challenges with resource_metadata', async () => {
+    const metadata = await fetch(
+      `http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource/mcp`
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      resource: RESOURCE,
+      authorization_servers: [ISSUER]
+    });
+    const response = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: initializeBody
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource/mcp"`
+    );
+  });
+});

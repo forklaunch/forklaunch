@@ -4,6 +4,13 @@ import { randomUUID } from 'crypto';
 import { FastMCP, FastMCPSession } from 'fastmcp';
 import http from 'http';
 import { getGeneratedMcpAuthenticate, McpAuthenticate } from './mcpAuth';
+import {
+  getGeneratedMcpOAuth,
+  mcpBearerChallenge,
+  McpInsufficientScopeError,
+  mcpProtectedResourceMetadataResponse,
+  ResolvedMcpOAuth
+} from './mcpOAuth';
 
 type McpSessionEntry = {
   transport: WebStandardStreamableHTTPServerTransport;
@@ -60,10 +67,17 @@ export function createMcpHttpHandler(
      * Number of cluster workers sharing the application port.
      */
     workerCount?: number;
+    /**
+     * OAuth settings for challenges and metadata; defaults to the ones
+     * `generateMcpServer` resolved for this server.
+     */
+    oauth?: ResolvedMcpOAuth;
   }
 ) {
   const authenticate =
     options?.authenticate ?? getGeneratedMcpAuthenticate(mcpServer);
+  const oauth: ResolvedMcpOAuth | undefined =
+    options?.oauth ?? getGeneratedMcpOAuth(mcpServer);
   const mode = options?.sessions ?? 'stateless';
   if (mode === 'stateful' && (options?.workerCount ?? 1) > 1) {
     throw new Error(
@@ -108,7 +122,8 @@ export function createMcpHttpHandler(
   async function authenticateRequest(
     authRequest: http.IncomingMessage
   ): Promise<
-    { ok: true; auth: Record<string, unknown> | undefined } | { ok: false }
+    | { ok: true; auth: Record<string, unknown> | undefined }
+    | { ok: false; insufficientScope?: string[] }
   > {
     if (!authenticate) {
       return { ok: true, auth: undefined };
@@ -116,9 +131,32 @@ export function createMcpHttpHandler(
     try {
       const auth = await authenticate(authRequest);
       return auth ? { ok: true, auth } : { ok: false };
-    } catch {
-      return { ok: false };
+    } catch (error) {
+      return error instanceof McpInsufficientScopeError
+        ? { ok: false, insufficientScope: error.missing }
+        : { ok: false };
     }
+  }
+
+  /** 401 (no or bad credential) or 403 (missing scope), per RFC 6750. */
+  function refuse(
+    authRequest: http.IncomingMessage,
+    insufficientScope?: string[]
+  ): Response {
+    if (insufficientScope) {
+      return jsonRpcError(403, -32001, 'Forbidden', {
+        'WWW-Authenticate': mcpBearerChallenge(oauth, {
+          code: 'insufficient_scope'
+        })
+      });
+    }
+    const presented = Boolean(authRequest.headers?.authorization);
+    return jsonRpcError(401, -32001, 'Unauthorized', {
+      'WWW-Authenticate': mcpBearerChallenge(
+        oauth,
+        oauth && presented ? { code: 'invalid_token' } : undefined
+      )
+    });
   }
 
   async function handleStateless(
@@ -209,9 +247,7 @@ export function createMcpHttpHandler(
   ): Promise<Response> {
     const authResult = await authenticateRequest(authRequest);
     if (!authResult.ok) {
-      return jsonRpcError(401, -32001, 'Unauthorized', {
-        'WWW-Authenticate': 'Bearer'
-      });
+      return refuse(authRequest, authResult.insufficientScope);
     }
 
     return mode === 'stateless'
@@ -228,7 +264,17 @@ export function createMcpHttpHandler(
     await Promise.all(entries.map(({ session }) => session.close()));
   }
 
-  return { handle, close, sessions };
+  /**
+   * Paths the RFC 9728 Protected Resource Metadata is served on (empty when
+   * OAuth is off), and its response. Adapters route these paths here.
+   */
+  const metadataPaths = oauth?.metadataPaths ?? [];
+  const protectedResourceMetadata = () =>
+    oauth
+      ? mcpProtectedResourceMetadataResponse(oauth)
+      : jsonRpcError(404, -32601, 'Not found');
+
+  return { handle, close, sessions, metadataPaths, protectedResourceMetadata };
 }
 
 /**
