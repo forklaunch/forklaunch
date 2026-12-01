@@ -125,6 +125,8 @@ await stripe.checkout.sessions.create({
 });
 ```
 
+The business owner does not need your app to start onboarding: an organization admin can run `forklaunch payments onboard -e <environment>` (or `--instance <id>`), or click **Set up payments** on the dashboard's Payments card. Both create the same connected account the app's `onboardingLink()` would, and `forklaunch payments status` shows whether charges and payouts are enabled. See the [payments command](/docs/cli/payments.md).
+
 A service that already registers a Stripe client keeps it. billing-stripe's own factory already works as below. An ecommerce-stripe one is switched to the same shape, with the key made optional. The factory picks one of three, in this order:
 
 1. `STRIPE_API_KEY` is set: the service calls Stripe directly with that key, **even when the gateway settings are present**. The key wins on purpose: the gateway settings also reach a regular app's component that uses another platform feature, such as email, and that must not reroute its payments. When both are present, the factory `infra add` writes logs a warning as it builds the Stripe client, saying the key bypasses the gateway.
@@ -291,5 +293,6 @@ For a HIPAA app (the application's or environment's compliance standards include
 
 - [Infra command](/docs/cli/infra.md)
 - [Domain command](/docs/cli/domain.md)
+- [Payments command](/docs/cli/payments.md)
 - [Deploy command](/docs/cli/deploy.md)
 - [Infrastructure overview](/docs/infrastructure/overview.md)
