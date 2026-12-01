@@ -3,6 +3,7 @@
 
     python3 generated_ci.py typescript   # pnpm app and bun app: service + worker
     python3 generated_ci.py rust         # Rust app: service + worker
+    python3 generated_ci.py modules      # pnpm apps with every blueprint module
 
 Each application is created with default options, then committed the way
 .github/BRANCH_PROTECTION.md tells its owner to (install and build once, commit
@@ -16,9 +17,14 @@ For TypeScript it also proves the tenancy audit gates CI: a cross-tenant read
 committed to the application fails the "Tenant isolation" step with the rule
 and line, and removing it passes again.
 
-Set FORKLAUNCH_CLI to the CLI under test. FORKLAUNCH_GENERATED_CI_DOCKER=1 also
-runs the Docker job (image builds); it is off by default because image builds
-are covered by the rust-images shard. FORKLAUNCH_KEEP_FIXTURE=1 keeps the apps.
+The Docker job runs too: it builds each image and starts every process with
+the PostgreSQL, Redis and migrations docker-compose.yaml gives it, then checks
+health, OpenAPI and MCP. FORKLAUNCH_GENERATED_CI_DOCKER=0 skips it. The
+`modules` applications skip it always: their compose files do not yet give the
+module processes the settings they need to start (IAM_URL, the IAM runtime
+auth binding, EMBEDDING_PROVIDER).
+
+Set FORKLAUNCH_CLI to the CLI under test. FORKLAUNCH_KEEP_FIXTURE=1 keeps the apps.
 """
 import json
 import os
@@ -43,7 +49,7 @@ except ImportError:
             check=True, capture_output=True, text=True).stdout)
 
 language = sys.argv[1] if len(sys.argv) > 1 else 'typescript'
-assert language in ('typescript', 'rust'), language
+assert language in ('typescript', 'rust', 'modules'), language
 cli = shlex.split(os.environ.get('FORKLAUNCH_CLI') or 'cargo run --release')
 cli[0] = shutil.which(cli[0]) or str(Path(cli[0]).resolve())
 root = Path(tempfile.mkdtemp(prefix=f'forklaunch-generated-ci-{language}-'))
@@ -52,7 +58,7 @@ env = {**os.environ, 'GIT_AUTHOR_NAME': 'ci', 'GIT_AUTHOR_EMAIL': 'ci@example.co
 # The generated application must be formatted as its CI checks it.
 for variable in ('FORKLAUNCH_SKIP_FORMAT', 'RUSTUP_TOOLCHAIN'):
     env.pop(variable, None)
-DOCKER = os.environ.get('FORKLAUNCH_GENERATED_CI_DOCKER') == '1'
+DOCKER = os.environ.get('FORKLAUNCH_GENERATED_CI_DOCKER', '1') == '1'
 PINNED_CLI_URL = 'https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64'
 
 
@@ -153,14 +159,28 @@ def run_job(app, job_id, stop_after=None):
     return None, ''.join(output)
 
 
-def run_jobs(app, expected_jobs):
+def remove_images(app):
+    """The images the Docker job built, so repeated runs do not fill the disk."""
+    compose = load_yaml(app / 'docker-compose.yaml')
+    images = sorted({service['image'] for service in compose.get('services', {}).values()
+                     if service.get('build') and service.get('image')})
+    if images:
+        subprocess.run(['docker', 'image', 'rm', '--force', *images], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_jobs(app, expected_jobs, docker=True):
     jobs = list(workflow(app)['jobs'])
     assert jobs == expected_jobs, f'{app.name} ci.yml jobs {jobs} != {expected_jobs}'
     for job_id in jobs:
-        if job_id == 'docker' and not DOCKER:
-            print(f'\n=== {app.name}: docker job skipped (FORKLAUNCH_GENERATED_CI_DOCKER=1 runs it)', flush=True)
+        if job_id == 'docker' and not (DOCKER and docker):
+            print(f'\n=== {app.name}: docker job skipped', flush=True)
             continue
-        failed, _ = run_job(app, job_id)
+        try:
+            failed, _ = run_job(app, job_id)
+        finally:
+            if job_id == 'docker':
+                remove_images(app)
         assert failed is None, f'{app.name}: CI job {job_id} failed at "{failed}"'
         print(f'PASS {app.name}: CI job {job_id}', flush=True)
 
@@ -224,6 +244,25 @@ export async function otherOrganizationsOrders(em: EntityManager, someoneElse: s
     print('PASS pnpm-app: Tenant isolation passes again once it is removed', flush=True)
 
 
+# Blueprint modules that `init application -m` accepts, split where two cannot
+# share an application (one IAM and one billing implementation each).
+MODULE_APPS = {
+    'base-modules': ['iam-base', 'billing-base', 'cac-base', 'mlse-base'],
+    'stripe-modules': ['iam-better-auth', 'billing-stripe', 'ecommerce-stripe'],
+}
+
+
+def modules():
+    for name, chosen in MODULE_APPS.items():
+        app = root / name
+        flags = [flag for module in chosen for flag in ('-m', module)]
+        forklaunch('init', 'application', name, '-p', name, '-o', 'src/modules', '-d', 'postgresql',
+                   '-f', 'prettier', '-l', 'oxlint', '-v', 'zod', '-F', 'express', '-r', 'node', '-t', 'vitest',
+                   *flags, '-D', 'Generated CI', '-A', 'ForkLaunch', '-L', 'MIT')
+        first_commit(app, ('src/modules', ['pnpm', 'install']), ('src/modules', ['pnpm', 'run', 'build']))
+        run_jobs(app, ['typescript', 'docker'], docker=False)
+
+
 def rust():
     app = root / 'rust-app'
     forklaunch('init', 'application', 'rust-app', '--language', 'rust', '-D', 'Generated CI',
@@ -244,7 +283,7 @@ def rust():
 
 
 try:
-    typescript() if language == 'typescript' else rust()
+    {'typescript': typescript, 'rust': rust, 'modules': modules}[language]()
     print(f'PASS generated {language} application CI', flush=True)
 finally:
     if os.environ.get('FORKLAUNCH_KEEP_FIXTURE'):

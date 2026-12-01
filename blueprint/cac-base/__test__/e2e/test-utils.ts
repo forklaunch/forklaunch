@@ -13,6 +13,7 @@ import {
 import { EntityManager } from '@mikro-orm/postgresql';
 import dotenv from 'dotenv';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { existsSync, readdirSync } from 'node:fs';
 import http from 'node:http';
 import * as path from 'path';
 
@@ -31,6 +32,18 @@ export function forkPostgresEm(setup: TestSetupResult): EntityManager {
 }
 
 dotenv.config({ path: path.join(__dirname, '../../.env.test') });
+
+// .env.test is git-ignored in generated applications, so a fresh checkout
+// (CI) has none: these test-only values apply wherever it sets nothing. The
+// CLI fills in the application's database when it copies this module.
+const testEnvDefaults: Record<string, string> = {
+  DATABASE_TYPE: '{{database}}',
+  ENCRYPTION_KEY: 'test-encryption-key-not-a-real-secret',
+  DB_SSL: 'false'
+};
+for (const [key, value] of Object.entries(testEnvDefaults)) {
+  process.env[key] ??= value;
+}
 
 // Compliance entities (Patient, CodeSetLicense, ...) require a registered
 // field encryptor before any entity module is imported.
@@ -212,6 +225,16 @@ export async function stopIamStub(): Promise<void> {
 
 let harness: BlueprintTestHarness;
 
+const migrationsPath = path.join(__dirname, '../../migrations');
+// A generated application gets this module without its migrations (`pnpm
+// migrate:init` writes the first one for the chosen database), so build the
+// schema from the entities until a migration exists.
+const hasMigrations =
+  existsSync(migrationsPath) &&
+  readdirSync(migrationsPath).some((file) =>
+    /^Migration.*\.(js|ts)$/.test(file)
+  );
+
 export const setupTestDatabase = async (): Promise<TestSetupResult> => {
   const port = await startIamStub();
   const jwks = await getJwksDataUri();
@@ -224,8 +247,8 @@ export const setupTestDatabase = async (): Promise<TestSetupResult> => {
       return { ...config, discovery: { ...config.discovery } };
     },
     databaseType: getEnvVar('DATABASE_TYPE') as DatabaseType,
-    useMigrations: true,
-    migrationsPath: path.join(__dirname, '../../migrations'),
+    useMigrations: hasMigrations,
+    migrationsPath,
     needsRedis: true,
     customEnvVars: {
       JWKS_PUBLIC_KEY_URL: jwks,

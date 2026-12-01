@@ -1005,7 +1005,12 @@ impl CliCommand for WorkerCommand {
 
             // These will be properly generated when initialized
             generated_better_auth_secret: String::new(),
-            generated_hmac_secret: String::new(),
+            // Workers' HTTP servers verify internal requests with the app's
+            // HMAC secret; share it with the projects that already have one.
+            generated_hmac_secret: crate::core::env_defaults::find_existing_hmac_secret(
+                &base_path,
+            )
+            .unwrap_or_else(|| crate::core::manifest::service::generate_random_secret(32)),
             // Reuse the app's field-encryption key (services and workers share
             // encrypted cache records); mint one only for key-less apps.
             generated_encryption_key: crate::core::env_defaults::find_existing_encryption_key(

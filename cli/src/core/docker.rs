@@ -2372,6 +2372,13 @@ pub(crate) fn add_service_definition_to_docker_compose(
             manifest_data.generated_encryption_key.clone(),
         );
     }
+    // Registrations require HMAC_SECRET_KEY (internal request signing) in every service.
+    if !manifest_data.generated_hmac_secret.is_empty() {
+        environment.insert(
+            "HMAC_SECRET_KEY".to_string(),
+            manifest_data.generated_hmac_secret.clone(),
+        );
+    }
     if manifest_data.is_better_auth {
         environment.insert(
             "BETTER_AUTH_SECRET".to_string(),
@@ -2638,6 +2645,13 @@ pub(crate) fn add_worker_definition_to_docker_compose(
         environment.insert(
             "ENCRYPTION_KEY".to_string(),
             manifest_data.generated_encryption_key.clone(),
+        );
+    }
+    // Registrations require HMAC_SECRET_KEY (internal request signing) in every worker.
+    if !manifest_data.generated_hmac_secret.is_empty() {
+        environment.insert(
+            "HMAC_SECRET_KEY".to_string(),
+            manifest_data.generated_hmac_secret.clone(),
         );
     }
 
