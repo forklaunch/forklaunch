@@ -121,4 +121,63 @@ mod tests {
         assert!(json["entities"].is_array());
         assert!(json["storage"].is_array());
     }
+
+    /// Two services that each declare a `Patient` both reach the release's
+    /// field inventory, each attributed to its own module with its own fields
+    /// and encryption. Keyed by bare name, one replaced the other depending on
+    /// directory order, and a whole service's regulated fields went missing
+    /// from the documents built from the inventory.
+    #[test]
+    fn same_entity_name_in_two_modules_is_kept_per_module() {
+        let dir = tempfile::tempdir().unwrap();
+        for (module, body, registers) in [
+            (
+                "cac",
+                "export const Patient = defineComplianceEntity({ name: 'Patient', properties: { id: fp.uuid().primary().compliance('none'), ssn: fp.string().compliance('phi') } });",
+                true,
+            ),
+            (
+                "visits",
+                "export const Patient = defineComplianceEntity({ name: 'Patient', properties: { id: fp.uuid().primary().compliance('none'), notes: fp.string().compliance('phi') } });",
+                false,
+            ),
+        ] {
+            let entities = dir.path().join(module).join("persistence").join("entities");
+            std::fs::create_dir_all(&entities).unwrap();
+            std::fs::write(entities.join("patient.entity.ts"), body).unwrap();
+            if registers {
+                std::fs::write(
+                    dir.path().join(module).join("registrations.ts"),
+                    "registerEncryptor(encryptor);",
+                )
+                .unwrap();
+            }
+        }
+
+        let inventory = scan_field_inventory(dir.path(), &Default::default()).unwrap();
+        let json = serde_json::to_value(&inventory).unwrap();
+        let patients: Vec<_> = json["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == "Patient")
+            .collect();
+        assert_eq!(patients.len(), 2, "{json}");
+        let field = |entity: &serde_json::Value, name: &str| {
+            entity["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name)
+                .cloned()
+        };
+        assert_eq!(patients[0]["module"], "cac");
+        assert_eq!(field(patients[0], "ssn").unwrap()["encrypted"], true);
+        assert!(field(patients[0], "notes").is_none());
+        assert_eq!(patients[1]["module"], "visits");
+        // visits wires no encryptor, so its field is reported unencrypted even
+        // though cac's same-named entity is protected.
+        assert_eq!(field(patients[1], "notes").unwrap()["encrypted"], false);
+        assert!(field(patients[1], "ssn").is_none());
+    }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -685,15 +685,38 @@ pub fn extract_compliance_from_source(source_code: &str) -> Result<Vec<EntityCom
     extract_compliance_from_source_with_path(source_code, Path::new(""))
 }
 
-/// Scan all projects under the modules path and return aggregated compliance data.
+/// Identifies one entity declaration: the module (directory under the modules
+/// path) that declares it, and the entity's name. Two modules may each declare
+/// an entity with the same name (a `visits` and a `cac` service can both have a
+/// `Patient`); they are different tables in different databases, so they are
+/// kept apart rather than one silently replacing the other.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntityKey {
+    pub module: String,
+    pub entity: String,
+}
+
+impl EntityKey {
+    pub fn new(module: impl Into<String>, entity: impl Into<String>) -> Self {
+        Self {
+            module: module.into(),
+            entity: entity.into(),
+        }
+    }
+}
+
+/// Classified fields per entity, keyed by (module, entity), in a stable order.
+pub type FieldClassificationsByEntity = BTreeMap<EntityKey, HashMap<String, String>>;
+/// Retention rule per entity, keyed by (module, entity), in a stable order.
+pub type RetentionByEntity = BTreeMap<EntityKey, RetentionInfo>;
+
+/// Scan all projects under the modules path and return aggregated compliance data,
+/// keyed by (module, entity) so same-named entities in different modules are all kept.
 pub fn scan_all_compliance(
     modules_path: &Path,
-) -> Result<(
-    HashMap<String, HashMap<String, String>>,
-    HashMap<String, RetentionInfo>,
-)> {
-    let mut all_field_classifications: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut all_retention: HashMap<String, RetentionInfo> = HashMap::new();
+) -> Result<(FieldClassificationsByEntity, RetentionByEntity)> {
+    let mut all_field_classifications = FieldClassificationsByEntity::new();
+    let mut all_retention = RetentionByEntity::new();
 
     if !modules_path.exists() {
         return Ok((all_field_classifications, all_retention));
@@ -706,16 +729,19 @@ pub fn scan_all_compliance(
         if !project_path.is_dir() {
             continue;
         }
+        let Some(module_name) = project_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
 
         let entities = scan_entity_compliance(&project_path)?;
 
         for entity in entities {
+            let key = EntityKey::new(module_name, entity.entity_name.clone());
             if !entity.field_classifications.is_empty() {
-                all_field_classifications
-                    .insert(entity.entity_name.clone(), entity.field_classifications);
+                all_field_classifications.insert(key.clone(), entity.field_classifications);
             }
             if let Some(retention) = entity.retention {
-                all_retention.insert(entity.entity_name.clone(), retention);
+                all_retention.insert(key, retention);
             }
         }
     }
@@ -1191,12 +1217,72 @@ mod tests {
 
         let (fields, retention) = scan_all_compliance(modules_path).unwrap();
 
-        let patient = fields.get("Patient").unwrap();
+        let patient = fields.get(&EntityKey::new("svc-a", "Patient")).unwrap();
         assert_eq!(patient.get("name").unwrap(), "pii");
         assert_eq!(patient.get("id").unwrap(), "none"); // from spread
-        assert!(fields.contains_key("Order"));
-        assert_eq!(retention.get("Patient").unwrap().duration, "P3Y");
-        assert!(!retention.contains_key("Order"));
+        assert!(fields.contains_key(&EntityKey::new("svc-b", "Order")));
+        assert_eq!(
+            retention
+                .get(&EntityKey::new("svc-a", "Patient"))
+                .unwrap()
+                .duration,
+            "P3Y"
+        );
+        assert!(!retention.contains_key(&EntityKey::new("svc-b", "Order")));
+    }
+
+    /// Two modules each declaring a `Patient` must both be reported, each with
+    /// its own fields and retention. Keyed by bare name, whichever directory
+    /// `read_dir` returned last replaced the other.
+    #[test]
+    fn test_scan_all_compliance_same_entity_name_in_two_modules() {
+        use std::fs::{create_dir_all, write};
+
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let modules_path = temp_dir.path();
+
+        for (module, body) in [
+            (
+                "cac",
+                "export const Patient = defineComplianceEntity({ name: 'Patient', properties: { id: fp.uuid().primary().compliance('none'), ssn: fp.string().compliance('phi') } });",
+            ),
+            (
+                "visits",
+                "export const Patient = defineComplianceEntity({ name: 'Patient', retention: { duration: 'P6Y', action: 'delete' }, properties: { id: fp.uuid().primary().compliance('none'), notes: fp.string().compliance('phi'), email: fp.string().compliance('pii') } });",
+            ),
+        ] {
+            let dir = modules_path
+                .join(module)
+                .join("persistence")
+                .join("entities");
+            create_dir_all(&dir).unwrap();
+            write(dir.join("patient.entity.ts"), body).unwrap();
+        }
+
+        let (fields, retention) = scan_all_compliance(modules_path).unwrap();
+
+        assert_eq!(fields.len(), 2);
+        let cac = fields.get(&EntityKey::new("cac", "Patient")).unwrap();
+        assert_eq!(cac.get("ssn").unwrap(), "phi");
+        assert!(cac.get("notes").is_none());
+        let visits = fields.get(&EntityKey::new("visits", "Patient")).unwrap();
+        assert_eq!(visits.get("notes").unwrap(), "phi");
+        assert_eq!(visits.get("email").unwrap(), "pii");
+        assert!(visits.get("ssn").is_none());
+
+        assert_eq!(retention.len(), 1);
+        assert_eq!(
+            retention
+                .get(&EntityKey::new("visits", "Patient"))
+                .unwrap()
+                .duration,
+            "P6Y"
+        );
+        // Stable order: module, then entity.
+        let keys: Vec<_> = fields.keys().map(|k| k.module.as_str()).collect();
+        assert_eq!(keys, vec!["cac", "visits"]);
     }
 
     #[test]
