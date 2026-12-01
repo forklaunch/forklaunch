@@ -438,6 +438,7 @@ const invitation = await em.findOne(InvitationEntity, { id: invitationId });
 Preferred pattern:
 
 ```typescript
+// forklaunch-tenancy: allow locating the invitation's organization by primary key
 const rows = (await em.getConnection().execute(
   `
     select organization_id as "organizationId"
@@ -467,6 +468,80 @@ If the read is only needed for authorization or routing, prefer raw FK lookup or
 lookup-hash columns over entity hydration.
 
 If in doubt, scope it.
+
+### Static Check: `forklaunch compliance audit-tenancy`
+
+`forklaunch compliance audit-tenancy` reads the app's production TypeScript
+(not `*.test.ts`/`*.spec.ts`, `__test__/`, `test/`, `tests/`, migrations or
+seeders) and reports code that reaches rows under the wrong tenant. Errors exit
+1; warnings exit 1 only with `--strict`. Run it in CI.
+
+Encryption-binding rules (fixed severity):
+
+| Rule | Severity | Finds |
+| --- | --- | --- |
+| `empty-tenant` | error | the empty tenant `''` bound on purpose |
+| `unbound-resolve` | error | an entity-manager-backed service resolved with no `tenantId` |
+| `super-admin-read` | warning | `getSuperAdminContext(em)` not re-bound on the same statement |
+| `unbound-fork` | warning | `em.fork()` of a bound manager, not re-wrapped |
+
+Data-access rules (configurable). An entity is tenant-scoped when it declares
+the tenant column (`organizationId`, or the relation `organization`, or what
+`setupTenantFilter(orm, { column })` names), directly or through a spread of a
+shared properties object:
+
+| Rule | Finds |
+| --- | --- |
+| `unbound-orm-access` | a tenant-scoped entity queried or written through `orm.em` or `orm.em.fork()` with no tenant bound (no `wrapEmWithTenantContext`, no `setFilterParams('tenant', { tenantId })`) |
+| `tenant-filter-off` | `filters: false`, `filters: { tenant: false }` (also via a constant or spread) or a `filters` value it cannot read, on a tenant-scoped query; `setFilterParams('tenant', {})`; `addFilter({ name: 'tenant' })`; a query builder on a tenant-scoped entity that neither calls `applyFilters()` nor names the tenant column |
+| `raw-sql` | in a project that declares tenant-scoped entities: `execute`/`raw` on a manager or connection, or `getKysely()`/`getKnex()`, whose statement is not visibly tenant-bound (see below) |
+| `blank-tenant-write` | `create`/`insert`/`upsert` of a tenant-scoped entity with the tenant `''`, `null`/`undefined` (unless the column is `.nullable()`), or with no tenant key at all in a literal object with no spread; `row.organizationId = ''` |
+| `unbound-orm-handoff` | `orm.em` or an unbound `orm.em.fork()` passed to a function or constructor, or returned: the query happens where this check does not follow |
+
+A raw statement is **visibly tenant-bound** when its text is a literal (string,
+template, concatenation, or a constant declared in the project) and it compares
+the tenant column (`organization_id` or `organizationId`) to a bound parameter
+(`= ?`, `= $1`, `= :name`, `= ${…}`, `= any(?)`, `in (?`), or inserts into a
+column list that names it, or touches no table (`select 1`), or names only
+tables of entities that are not tenant-scoped. A builder from `getKysely()` /
+`getKnex()` passes when the same statement has `where('organization_id', …)`.
+
+Severities live in `.forklaunch/manifest.toml`; each is `"error"`, `"warn"` or
+`"off"`, and a rule with no key takes the CLI default (`warn`; the handoff rule
+is always `warn` unless set):
+
+```toml
+[compliance.tenancy]
+unbound-orm-access = "error"
+tenant-filter-off = "error"
+raw-sql = "error"
+blank-tenant-write = "error"
+unbound-orm-handoff = "warn"
+```
+
+`--strict` still turns every warning into a failure.
+
+Not flagged: `getSuperAdminContext(em)` and helpers named for it
+(`*SuperAdmin*`) — the declared cross-tenant path, reported by
+`super-admin-read` instead; migrations, seeders and tests.
+
+A deliberate crossing — a locator read by primary key, a retention sweep, a
+user erasure across organizations — carries a reason on the line above the
+statement:
+
+```typescript
+// forklaunch-tenancy: allow ids are global; reads only whether one is taken
+const taken = await em.count(Encounter, { id }, { filters: false });
+```
+
+To adopt the check on an existing app without fixing everything first,
+`--write-baseline` records today's findings in
+`.forklaunch/tenancy-baseline.json`; only new findings fail from then on.
+
+What it cannot see: a manager whose binding happens in another file (a
+parameter or injected manager is taken to be the request's bound one), a
+statement or `filters` value built at run time somewhere else, and anything
+reached through `any`. It reads syntax, not types.
 
 ### Tenant-Encrypted IAM/Auth Surface Pattern
 
