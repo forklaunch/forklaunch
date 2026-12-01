@@ -77,7 +77,7 @@ RUST_GENERATION = (E2E_RUST, PACKAGED, CLI_TESTS)
 # CLI modules that only talk to the platform or report on a project: they
 # scaffold nothing, and no E2E script runs them.
 CLI_PLATFORM_MODULES = (
-    'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context',
+    'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context', 'mcp',
     'data', 'deploy', 'dlq', 'drift', 'github', 'integrate', 'logout', 'managed', 'model',
     'notifiers', 'observe', 'org', 'score', 'version', 'whoami', 'worker',
 )
