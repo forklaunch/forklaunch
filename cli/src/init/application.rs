@@ -920,7 +920,7 @@ impl CliCommand for ApplicationCommand {
             platform_application_id: None,
             platform_organization_id: None,
             framework: None,
-            compliance: None,
+            compliance: crate::compliance::tenancy::generated_manifest_compliance(),
         };
 
         let mut rendered_templates = Vec::new();

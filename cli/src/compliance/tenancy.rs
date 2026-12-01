@@ -1,5 +1,6 @@
 //! `forklaunch compliance audit-tenancy`: a static check for the access
-//! patterns that read or write encrypted columns under the wrong tenant key.
+//! patterns that read or write encrypted columns under the wrong tenant key,
+//! and (in `tenancy_access`) for the ones that reach another tenant's rows.
 //!
 //! Every encrypted column is written under one tenant's key (HKDF of the
 //! master key and the tenant id) and decrypts only under that key; a WHERE
@@ -14,22 +15,36 @@
 //! can gate CI; warnings do not unless `--strict`. A line can be exempted
 //! with `// forklaunch-tenancy: allow <reason>` on the line above it — the
 //! reason is required and is reported alongside the exemption.
+//!
+//! The data-access rules (`unbound-orm-access`, `tenant-filter-off`,
+//! `raw-sql`, `blank-tenant-write`, `unbound-orm-handoff`) each take a
+//! severity from `[compliance.tenancy]` in `.forklaunch/manifest.toml`:
+//! `"error"`, `"warn"` or `"off"`. A rule with no key there takes
+//! `DEFAULT_DATA_ACCESS_SEVERITY`.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde::{Deserialize, Serialize};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
+use super::tenancy_access::{
+    self, RULE_BLANK_TENANT_WRITE, RULE_RAW_SQL, RULE_TENANT_FILTER_OFF, RULE_UNBOUND_ORM_ACCESS,
+    RULE_UNBOUND_ORM_HANDOFF,
+};
 use crate::{
     CliCommand,
-    core::{command::command, validate::require_manifest},
+    core::{
+        command::command,
+        manifest::{ComplianceManifestConfig, TenancyManifestConfig},
+        validate::require_manifest,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -115,6 +130,152 @@ pub(crate) fn apply_baseline(
     baseline: &TenancyBaseline,
 ) -> (Vec<TenancyFinding>, Vec<TenancyFinding>) {
     findings.into_iter().partition(|f| !baseline.covers(f))
+}
+
+/// What a data-access rule does when it fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuleSeverity {
+    /// Fails the run.
+    Error,
+    /// Reported; fails the run only under `--strict`.
+    Warn,
+    /// Not reported.
+    Off,
+}
+
+impl RuleSeverity {
+    fn as_str(self) -> &'static str {
+        match self {
+            RuleSeverity::Error => "error",
+            RuleSeverity::Warn => "warn",
+            RuleSeverity::Off => "off",
+        }
+    }
+
+    fn parse(rule: &str, value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "error" => Ok(RuleSeverity::Error),
+            "warn" | "warning" => Ok(RuleSeverity::Warn),
+            "off" => Ok(RuleSeverity::Off),
+            other => bail!(
+                "[compliance.tenancy] {rule} = \"{other}\" in .forklaunch/manifest.toml: expected \"error\", \"warn\" or \"off\""
+            ),
+        }
+    }
+}
+
+/// The severity of the four rules that find code able to cross the tenant
+/// line (`unbound-orm-access`, `tenant-filter-off`, `raw-sql`,
+/// `blank-tenant-write`) in an application whose manifest does not say.
+///
+/// `Warn`: upgrading the CLI fails no existing application's CI. Change this
+/// one line to `RuleSeverity::Error` to make them fail by default.
+pub(crate) const DEFAULT_DATA_ACCESS_SEVERITY: RuleSeverity = RuleSeverity::Warn;
+
+/// What `forklaunch init application` writes for those four rules under
+/// `[compliance.tenancy]` in a new application's manifest. `None` writes
+/// nothing, so a new application takes `DEFAULT_DATA_ACCESS_SEVERITY` like any
+/// other. Change this one line to `Some(RuleSeverity::Error)` to have new
+/// applications fail on them while existing ones keep the default.
+pub(crate) const GENERATED_APP_DATA_ACCESS_SEVERITY: Option<RuleSeverity> = None;
+
+/// The rules `DEFAULT_DATA_ACCESS_SEVERITY` governs.
+const DATA_ACCESS_RULES: &[&str] = &[
+    RULE_UNBOUND_ORM_ACCESS,
+    RULE_TENANT_FILTER_OFF,
+    RULE_RAW_SQL,
+    RULE_BLANK_TENANT_WRITE,
+];
+
+/// The `[compliance]` section `init application` gives a new manifest.
+pub(crate) fn generated_manifest_compliance() -> Option<ComplianceManifestConfig> {
+    manifest_compliance_for(GENERATED_APP_DATA_ACCESS_SEVERITY)
+}
+
+fn manifest_compliance_for(severity: Option<RuleSeverity>) -> Option<ComplianceManifestConfig> {
+    let severity = severity?.as_str().to_string();
+    Some(ComplianceManifestConfig {
+        tenancy: Some(TenancyManifestConfig {
+            unbound_orm_access: Some(severity.clone()),
+            unbound_orm_handoff: None,
+            tenant_filter_off: Some(severity.clone()),
+            raw_sql: Some(severity.clone()),
+            blank_tenant_write: Some(severity),
+        }),
+        ..ComplianceManifestConfig::default()
+    })
+}
+
+/// The severity of each configurable rule for one application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TenancySeverities(BTreeMap<&'static str, RuleSeverity>);
+
+impl Default for TenancySeverities {
+    fn default() -> Self {
+        let mut rules: BTreeMap<&'static str, RuleSeverity> = DATA_ACCESS_RULES
+            .iter()
+            .map(|rule| (*rule, DEFAULT_DATA_ACCESS_SEVERITY))
+            .collect();
+        // A handoff is a place this check stops following, not a proven
+        // crossing: a warning unless the application says otherwise.
+        rules.insert(RULE_UNBOUND_ORM_HANDOFF, RuleSeverity::Warn);
+        Self(rules)
+    }
+}
+
+impl TenancySeverities {
+    /// Defaults, overridden by `[compliance.tenancy]` where it names a rule.
+    pub(crate) fn from_manifest(compliance: Option<&ComplianceManifestConfig>) -> Result<Self> {
+        let mut severities = Self::default();
+        let Some(config) = compliance.and_then(|c| c.tenancy.as_ref()) else {
+            return Ok(severities);
+        };
+        for (rule, value) in [
+            (RULE_UNBOUND_ORM_ACCESS, &config.unbound_orm_access),
+            (RULE_UNBOUND_ORM_HANDOFF, &config.unbound_orm_handoff),
+            (RULE_TENANT_FILTER_OFF, &config.tenant_filter_off),
+            (RULE_RAW_SQL, &config.raw_sql),
+            (RULE_BLANK_TENANT_WRITE, &config.blank_tenant_write),
+        ] {
+            if let Some(value) = value {
+                severities.0.insert(rule, RuleSeverity::parse(rule, value)?);
+            }
+        }
+        Ok(severities)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all(severity: RuleSeverity) -> Self {
+        let mut severities = Self::default();
+        for value in severities.0.values_mut() {
+            *value = severity;
+        }
+        severities
+    }
+
+    /// Give each finding of a configurable rule its configured severity,
+    /// dropping the rules that are off. Other rules pass through untouched.
+    fn apply(&self, findings: Vec<TenancyFinding>) -> Vec<TenancyFinding> {
+        findings
+            .into_iter()
+            .filter_map(|mut finding| match self.0.get(finding.rule) {
+                Some(RuleSeverity::Off) => None,
+                Some(RuleSeverity::Error) => {
+                    finding.severity = TenancySeverity::Error;
+                    Some(finding)
+                }
+                Some(RuleSeverity::Warn) => {
+                    finding.severity = TenancySeverity::Warning;
+                    Some(finding)
+                }
+                None => Some(finding),
+            })
+            .collect()
+    }
+
+    fn is_off(&self, rule: &str) -> bool {
+        self.0.get(rule) == Some(&RuleSeverity::Off)
+    }
 }
 
 const NON_PRODUCTION_DIRS: &[&str] = &["node_modules", "dist", "lib", "__test__", ".git"];
@@ -422,7 +583,7 @@ fn has_call_without_tenant(window: &str, name: &str) -> bool {
     false
 }
 
-fn previous_line_allows<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
+pub(crate) fn previous_line_allows<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
     if index == 0 {
         return None;
     }
@@ -573,7 +734,10 @@ pub(crate) fn scan_source(
 }
 
 /// Scan every project under `modules_path`.
-pub(crate) fn audit_tenancy(modules_path: &Path) -> Result<TenancyReport> {
+pub(crate) fn audit_tenancy(
+    modules_path: &Path,
+    severities: &TenancySeverities,
+) -> Result<TenancyReport> {
     let mut report = TenancyReport::default();
     if !modules_path.exists() {
         return Ok(report);
@@ -584,25 +748,49 @@ pub(crate) fn audit_tenancy(modules_path: &Path) -> Result<TenancyReport> {
         .filter(|p| p.is_dir())
         .collect();
     projects.sort();
-    for project_path in projects {
-        let registrations =
-            fs::read_to_string(project_path.join("registrations.ts")).unwrap_or_default();
-        let em_tokens = em_dependent_tokens(&registrations);
+    // Every project is read before any is scanned: whether an entity is
+    // tenant-scoped is decided where it is declared, which may be another
+    // project than the one that queries it.
+    let mut sources: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for project_path in &projects {
         let mut files = Vec::new();
-        walk(&project_path, &mut files);
+        walk(project_path, &mut files);
+        let project = sources
+            .entry(project_path.to_string_lossy().to_string())
+            .or_default();
         for file in files {
             let Ok(source) = fs::read_to_string(&file) else {
                 continue;
             };
-            report.files_scanned += 1;
             let display = file
                 .strip_prefix(modules_path)
                 .unwrap_or(&file)
                 .to_string_lossy()
                 .to_string();
-            let (findings, exemptions) = scan_source(&display, &source, &em_tokens);
+            project.push((display, source));
+        }
+    }
+    let contexts = tenancy_access::build_contexts(&sources);
+    for project_path in projects {
+        let registrations =
+            fs::read_to_string(project_path.join("registrations.ts")).unwrap_or_default();
+        let em_tokens = em_dependent_tokens(&registrations);
+        let key = project_path.to_string_lossy().to_string();
+        let context = contexts.get(&key);
+        for (display, source) in sources.get(&key).map(Vec::as_slice).unwrap_or_default() {
+            report.files_scanned += 1;
+            let (findings, exemptions) = scan_source(display, source, &em_tokens);
             report.findings.extend(findings);
             report.exemptions.extend(exemptions);
+            if let Some(context) = context {
+                let (findings, exemptions) = tenancy_access::scan_access(display, source, context);
+                report.findings.extend(severities.apply(findings));
+                report.exemptions.extend(
+                    exemptions
+                        .into_iter()
+                        .filter(|exemption| !severities.is_off(exemption.rule)),
+                );
+            }
         }
     }
     report.findings.sort_by(|a, b| {
@@ -627,7 +815,7 @@ impl CliCommand for AuditTenancyCommand {
     fn command(&self) -> Command {
         command(
             "audit-tenancy",
-            "Statically check that every read and write of an encrypted column binds the row's tenant (no empty tenant, no unbound entity managers). Exit 1 on errors; run it in CI.",
+            "Statically check that every read and write of an encrypted column binds the row's tenant (no empty tenant, no unbound entity managers), and that no query steps around the tenant filter (unbound ORM managers, the filter switched off, raw SQL, blank tenants). Exit 1 on errors; run it in CI. Rule severities: [compliance.tenancy] in .forklaunch/manifest.toml.",
         )
         .arg(
             Arg::new("base_path")
@@ -664,7 +852,8 @@ impl CliCommand for AuditTenancyCommand {
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
         let (app_root, manifest) = require_manifest(matches)?;
         let modules_path = app_root.join(&manifest.modules_path);
-        let mut report = audit_tenancy(&modules_path)?;
+        let severities = TenancySeverities::from_manifest(manifest.compliance.as_ref())?;
+        let mut report = audit_tenancy(&modules_path, &severities)?;
         let strict = matches.get_flag("strict");
 
         let baseline_path = matches
@@ -1007,6 +1196,176 @@ const raw = getSuperAdminContext(em);
                 RULE_SUPER_ADMIN_READ,
                 "const raw = getSuperAdminContext(em);"
             )]
+        );
+    }
+
+    const PROBE_ENTITY: &str = r#"
+export const Patient = defineComplianceEntity({
+  name: 'Patient',
+  properties: { organizationId: fp.uuid().compliance('none'), name: fp.string().compliance('phi') }
+});
+"#;
+
+    const PROBE_SERVICE: &str = r#"import { EntityManager, MikroORM } from '@mikro-orm/core';
+import { Patient } from '../../persistence/entities';
+export async function a_unboundFork(orm: MikroORM) { const em = orm.em.fork(); return em.find(Patient, {}); }
+export async function b_filtersOff(em: EntityManager) { return em.find(Patient, {}, { filters: false }); }
+export async function c_rawSql(em: EntityManager) { return em.getConnection().execute('select * from patient'); }
+export async function d_otherTenant(em: EntityManager, someoneElse: string) { return em.find(Patient, { organizationId: someoneElse }, { filters: { tenant: false } }); }
+export async function e_write(orm: MikroORM) { const em = orm.em.fork(); const p = em.create(Patient, { organizationId: '', name: 'x' } as never); await em.persist(p).flush(); }
+export function f_fork(em: EntityManager) { const fork = em.fork(); return fork; }
+"#;
+
+    /// A modules directory with one project holding the probes.
+    fn probe_modules() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let entities = root.path().join("cac/persistence/entities");
+        let services = root.path().join("cac/services");
+        fs::create_dir_all(&entities).unwrap();
+        fs::create_dir_all(&services).unwrap();
+        fs::write(entities.join("patient.entity.ts"), PROBE_ENTITY).unwrap();
+        fs::write(services.join("probes.service.ts"), PROBE_SERVICE).unwrap();
+        root
+    }
+
+    fn rules_by_severity(report: &TenancyReport) -> Vec<(usize, &'static str, TenancySeverity)> {
+        report
+            .findings
+            .iter()
+            .map(|f| (f.line, f.rule, f.severity))
+            .collect()
+    }
+
+    fn manifest_severities(toml_text: &str) -> Result<TenancySeverities> {
+        let compliance: ComplianceManifestConfig = toml::from_str(toml_text).unwrap();
+        TenancySeverities::from_manifest(Some(&compliance))
+    }
+
+    #[test]
+    fn the_data_access_rules_take_the_default_when_the_manifest_is_silent() {
+        let severities = TenancySeverities::from_manifest(None).unwrap();
+        for rule in DATA_ACCESS_RULES {
+            assert_eq!(severities.0[rule], DEFAULT_DATA_ACCESS_SEVERITY);
+        }
+        assert_eq!(severities.0[RULE_UNBOUND_ORM_HANDOFF], RuleSeverity::Warn);
+        assert_eq!(severities, manifest_severities("").unwrap());
+        assert_eq!(severities, manifest_severities("[tenancy]\n").unwrap());
+    }
+
+    #[test]
+    fn the_manifest_sets_each_rule_on_its_own() {
+        let severities = manifest_severities(
+            "[tenancy]\nraw-sql = \"off\"\ntenant-filter-off = \"error\"\nunbound-orm-handoff = \"Warning\"\n",
+        )
+        .unwrap();
+        assert_eq!(severities.0[RULE_RAW_SQL], RuleSeverity::Off);
+        assert_eq!(severities.0[RULE_TENANT_FILTER_OFF], RuleSeverity::Error);
+        assert_eq!(severities.0[RULE_UNBOUND_ORM_HANDOFF], RuleSeverity::Warn);
+        assert_eq!(
+            severities.0[RULE_UNBOUND_ORM_ACCESS],
+            DEFAULT_DATA_ACCESS_SEVERITY
+        );
+        let bad = manifest_severities("[tenancy]\nraw-sql = \"fatal\"\n").unwrap_err();
+        assert!(bad.to_string().contains("raw-sql"), "{bad}");
+    }
+
+    #[test]
+    fn the_probes_are_warnings_by_default_and_errors_when_configured() {
+        let modules = probe_modules();
+        let warned =
+            audit_tenancy(modules.path(), &TenancySeverities::all(RuleSeverity::Warn)).unwrap();
+        let expected = |data: TenancySeverity| {
+            vec![
+                (3, RULE_UNBOUND_ORM_ACCESS, data),
+                (4, RULE_TENANT_FILTER_OFF, data),
+                (5, RULE_RAW_SQL, data),
+                (6, RULE_TENANT_FILTER_OFF, data),
+                (7, RULE_UNBOUND_ORM_ACCESS, data),
+                (7, RULE_BLANK_TENANT_WRITE, data),
+                (8, RULE_UNBOUND_FORK, TenancySeverity::Warning),
+            ]
+        };
+        let mut found = rules_by_severity(&warned);
+        found.sort_by_key(|(line, _, _)| *line);
+        assert_eq!(found, expected(TenancySeverity::Warning));
+
+        let errored =
+            audit_tenancy(modules.path(), &TenancySeverities::all(RuleSeverity::Error)).unwrap();
+        let mut found = rules_by_severity(&errored);
+        found.sort_by_key(|(line, _, _)| *line);
+        // `unbound-fork` keeps its own severity.
+        assert_eq!(found, expected(TenancySeverity::Error));
+
+        let off =
+            audit_tenancy(modules.path(), &TenancySeverities::all(RuleSeverity::Off)).unwrap();
+        assert_eq!(
+            rules_by_severity(&off),
+            vec![(8, RULE_UNBOUND_FORK, TenancySeverity::Warning)]
+        );
+
+        let default = audit_tenancy(modules.path(), &TenancySeverities::default()).unwrap();
+        assert_eq!(default.findings.len(), 7);
+    }
+
+    #[test]
+    fn the_baseline_covers_the_data_access_rules() {
+        let modules = probe_modules();
+        let severities = TenancySeverities::all(RuleSeverity::Error);
+        let report = audit_tenancy(modules.path(), &severities).unwrap();
+        let baseline = TenancyBaseline::from_findings(&report.findings);
+        let (fresh, known) = apply_baseline(report.findings.clone(), &baseline);
+        assert!(fresh.is_empty());
+        assert_eq!(known.len(), report.findings.len());
+
+        // A new crossing in the same file is not covered.
+        fs::write(
+            modules.path().join("cac/services/probes.service.ts"),
+            format!(
+                "{PROBE_SERVICE}export async function g(em: EntityManager) {{ return em.count(Patient, {{}}, {{ filters: false }}); }}\n"
+            ),
+        )
+        .unwrap();
+        let report = audit_tenancy(modules.path(), &severities).unwrap();
+        let (fresh, _) = apply_baseline(report.findings, &baseline);
+        assert_eq!(
+            fresh.iter().map(|f| (f.line, f.rule)).collect::<Vec<_>>(),
+            vec![(9, RULE_TENANT_FILTER_OFF)]
+        );
+    }
+
+    #[test]
+    fn a_rule_that_is_off_reports_no_exemptions_either() {
+        let modules = probe_modules();
+        fs::write(
+            modules.path().join("cac/services/allowed.service.ts"),
+            "import { Patient } from '../persistence/entities';\nexport async function f(em: EntityManager) {\n  // forklaunch-tenancy: allow counted across organizations on purpose\n  return em.count(Patient, {}, { filters: false });\n}\n",
+        )
+        .unwrap();
+        let on = audit_tenancy(modules.path(), &TenancySeverities::default()).unwrap();
+        assert_eq!(
+            on.exemptions
+                .iter()
+                .map(|e| (e.file.as_str(), e.line, e.rule))
+                .collect::<Vec<_>>(),
+            vec![("cac/services/allowed.service.ts", 4, RULE_TENANT_FILTER_OFF)]
+        );
+        let off =
+            audit_tenancy(modules.path(), &TenancySeverities::all(RuleSeverity::Off)).unwrap();
+        assert!(off.exemptions.is_empty());
+    }
+
+    #[test]
+    fn a_generated_manifest_writes_the_flag_only_when_it_is_set() {
+        assert!(manifest_compliance_for(None).is_none());
+        let written = toml::to_string(&manifest_compliance_for(Some(RuleSeverity::Error))).unwrap();
+        let severities = manifest_severities(&written).unwrap();
+        for rule in DATA_ACCESS_RULES {
+            assert_eq!(severities.0[rule], RuleSeverity::Error, "{written}");
+        }
+        assert_eq!(severities.0[RULE_UNBOUND_ORM_HANDOFF], RuleSeverity::Warn);
+        assert_eq!(
+            generated_manifest_compliance().is_some(),
+            GENERATED_APP_DATA_ACCESS_SEVERITY.is_some()
         );
     }
 

@@ -498,6 +498,29 @@ pub(crate) struct ComplianceManifestConfig {
     /// The framework's SecretsAccessor validates these at startup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) secrets: Vec<String>,
+
+    /// `[compliance.tenancy]`: how `compliance audit-tenancy` treats each of
+    /// its data-access rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenancy: Option<TenancyManifestConfig>,
+}
+
+/// `[compliance.tenancy]` in `manifest.toml`: one key per data-access rule of
+/// `compliance audit-tenancy`, each `"error"`, `"warn"` or `"off"`. A rule
+/// with no key takes the CLI's default.
+#[derive(Debug, Serialize, Deserialize, Content, Clone, Default, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) struct TenancyManifestConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unbound_orm_access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unbound_orm_handoff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant_filter_off: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) raw_sql: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) blank_tenant_write: Option<String>,
 }
 
 #[macro_export]

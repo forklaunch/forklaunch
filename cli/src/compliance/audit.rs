@@ -201,7 +201,9 @@ impl CliCommand for AuditCommand {
         // The same deterministic scan `compliance audit-tenancy` runs. Best
         // effort: a report that cannot scan is still worth sending, it just
         // carries no tenancy signal rather than a falsely clean one.
-        let tenancy = match super::tenancy::audit_tenancy(&modules_path_buf) {
+        let tenancy = match super::tenancy::TenancySeverities::from_manifest(Some(&compliance))
+            .and_then(|severities| super::tenancy::audit_tenancy(&modules_path_buf, &severities))
+        {
             Ok(report) => {
                 let findings: Vec<TenancySummaryFinding> = report
                     .findings
