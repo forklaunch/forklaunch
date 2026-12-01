@@ -16,6 +16,9 @@
     "url": "git+https://github.com/forklaunch/forklaunch.git",
     "directory": "cli"
   },
+  "bin": {
+    "forklaunch-run": "scripts/run.js"
+  },
   "files": [
     "scripts/",
     "README.md",

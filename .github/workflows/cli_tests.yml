@@ -57,6 +57,11 @@ jobs:
           bash cli/scripts/check-skill-index.sh
           bash cli/scripts/check-skill-allowlist.sh
 
+      # The npm installer and `npx forklaunch@<version>` refuse a CLI binary
+      # whose sha256 is not the released one. Offline (fake transport).
+      - name: npm installer verifies the binary it downloads
+        run: node --test cli/scripts/verify.test.js
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 

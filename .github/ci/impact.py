@@ -189,6 +189,7 @@ RULES = [
     Rule('cli/Cargo.toml', RUST_SECURITY),
     # npm packaging of the CLI; the version prechecks rewrite package.json.
     Rule(['cli/package.json', 'cli/bun.lock', 'cli/pnpm-lock.yaml', 'cli/scripts/install.js',
+          'cli/scripts/run.js', 'cli/scripts/verify.js', 'cli/scripts/verify.test.js',
           'cli/.npmignore', 'cli/.gitignore'], CLI_TESTS, PACKAGED, SUITE + 'ts-env-release'),
     # cli/tests/** is mapped by test_impacts().
 
