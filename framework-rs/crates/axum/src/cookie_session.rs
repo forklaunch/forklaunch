@@ -530,20 +530,15 @@ mod tests {
             StatusCode::OK
         );
         for (credential, success) in [(cookie.as_str(), true), ("__Host-session=invalid", false)] {
-            let response = client.post(format!("{url}/mcp"))
+            let response: serde_json::Value = client.post(format!("{url}/mcp"))
                 .header("accept", "application/json, text/event-stream")
                 .header("mcp-protocol-version", "2025-11-25")
                 .header("cookie", credential)
                 .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"profile","arguments":{}}}))
-                .send().await.unwrap();
-            if !success {
-                // The endpoint verifies the session before any tool runs.
-                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-                continue;
-            }
-            let response: serde_json::Value = response.json().await.unwrap();
-            assert!(
-                !response["result"]["isError"].as_bool().unwrap_or(false),
+                .send().await.unwrap().json().await.unwrap();
+            assert_eq!(
+                response["result"]["isError"].as_bool().unwrap_or(false),
+                !success,
                 "{response}"
             );
             assert!(response.get("error").is_none(), "{response}");

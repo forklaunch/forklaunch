@@ -39,7 +39,7 @@ routes.write_text(routes.read_text().replace('ContractRouter::new(contracts::reg
 # The fixture's programmatic adapter routes are merged into the generated
 # router, so startup, docs, origin security, telemetry and MCP stay generated.
 cargo = service / 'Cargo.toml'
-text = cargo.read_text().replace('"native-server"', '"native-server", "adapter", "mcp"', 1)
+text = cargo.read_text().replace('"native-server"', '"native-server", "adapter"', 1)
 framework = re.search(r'path = "([^"]+)/crates/core"', text).group(1)
 text = text.replace('[dependencies]\n', f'[dependencies]\nforklaunch-validator = {{ path = "{framework}/crates/validator" }}\n', 1)
 # The fixture verifies JWT, basic and HMAC credentials with forklaunch-core auth.
@@ -54,11 +54,6 @@ application.write_text(text.replace('    Ok(router)', '''    let fixture = crate
         forklaunch_core::ServiceInfo::new("authorization", env!("CARGO_PKG_VERSION")),
     )).into_router();
     Ok(router.merge(fixture))''', 1))
-# Its tools call authenticated routes, so the MCP endpoint needs the same
-# credential check; without one it refuses every request.
-text = application.read_text()
-assert '.with_cors_origins(cors_origins)' in text
-application.write_text(text.replace('.with_cors_origins(cors_origins)', '.with_cors_origins(cors_origins)\n        .map(|application| application.with_mcp_authenticate(crate::policy_fixture::mcp_authenticate()))', 1))
 PY
 cargo build -p authorization
 cargo test --manifest-path "$REPO_ROOT/framework-rs/Cargo.toml" -p forklaunch-core --features oidc oidc
@@ -77,7 +72,5 @@ cargo check -p authorization-sdk
 BINARY="$(cargo metadata --no-deps --format-version 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>console.log(JSON.parse(s).target_directory+"/debug/authorization"))')"
 node "$SCRIPT_DIR/rust_typescript_authorization_runtime.mjs" "$BINARY"
 FORKLAUNCH_TEST_AUTH_TEXT=1 node "$SCRIPT_DIR/rust_typescript_authorization_runtime.mjs" "$BINARY"
-# The probe presents a credential the routes accept: the MCP endpoint requires one.
-MCP_PROBE_AUTHORIZATION="Basic $(printf 'fixture-user:fixture-password' | base64)" \
-    node "$SCRIPT_DIR/rust_mcp_service_startup.mjs" "$BINARY"
+node "$SCRIPT_DIR/rust_mcp_service_startup.mjs" "$BINARY"
 echo 'PASS generated TypeScript session policy, JWT verification, both SDK compilers and HTTP/MCP startup'

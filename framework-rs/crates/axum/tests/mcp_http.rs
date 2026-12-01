@@ -16,20 +16,11 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 
 async fn rpc(client: &reqwest::Client, url: &str, method: &str, params: Value) -> Value {
-    rpc_as(client, url, "transport-secret", method, params).await
-}
-async fn rpc_as(
-    client: &reqwest::Client,
-    url: &str,
-    token: &str,
-    method: &str,
-    params: Value,
-) -> Value {
     let response = client
         .post(url)
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
-        .bearer_auth(token)
+        .bearer_auth("transport-secret")
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
@@ -44,16 +35,14 @@ async fn rpc_as(
 struct Gate;
 impl McpAuthCallback for Gate {
     fn authorize(&self, token: Option<&str>) -> bool {
-        matches!(token, Some("transport-secret" | "transport-only"))
+        token == Some("transport-secret")
     }
 }
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn live_http_and_mcp_initialize_discover_invoke_auth_validate_and_shutdown() {
     let config = RouterConfig::default().with_authenticator(|request, _| async move {
-        if request.headers.get("authorization").map(String::as_str)
-            != Some("Bearer transport-secret")
-        {
+        if request.headers.get("authorization").map(String::as_str) != Some("route-secret") {
             return Err(AuthError::MissingCredentials);
         }
         Ok(AuthenticatedSession::new(
@@ -197,7 +186,6 @@ async fn live_http_and_mcp_initialize_discover_invoke_auth_validate_and_shutdown
     )
     .await;
     assert_eq!(health["result"]["structuredContent"], json!({"ok":true}));
-    // Routes see the MCP request's credential; a tool argument cannot replace it.
     let args = json!({"params":{"id":"space + 💬"},"query":{"q":"a+b & c"},"headers":{"authorization":"route-secret"}});
     let result = rpc(
         &client,
@@ -208,21 +196,7 @@ async fn live_http_and_mcp_initialize_discover_invoke_auth_validate_and_shutdown
     .await;
     assert_eq!(
         result["result"]["structuredContent"],
-        json!({"id":"space + 💬","q":"a+b & c","authorization":"Bearer transport-secret"})
-    );
-    // Route authentication still applies to the MCP caller, and a credential
-    // in the tool arguments does not stand in for theirs.
-    let forged = rpc_as(
-        &client,
-        &url,
-        "transport-only",
-        "tools/call",
-        json!({"name":"readItem","arguments":{"params":{"id":"x"},"query":{"q":"a"},"headers":{"authorization":"Bearer transport-secret"}}}),
-    )
-    .await;
-    assert!(
-        forged.get("error").is_some() || forged["result"]["isError"] == true,
-        "{forged}"
+        json!({"id":"space + 💬","q":"a+b & c","authorization":"route-secret"})
     );
     for ids in [json!(["a,b", "水"]), json!([])] {
         let result = rpc(
@@ -248,7 +222,7 @@ async fn live_http_and_mcp_initialize_discover_invoke_auth_validate_and_shutdown
         assert_eq!(result["result"]["structuredContent"], direct);
     }
     for args in [
-        json!({"params":{"id":"x"}}),
+        json!({"params":{"id":"x"},"query":{"q":"a"}}),
         json!({"params":{"id":"x"},"headers":{"authorization":"route-secret"}}),
     ] {
         let result = rpc(

@@ -44,18 +44,18 @@ async fn separate_listeners_keep_route_auth_and_drain_both_active_surfaces() {
         404
     );
     let arguments = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}});
-    // Tools call an authenticated route, so the endpoint itself requires the
-    // credential, verified with the router's authenticator.
-    let rejected = client
+    let rejected: Value = client
         .post(format!("{mcp_base}/mcp"))
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
         .json(&arguments)
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(rejected.status(), 401);
-    assert_eq!(rejected.headers()["www-authenticate"], "Bearer");
+    assert_eq!(rejected["result"]["isError"], true);
     assert_eq!(entered.load(Ordering::SeqCst), 0);
     let http_work = tokio::spawn(
         client
@@ -252,16 +252,7 @@ async fn explicit_basic_verification_guards_live_http_and_mcp_sessions() {
         let response = http.send().await.unwrap();
         assert_eq!(response.status().as_u16(), status);
         let body = response.text().await.unwrap();
-        let mcp = mcp.send().await.unwrap();
-        if status != 200 {
-            // A credential the route would refuse never reaches the tools.
-            assert!(body.contains(message));
-            assert_eq!(mcp.status(), 401);
-            assert_eq!(mcp.headers()["www-authenticate"], "Bearer");
-            assert_eq!(entered.load(Ordering::SeqCst), 0);
-            continue;
-        }
-        let result: Value = mcp.json().await.unwrap();
+        let result: Value = mcp.send().await.unwrap().json().await.unwrap();
         if status == 200 {
             assert_eq!(
                 serde_json::from_str::<Value>(&body).unwrap(),

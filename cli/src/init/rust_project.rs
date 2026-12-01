@@ -3091,7 +3091,7 @@ pub(crate) fn application_manifest(
             language: language.to_string(),
             sdk_targets: sdk_targets_toml_array(sdk_targets),
         },
-    )
+    ) + &crate::compliance::tenancy::generated_manifest_compliance_toml()
 }
 
 fn mixed_typescript_sdk_templates(

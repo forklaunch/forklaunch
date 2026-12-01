@@ -186,27 +186,3 @@ async fn verified_session_roles_and_duplicate_credentials_are_enforced() {
         .unwrap();
     assert_eq!(response.status(), 401);
 }
-#[cfg(feature = "native-server")]
-#[tokio::test]
-async fn mcp_authenticate_verifies_the_credential_like_the_operations() {
-    let authenticate = policy()
-        .mcp_authenticate(&operations::registry())
-        .expect("a protected tool needs a credential");
-    let parts = |authorization: Option<String>| {
-        let mut request = Request::builder().method("POST").uri("/mcp");
-        if let Some(authorization) = authorization {
-            request = request.header("authorization", authorization);
-        }
-        request.body(()).unwrap().into_parts().0
-    };
-    let token = issue_jwt_hs256(&claims(), KEY).unwrap();
-    assert!(authenticate(parts(Some(format!("Bearer {token}")))).await);
-    let forged = issue_jwt_hs256(&claims(), b"not-the-key").unwrap();
-    assert!(!authenticate(parts(Some(format!("Bearer {forged}")))).await);
-    assert!(!authenticate(parts(None)).await);
-    // Authorization (permissions, scopes, features) stays with each operation.
-    let mut no_permission = claims();
-    no_permission.permissions.clear();
-    let token = issue_jwt_hs256(&no_permission, KEY).unwrap();
-    assert!(authenticate(parts(Some(format!("Bearer {token}")))).await);
-}

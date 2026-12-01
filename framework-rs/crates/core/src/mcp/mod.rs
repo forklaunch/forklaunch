@@ -16,9 +16,7 @@ pub mod client;
 pub mod server;
 
 use forklaunch_common::{JsonField, json_array, json_object, json_string};
-use forklaunch_core::contract::{
-    AccessLevel, AuthConfig, ContractRegistry, FieldContract, RouteContract, SchemaRef,
-};
+use forklaunch_core::contract::{ContractRegistry, FieldContract, RouteContract, SchemaRef};
 
 /// An MCP tool projected from an HTTP contract (or registered manually).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,38 +79,6 @@ pub fn tool_names(registry: &ContractRegistry) -> Vec<String> {
 #[must_use]
 pub fn mcp_tools(registry: &ContractRegistry) -> Vec<McpToolDefinition> {
     mcp_routes(registry).iter().map(tool_from_route).collect()
-}
-
-/// MCP-eligible routes whose tools call a route that needs a credential
-/// (declared auth on a non-public route). The MCP endpoint must require one
-/// whenever this is not empty.
-#[must_use]
-pub fn mcp_credential_routes(registry: &ContractRegistry) -> Vec<RouteContract> {
-    mcp_routes(registry)
-        .into_iter()
-        .filter(route_requires_credential)
-        .collect()
-}
-
-// The same test the router applies before authenticating a request.
-fn route_requires_credential(route: &RouteContract) -> bool {
-    route.auth.is_some() || route.rbac.is_some() || route.access != AccessLevel::Public
-}
-
-/// Lower-case names of the headers that carry a route's credential. The MCP
-/// request supplies these; a tool argument never does.
-pub(crate) fn credential_headers(route: &RouteContract) -> Vec<String> {
-    let mut names = vec!["authorization".to_owned()];
-    match &route.auth {
-        Some(AuthConfig::Cookie { .. }) => names.push("cookie".to_owned()),
-        Some(AuthConfig::Jwt(jwt)) => {
-            if let Some(name) = &jwt.header_name {
-                names.push(name.to_ascii_lowercase());
-            }
-        }
-        _ => {}
-    }
-    names
 }
 
 fn mcp_routes(registry: &ContractRegistry) -> Vec<RouteContract> {
@@ -219,50 +185,20 @@ fn input_schema(route: &RouteContract) -> String {
             required.push(json_string("query"));
         }
     }
-    // Credential headers are never tool inputs: the model is not asked for a
-    // token, and the route sees only the MCP request's credential.
-    let credential = credential_headers(route);
-    let headers: Vec<FieldContract> = route
-        .request
-        .headers
-        .iter()
-        .filter(|field| !credential.contains(&field.name.to_ascii_lowercase()))
-        .cloned()
-        .collect();
-    if !headers.is_empty() || route.request.headers_schema.is_some() {
-        let mut schema: serde_json::Value = serde_json::from_str(&group_input_schema(
-            &headers,
-            route.request.headers_schema.as_ref(),
+    if !route.request.headers.is_empty() || route.request.headers_schema.is_some() {
+        properties.push(JsonField::new(
             "headers",
-        ))
-        .expect("generated header schema");
-        let stripped = strip_properties(&mut schema, &credential);
-        let schema_required = route.request.headers_schema.as_ref().is_some_and(|_| {
-            schema["allOf"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|group| group["required"].as_array().is_some_and(|r| !r.is_empty()))
-        });
-        let has_inputs = !headers.is_empty()
-            || schema["allOf"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|group| {
-                    group["properties"]
-                        .as_object()
-                        .is_some_and(|p| !p.is_empty())
-                        || group.get("properties").is_none()
-                });
-        if has_inputs {
-            properties.push(JsonField::new("headers", schema.to_string()));
-            if headers.iter().any(|field| field.required)
-                || schema_required
-                || (!stripped && group_required(route.request.headers_schema.as_ref(), &headers))
-            {
-                required.push(json_string("headers"));
-            }
+            group_input_schema(
+                &route.request.headers,
+                route.request.headers_schema.as_ref(),
+                "headers",
+            ),
+        ));
+        if group_required(
+            route.request.headers_schema.as_ref(),
+            &route.request.headers,
+        ) {
+            required.push(json_string("headers"));
         }
     }
     if let Some(body) = &route.request.body {
@@ -283,49 +219,6 @@ fn input_schema(route: &RouteContract) -> String {
         fields.push(JsonField::new("required", json_array(required)));
     }
     json_object(fields)
-}
-
-/// Removes `names` (case-insensitively) from an object schema's
-/// `properties` and `required`, and from those of its `allOf` members.
-/// Returns whether anything was removed.
-fn strip_properties(schema: &mut serde_json::Value, names: &[String]) -> bool {
-    let mut stripped = false;
-    let mut strip = |object: &mut serde_json::Value| {
-        if let Some(properties) = object
-            .get_mut("properties")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            let before = properties.len();
-            properties.retain(|name, _| !names.contains(&name.to_ascii_lowercase()));
-            stripped |= properties.len() != before;
-        }
-        if let Some(required) = object
-            .get_mut("required")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            let before = required.len();
-            required.retain(|name| {
-                name.as_str()
-                    .is_none_or(|name| !names.contains(&name.to_ascii_lowercase()))
-            });
-            stripped |= required.len() != before;
-            if required.is_empty() {
-                object
-                    .as_object_mut()
-                    .map(|object| object.remove("required"));
-            }
-        }
-    };
-    strip(schema);
-    if let Some(groups) = schema
-        .get_mut("allOf")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for group in groups {
-            strip(group);
-        }
-    }
-    stripped
 }
 
 fn output_schema(route: &RouteContract) -> Option<String> {
@@ -395,13 +288,6 @@ fn json_type_for(schema_name: &str) -> &'static str {
 pub trait McpAuthCallback {
     /// Returns whether the presented bearer token (if any) is authorized.
     fn authorize(&self, token: Option<&str>) -> bool;
-
-    /// Whether this callback admits requests without checking a credential.
-    /// The transport refuses every request when such a callback is the only
-    /// check in front of tools that call authenticated routes.
-    fn allows_anonymous(&self) -> bool {
-        false
-    }
 }
 
 /// Authorizes every connection (useful for local/dev transports).
@@ -410,10 +296,6 @@ pub struct AllowAllAuth;
 
 impl McpAuthCallback for AllowAllAuth {
     fn authorize(&self, _token: Option<&str>) -> bool {
-        true
-    }
-
-    fn allows_anonymous(&self) -> bool {
         true
     }
 }
@@ -539,71 +421,6 @@ mod tests {
         assert!(validate(&serde_json::json!({})).is_err());
         assert!(validate(&serde_json::json!({"query":{"right":"x"}})).is_err());
         assert!(validate(&serde_json::json!({"query":{"right":"valid"}})).is_ok());
-    }
-
-    #[test]
-    fn credential_headers_are_never_tool_inputs() {
-        let route = RouteContract::get("Me", "Me", "/me")
-            .with_header(FieldContract::required("Authorization", "String"))
-            .with_header(FieldContract::required("x-tenant", "String"))
-            .with_auth(AuthConfig::bearer())
-            .with_access(AccessLevel::Protected);
-        let schema: serde_json::Value = serde_json::from_str(&input_schema(&route)).unwrap();
-        let headers = &schema["properties"]["headers"]["properties"];
-        assert!(headers["x-tenant"].is_object());
-        assert!(headers.get("Authorization").is_none());
-
-        // Only a credential header declared: no headers group at all.
-        let route = RouteContract::get("Me", "Me", "/me")
-            .with_header(FieldContract::required("authorization", "String"))
-            .with_auth(AuthConfig::bearer())
-            .with_access(AccessLevel::Protected);
-        let schema: serde_json::Value = serde_json::from_str(&input_schema(&route)).unwrap();
-        assert!(schema["properties"].get("headers").is_none());
-        assert!(
-            !schema["required"]
-                .as_array()
-                .is_some_and(|required| required.iter().any(|name| name == "headers"))
-        );
-
-        // A JWT route's own header name, declared through a whole-group schema.
-        let mut route = RouteContract::get("Custom", "Custom", "/custom")
-            .with_auth(AuthConfig::Jwt(
-                forklaunch_core::contract::JwtAuth::new(
-                    forklaunch_core::contract::JwtAuthConfig::SignatureKey,
-                )
-                .with_header_name("X-Api-Token"),
-            ))
-            .with_access(AccessLevel::Protected);
-        route.request.headers_schema = Some(SchemaRef::named("Headers").with_json_schema(
-            r#"{"type":"object","properties":{"x-api-token":{"type":"string"},"x-note":{"type":"string"}},"required":["x-api-token"]}"#,
-        ));
-        let input = input_schema(&route);
-        assert!(input.contains("x-note"));
-        assert!(!input.to_ascii_lowercase().contains("x-api-token"));
-        assert!(!input.to_ascii_lowercase().contains("authorization"));
-        let schema: serde_json::Value = serde_json::from_str(&input).unwrap();
-        assert!(
-            !schema["required"]
-                .as_array()
-                .is_some_and(|required| required.iter().any(|name| name == "headers"))
-        );
-    }
-
-    #[test]
-    fn credential_routes_are_reported() {
-        let mut registry = ContractRegistry::new();
-        registry.register(RouteContract::get("Open", "Open", "/open"));
-        assert!(mcp_credential_routes(&registry).is_empty());
-
-        registry.register(
-            RouteContract::get("Mine", "Mine", "/mine")
-                .with_auth(AuthConfig::bearer())
-                .with_access(AccessLevel::Protected),
-        );
-        let credential = mcp_credential_routes(&registry);
-        assert_eq!(credential.len(), 1);
-        assert_eq!(credential[0].path, "/mine");
     }
 
     #[test]

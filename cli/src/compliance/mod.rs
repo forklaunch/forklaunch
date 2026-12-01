@@ -12,6 +12,7 @@ pub(crate) mod rust_artifact;
 pub(crate) mod scan;
 pub(crate) mod tenancy;
 mod tenancy_access;
+mod tenancy_rust;
 
 use audit::AuditCommand;
 use config::ConfigCommand;

@@ -34,9 +34,12 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde::{Deserialize, Serialize};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
-use super::tenancy_access::{
-    self, RULE_BLANK_TENANT_WRITE, RULE_RAW_SQL, RULE_TENANT_FILTER_OFF, RULE_UNBOUND_ORM_ACCESS,
-    RULE_UNBOUND_ORM_HANDOFF,
+use super::{
+    tenancy_access::{
+        self, RULE_BLANK_TENANT_WRITE, RULE_RAW_SQL, RULE_TENANT_FILTER_OFF,
+        RULE_UNBOUND_ORM_ACCESS, RULE_UNBOUND_ORM_HANDOFF,
+    },
+    tenancy_rust,
 };
 use crate::{
     CliCommand,
@@ -77,7 +80,10 @@ pub(crate) struct TenancyExemption {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TenancyReport {
+    /// TypeScript, Rust and SQL files read.
     pub(crate) files_scanned: usize,
+    /// Of those, the Rust and SQL files of Rust projects.
+    pub(crate) rust_files_scanned: usize,
     pub(crate) findings: Vec<TenancyFinding>,
     /// Findings listed in the baseline file: known, not yet fixed, and not
     /// failing the run. New findings are the ones that fail it.
@@ -213,6 +219,20 @@ const DATA_ACCESS_RULES: &[&str] = &[
 /// The `[compliance]` section `init application` gives a new manifest.
 pub(crate) fn generated_manifest_compliance() -> Option<ComplianceManifestConfig> {
     manifest_compliance_for(GENERATED_APP_DATA_ACCESS_SEVERITY)
+}
+
+/// `[compliance.tenancy]` as manifest text, for the Rust application
+/// manifest (a template rather than a serialized struct). Empty when new
+/// applications get no section.
+pub(crate) fn generated_manifest_compliance_toml() -> String {
+    #[derive(Serialize)]
+    struct Manifest {
+        compliance: ComplianceManifestConfig,
+    }
+    generated_manifest_compliance()
+        .and_then(|compliance| toml::to_string(&Manifest { compliance }).ok())
+        .map(|text| format!("\n{text}"))
+        .unwrap_or_default()
 }
 
 fn manifest_compliance_for(severity: Option<RuleSeverity>) -> Option<ComplianceManifestConfig> {
@@ -816,6 +836,24 @@ pub(crate) fn audit_tenancy(
                 );
             }
         }
+        // A Rust crate: its sqlx queries and the migrations that fence its
+        // tables (see `tenancy_rust`). Every Rust rule is a data-access rule.
+        if tenancy_rust::is_rust_project(&project_path) {
+            let prefix = project_path
+                .strip_prefix(modules_path)
+                .unwrap_or(&project_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let scan = tenancy_rust::scan_rust_project(&project_path, &prefix);
+            report.files_scanned += scan.files_scanned;
+            report.rust_files_scanned += scan.files_scanned;
+            report.findings.extend(severities.apply(scan.findings));
+            report.exemptions.extend(
+                scan.exemptions
+                    .into_iter()
+                    .filter(|exemption| !severities.is_off(exemption.rule)),
+            );
+        }
     }
     report.findings.sort_by(|a, b| {
         a.severity
@@ -928,8 +966,9 @@ impl CliCommand for AuditTenancyCommand {
             let mut stdout = StandardStream::stdout(ColorChoice::Auto);
             log_info!(
                 stdout,
-                "Scanned {} production TypeScript file(s) under {}",
-                report.files_scanned,
+                "Scanned {} production TypeScript file(s) and {} Rust/SQL file(s) under {}",
+                report.files_scanned - report.rust_files_scanned,
+                report.rust_files_scanned,
                 modules_path.display()
             );
             if !blocking {
