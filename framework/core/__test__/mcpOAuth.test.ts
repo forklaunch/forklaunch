@@ -16,7 +16,8 @@ import {
   mcpBearerChallenge,
   McpInsufficientScopeError,
   mcpProtectedResourceMetadata,
-  resolveMcpOAuth
+  resolveMcpOAuth,
+  trimTrailingSlashes
 } from '../src/http/mcpGenerator/mcpOAuth';
 
 const ISSUER = 'https://iam.example.com/api/auth';
@@ -268,5 +269,58 @@ describe('MCP handler with OAuth', () => {
       /^Bearer error="invalid_token", resource_metadata=/
     );
     await handler.close();
+  });
+});
+
+describe('trimTrailingSlashes', () => {
+  it('trims trailing slashes in linear time', () => {
+    expect(trimTrailingSlashes('/mcp///')).toBe('/mcp');
+    expect(trimTrailingSlashes('/')).toBe('');
+    expect(trimTrailingSlashes('/a/b')).toBe('/a/b');
+    const hostile = '/' + '/'.repeat(200_000) + 'x' + '/'.repeat(200_000);
+    const started = performance.now();
+    expect(trimTrailingSlashes(hostile)).toBe(hostile.slice(0, 200_002));
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+});
+
+describe('OAuth startup logging', () => {
+  it('never logs OAuth settings such as the JWKS URL', () => {
+    const lines: string[] = [];
+    const logger = {
+      info: (message: string) => lines.push(message),
+      warn: (message: string) => lines.push(message)
+    };
+    generateMcpServer(
+      new ZodSchemaValidator(),
+      'http',
+      'localhost',
+      3000,
+      '1.0.0',
+      {
+        basePath: '/api' as const,
+        routes: [],
+        routers: [],
+        _fetchMap: {},
+        sdk: {},
+        sdkPaths: {}
+      } as never,
+      {
+        oauth: {
+          authorizationServers: [ISSUER],
+          resource: RESOURCE,
+          jwksUrl: 'https://iam.example.com/private-jwks?key=secret'
+        }
+      },
+      undefined,
+      undefined,
+      undefined,
+      logger
+    );
+    expect(lines.some((line) => line.includes('OAuth on'))).toBe(true);
+    for (const line of lines) {
+      expect(line).not.toContain('private-jwks');
+      expect(line).not.toContain('secret');
+    }
   });
 });

@@ -204,8 +204,10 @@ export function generateMcpServer<
     ? (authenticate ?? createMcpOAuthAuthenticate(oauth))
     : resolveMcpAuthenticate(exposedRoutes, authenticate, logger);
   if (oauth) {
+    // A fixed message: OAuth settings, tokens and claims are never logged.
+    // The resource and its authorization servers are public in the metadata.
     logger?.info(
-      `MCP: OAuth on; resource ${oauth.resource}, authorization server(s) ${oauth.authorizationServers.join(', ')}, metadata at ${oauth.metadataUrl}.`
+      'MCP: OAuth on; the endpoint accepts only access tokens issued for it and publishes its Protected Resource Metadata at /.well-known/oauth-protected-resource.'
     );
   }
 

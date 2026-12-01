@@ -65,6 +65,15 @@ export type ResolvedMcpOAuth = {
 
 const WELL_KNOWN = '/.well-known/oauth-protected-resource';
 
+/** Drops trailing `/` characters in linear time (no backtracking regex). */
+export function trimTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return path.slice(0, end);
+}
+
 const list = (value: string | undefined) =>
   value
     ?.split(/[\s,]+/)
@@ -82,7 +91,7 @@ export function canonicalMcpResource(resource: string): string {
   }
   // URL lowercases the scheme and host; drop fragment, query and the
   // trailing slash.
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  return `${url.origin}${trimTrailingSlashes(url.pathname)}`;
 }
 
 /**
@@ -109,7 +118,7 @@ export function resolveMcpOAuth(
       process.env.MCP_RESOURCE_URL ??
       `${server.protocol}://${server.host}:${server.port}${server.path}`
   );
-  const resourcePath = new URL(resource).pathname.replace(/\/+$/, '');
+  const resourcePath = trimTrailingSlashes(new URL(resource).pathname);
   const metadataUrl = `${new URL(resource).origin}${WELL_KNOWN}${resourcePath}`;
   const issuer = options?.issuer ?? authorizationServers;
   return {
@@ -128,7 +137,7 @@ export function resolveMcpOAuth(
       ...new Set([
         WELL_KNOWN,
         `${WELL_KNOWN}${resourcePath}`,
-        `${WELL_KNOWN}${server.path.replace(/\/+$/, '')}`
+        `${WELL_KNOWN}${trimTrailingSlashes(server.path)}`
       ])
     ]
   };
@@ -214,7 +223,7 @@ function tokenScopes(payload: JWTPayload): Set<string> {
 /** RFC 8414 (path inserted), then OpenID Connect discovery, for `issuer`. */
 async function discoverJwksUri(issuer: string): Promise<string> {
   const url = new URL(issuer);
-  const path = url.pathname.replace(/\/+$/, '');
+  const path = trimTrailingSlashes(url.pathname);
   const candidates = [
     `${url.origin}/.well-known/oauth-authorization-server${path}`,
     `${url.origin}/.well-known/openid-configuration${path}`,
