@@ -20,6 +20,9 @@ forklaunch login [options]
 
 **Options:**
 - `-t, --token <token>` - API token for headless authentication (for CI/CD). Can also be set via `FORKLAUNCH_API_TOKEN` environment variable.
+- `--start` - Step 1 of a login without a terminal (for example from a coding agent): print a link to approve in the browser, then exit.
+- `--finish` - Step 2: after approving the link, save the login.
+- `--wait <seconds>` - With `--finish`, how long to wait for the approval before giving up (default 90).
 
 **Interactive login (default):**
 
@@ -33,6 +36,22 @@ $ forklaunch login
 Opening browser for authentication...
 Successfully authenticated as user@example.com
 ```
+
+**From a coding agent (Claude Code, Codex) or any run without a terminal:**
+
+An agent has no terminal and only sees a command's output after it exits, so the one-step login above cannot show it the code in time. Log in in two steps instead. Nothing secret passes through the agent: it only sees the link and the short code you would type anyway.
+
+```bash
+# 1. Prints a link (and a short code) to approve in your browser, then exits
+forklaunch login --start --account acme
+
+# 2. After you approve in the browser: saves the login
+forklaunch login --finish --account acme
+```
+
+`--finish` waits up to 90 seconds for the approval (`--wait <seconds>` to change it). If it is not approved yet, it exits with an error and keeps the request, so run `--finish` again once you have approved. If the link expired or was denied, start again with `--start`. The waiting request is kept per account, owner-only, under `~/.forklaunch/pending-login/`.
+
+Running plain `forklaunch login` without a terminal fails at once and prints these two commands. `FORKLAUNCH_FORCE_DEVICE_LOGIN=1` runs the one-step flow anyway.
 
 **Token-based login (CI/CD):**
 
@@ -99,6 +118,8 @@ Only the default is machine-wide. The first three are per command, so two termin
 # Add a login without disturbing the ones already here
 forklaunch login --account acme
 forklaunch login --account acme --token <api-key>   # headless
+forklaunch login --account acme --start             # from an agent: step 1
+forklaunch login --account acme --finish            # step 2, after approving
 
 # Keep the login you already had, under a name
 forklaunch account save personal
