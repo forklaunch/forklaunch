@@ -23,7 +23,7 @@ shard_scripts() {
     ts-init) echo dryrun.sh existing_docker_compose.sh init_agent.sh init_application.sh init_application_custom_path.sh init_billing_stripe.sh init_cac.sh init_iam_better_auth.sh init_messaging_twilio.sh init_mlse.sh init_module.sh init_module_src_path.sh init_relay.sh init_relay_drift.sh init_tenancy_gate.sh generated_ci_typescript.sh init_service_mappers.sh init_worker_mappers.sh init_worker_workspace_and_typecheck.sh ;;
     ts-env-release) echo environment_sync.sh environment_validate.sh precheck_version_match_allows_run.sh precheck_version_mismatch_decline_fails.sh release_non_tty.sh ;;
     # Rust and mixed scaffolding and code-editing commands.
-    rust-commands) echo rust_init_commands.sh init_rust_projects.sh rust_sync_commands.sh rust_delete_commands.sh rust_change_commands.sh rust_conversion_preservation.sh rust_package_sources.sh rust_infrastructure_sources.sh ;;
+    rust-commands) echo rust_init_commands.sh rust_tenancy_gate.sh init_rust_projects.sh rust_sync_commands.sh rust_delete_commands.sh rust_change_commands.sh rust_conversion_preservation.sh rust_package_sources.sh rust_infrastructure_sources.sh ;;
     rust-sdk) echo rust_sdk_openapi_commands.sh rust_sdk_workspace.sh rust_bootstrap_lifecycle.sh rust_checked_mapper.sh rust_local_sdk.sh rust_static_router_lifecycle.sh ;;
     # The change/delete sweep reports a result per command case (see
     # fixtures/rust_command_sweep.py), in two halves that run in parallel.

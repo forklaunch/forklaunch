@@ -111,7 +111,7 @@ First deploy — choose a cluster
   • Organization shared cluster   ~$31.00/mo
       Packed onto your organization's shared hosts.
   • Dedicated cluster             ~$108.00/mo
-      Your own cluster, load balancer, and network. Full isolation.
+      Your own cluster and load balancer; no other application shares your hosts.
 ```
 
 | placement | hosts shared with | compliance-capable |
@@ -129,6 +129,24 @@ Placement changes **nothing** about the data-layer controls — per-tenant field
 encryption, tenant filters, route access levels, audit logging are identical
 everywhere. What varies is whether containers share a host kernel and network
 path with another organization's workloads.
+
+### Outbound allowlist by placement
+
+An outbound allowlist is a DNS firewall, and AWS applies a DNS firewall to a
+whole network (VPC), not to one app. A dedicated cluster has its own hosts but
+runs in its organization's network, which can hold other environments, and in
+the platform's own account other organizations too. So:
+
+| placement | watch mode (logs, blocks nothing) | enforce mode (refuses unlisted lookups) |
+|---|---|---|
+| `platform-shared` / `org-shared` | yes; its log also holds the pool's and neighbours' lookups | **refused** at deploy, with a message |
+| `dedicated`, network shared with anything else | yes; deploy log warns the lookup log is shared | **refused** at deploy, naming who shares it |
+| `dedicated`, alone in its network (nothing else of yours in that region) | yes; the log is this app's only | **yes**, and it affects only this app |
+
+Once an environment enforces, any other environment deploying into that same
+network is refused (its lookups would be filtered by someone else's list).
+Platform hosts the app calls (AWS endpoints for images, logs, parameters, ECS;
+its monitoring listener; the platform gateway) are always approved.
 
 ### How it resolves
 
@@ -189,7 +207,7 @@ refused for:
 
 | Reason | Decided by | What the owner sees |
 |---|---|---|
-| The application declares a compliance framework | control plane | `auto` shows "runs always-on" with the reason |
+| The application is under a compliance framework **and** runs on a shared pool (on dedicated placement it may scale to zero). An outbound allowlist in watch mode does not count; an enforced one does | deploy; the control plane too when the pool is already on record | `auto` runs always-on with the reason; a chosen `scale-to-zero` fails the deploy and says why |
 | The platform switch is off | control plane | same |
 | The service serves WebSockets or an extra port | deploy | a warning in the deploy log |
 

@@ -269,8 +269,9 @@ def rust():
                '-A', 'ForkLaunch', '-L', 'MIT', '--path', app)
     forklaunch('init', 'service', 'orders', '--language', 'rust', '-d', 'postgresql', '-D', 'Orders', '--path', app)
     forklaunch('init', 'worker', 'jobs', '--language', 'rust', '-t', 'database', '-D', 'Jobs', '--path', app)
-    # audit-tenancy reads TypeScript; a Rust-only application has none to scan.
-    assert 'audit-tenancy' not in (app / '.github/workflows/ci.yml').read_text()
+    # The tenancy audit reads Rust too: it runs first in the Rust job.
+    assert step_names(app, 'rust')[1] == 'Install the forklaunch CLI this application pins'
+    assert step_names(app, 'rust')[2] == 'Tenant isolation'
 
     first_commit(app, ('.', ['pnpm', 'install']), ('.', ['cargo', 'build', '--workspace']))
     # The Rust job runs `rustup default <toolchain>`; give this machine its own back.

@@ -6,6 +6,18 @@ user-invokable: true
 
 # ForkLaunch CLI Skill
 
+## Static website releases
+
+For ForkLaunch-hosted static frontends, follow
+[frontend-patterns → Static website build and release layout](../frontend-patterns/SKILL.md#static-website-build-and-release-layout).
+New frontend source lives in `apps/web/`, with build output in `apps/web/dist/`.
+The canonical built artifact is `website/` at the application archive root,
+independent of IAM. Check deployed platform support when migrating from the
+legacy IAM archive path. Admission accepts an intact verified prepared
+archive or a release built from one exact GitHub commit (autodeploy, or
+`release create --git`); ordinary `release create --local` uploads alone
+do not satisfy website admission.
+
 ## Frontend domain controls
 
 With a CLI version supporting website domain actions, use the website command
@@ -353,6 +365,7 @@ The Forklaunch CLI provides these commands:
 | `sync`        | Sync local and remote state                                     |
 | `config`      | Pull/push environment configuration                             |
 | `depcheck`    | Check dependency alignment                                      |
+| `compliance`  | `audit` (point-in-time report) and `audit-tenancy` (static tenant-binding gate, see below) |
 | `eject`       | Eject from Forklaunch management                                |
 | `login`       | Authenticate with platform                                      |
 | `account`     | Keep several logins and choose which one a command uses         |
@@ -385,7 +398,7 @@ members and invitations, GitHub connection, resources (`infra`), alerts.
 | Billing: checkout, billing portal, plan changes, cancelling a subscription | Stripe redirect flows |
 | Your own profile, password, notification preferences | Account settings, not platform state |
 | Compliance templates (create/apply/set-default) | Dashboard-only today |
-| Component infrastructure detail: cpu/memory, autoscaling bounds, bridge networking | `app resize` covers instance size; the rest is dashboard-only |
+| Component infrastructure detail: cpu/memory, autoscaling bounds, bridge networking | `app resize` covers instance size and `app compute` covers scale to zero vs always on (see the deploy-mode skill); the rest is dashboard-only |
 | Platform admin (`/admin`): substrate force-unlock/teardown, migration retry, org plan changes | Staff console |
 
 **Neither surface reaches these** (the API has the route; nothing calls it):
@@ -831,6 +844,7 @@ forklaunch deploy create --release <version> --environment <name> --region <regi
 --full                 # Force a full deployment with Pulumi state refresh
 --no-wait              # Don't wait for deployment to complete
 --cluster-type <type>  # platform-shared | org-shared | dedicated (first deploy to an env/region only)
+--compute <mode>       # auto (default) | scale-to-zero | always-on, for services on their first deploy; change later with `app compute`
 
 # There is no --auto-approve; a missing required env var (e.g. ENCRYPTION_KEY) can still drop the
 # command into a blocking interactive prompt on a real TTY — see the ENCRYPTION_KEY notes below.
@@ -1369,6 +1383,52 @@ forklaunch depcheck --strict
 forklaunch depcheck --ignore "typescript,eslint"
 ```
 
+### 12b. Tenancy Audit (`compliance audit-tenancy`)
+
+Statically checks that every read and write of an encrypted column binds the
+row's tenant. Runs offline over the modules' production TypeScript (tests,
+`dist`, `node_modules` skipped) and exits 1 on errors, so it belongs in CI next
+to `depcheck`.
+
+```bash
+forklaunch compliance audit-tenancy --path .            # errors fail; warnings reported
+forklaunch compliance audit-tenancy --path . --strict   # warnings fail too
+forklaunch compliance audit-tenancy --path . --json     # machine-readable
+forklaunch compliance audit-tenancy --path . --write-baseline   # adopt: record today's findings
+```
+
+| rule | severity | what it catches |
+|---|---|---|
+| `empty-tenant` | error | `tenantId: ''`, `withEncryptionContext('', …)`, `wrapEmWithTenantContext(em, '')` — the empty tenant is what a forgotten binding looks like |
+| `unbound-resolve` | error | a `ci.scopedResolver(tokens.EntityMgr)` (or of any registration whose factory takes `EntityMgr`) called with no `tenantId` in its context |
+| `super-admin-read` | warning | `getSuperAdminContext(` — the raw manager; filter off, key ambient |
+| `unbound-fork` | warning | `.fork(` not wrapped by `wrapEmWithTenantContext` on the same line |
+
+- A line that is right for a reason the check cannot see: put
+  `// forklaunch-tenancy: allow <reason>` on the line above. The reason is
+  required and is printed with the run.
+- Legacy findings: `--write-baseline` once writes them to
+  `.forklaunch/tenancy-baseline.json` (keyed on file + rule + snippet, so line
+  shifts do not matter); they are reported as known and do not fail the run,
+  new findings do. Burn the file down; delete it when empty.
+- The fix is always the same shape: locate the row through plaintext columns
+  (`locatorEm(emFactory)` + `fields`), bind a manager to the tenant it names
+  (`emFactory({ context: { tenantId } })`, `PLATFORM_TENANT_ID` for
+  platform-owned rows), then hydrate. See `/compliance` → Tenant Isolation.
+
+Since CLI 1.41 it also checks data access, not only encryption binding:
+`unbound-orm-access`, `unbound-orm-handoff`, `tenant-filter-off`, `raw-sql` and
+`blank-tenant-write` find code that can read or write another organization's
+rows. Their severities (`"error"`, `"warn"`, `"off"`) and a `block` switch live
+under `[compliance.tenancy]` in `.forklaunch/manifest.toml`; a rule with no key
+is `warn`. Apps created with `init application` from 1.41 set all five to
+`"error"`, so their CI fails on them. Details: `/compliance` → Static Check.
+
+Rust projects (a crate under the modules directory) are scanned too, with the
+same five rule ids and the same manifest keys, allow comment and baseline.
+`init application --language rust` writes the same section, and the generated
+CI runs the audit first in the Rust job. See `/compliance` → Rust services.
+
 ### 13. Eject Command (`eject`)
 
 Eject from Forklaunch management (irreversible).
@@ -1395,12 +1455,32 @@ forklaunch login
 # Options:
 --email <email>        # Login email
 --token <token>        # API token for CI/CD
+--start                # No terminal (coding agent): print a link to approve, then exit
+--finish               # After the link is approved: save the login
+--wait <seconds>       # With --finish: how long to wait for approval (default 90)
 
 # Examples:
 forklaunch login
 forklaunch login --email user@example.com
 forklaunch login --token $FORKLAUNCH_TOKEN  # For CI
 ```
+
+**From an agent (CLI 1.41+).** An agent sees a command's output only after it
+exits, so plain `forklaunch login` cannot show it the code in time (without a
+terminal it now fails at once and prints the two commands below). Log in in
+two steps:
+
+```bash
+forklaunch login --start --account acme    # prints a link and a short code, exits
+# give the link to the person; they approve it in the browser
+forklaunch login --finish --account acme   # saves the login
+```
+
+`--finish` waits up to 90 seconds. If the login is not approved yet it exits
+non-zero and keeps the request: run `--finish` again after the person
+approves. If the link expired or was denied, start over with `--start`. The
+device code and tokens are never printed. `--start`/`--finish` cannot be
+combined with `--token`.
 
 #### Logout
 
@@ -1457,7 +1537,7 @@ Rules for agents:
 
 - **Never run `forklaunch login` without `--account`** on a machine that has a keyring: it replaces the default login.
 - **Prefer `--account` or `FORKLAUNCH_ACCOUNT` over `forklaunch account use`.** `use` changes the machine-wide default and can pull the login out from under another session.
-- If `account current --json` reports `"loggedIn": false`, stop and ask for `forklaunch login --account <name>`; a browser login needs a person.
+- If `account current --json` reports `"loggedIn": false`, run `forklaunch login --start --account <name>`, give the person the link it prints, and run `forklaunch login --finish --account <name>` once they have approved it. Never ask for a token to paste into the conversation.
 - **A project pinned (`cli_version`) to a CLI from before accounts still runs as the resolved account.** The CLI hands the older version the right login for the duration. Commands for *different* accounts in such projects run one at a time; if you see "Waiting: a project-pinned older forklaunch CLI is running as account …", another session is mid-command, so wait, do not kill it.
 - A pinned version is cached at `~/.forklaunch/bin/forklaunch-<version>`; the first use of a version asks to install it (answer `y`), later uses do not ask.
 
@@ -2278,6 +2358,7 @@ Still present in v1.3.3 — apply these workarounds:
       : await ci.resolve(tokens.ExpressApplicationOptions)
   );
   ```
+- **Use CLI 1.41.1, not 1.41.0.** 1.41.0 was cut before the framework it targets was published: `forklaunch init agent` apps it generates do not build (TypeScript: `'approvals' does not exist in type 'AgentDefinition'`; Rust: no `agent` feature on `forklaunch-infrastructure-redis` 0.3.0). 1.41.1 generates against `@forklaunch/core ~4.2.0` and Rust crates 0.4.0. An app made with 1.41.0 can move to those versions or be regenerated.
 - **`init` requires a platform login in v1.2.6** — even for purely local scaffolding, `init application` fails with "No token found" when logged out. Run `forklaunch login` first (CI needs a token).
 - **iam `.env.local` template omits `JWKS_PUBLIC_KEY_URL`** — the iam service refuses to boot until you add it (e.g. `JWKS_PUBLIC_KEY_URL=http://localhost:<iam-port>/api/auth/jwks`).
 - **Generated seeders are not idempotent** — re-running `pnpm seed` on an already-seeded DB fails with unique-constraint violations; seed only fresh databases (or clear first).

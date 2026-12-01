@@ -20,7 +20,8 @@ use include_dir::{Dir, DirEntry, File, include_dir};
 use crate::{CliCommand, core::command::command};
 
 /// The ForkLaunch skill/context pack, vendored from `.claude/skills` and embedded in the binary.
-static SKILLS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/assets/forklaunch-skills");
+pub(crate) static SKILLS: Dir<'static> =
+    include_dir!("$CARGO_MANIFEST_DIR/assets/forklaunch-skills");
 
 /// Supported coding agents: `(id, display name, where the pack lands)`.
 ///
@@ -158,7 +159,7 @@ impl CliCommand for ContextCommand {
 }
 
 /// Recursively collect every embedded `.md` skill file.
-fn collect_md_files<'a>(dir: &'a Dir<'a>) -> Vec<&'a File<'a>> {
+pub(crate) fn collect_md_files<'a>(dir: &'a Dir<'a>) -> Vec<&'a File<'a>> {
     let mut out = Vec::new();
     collect_into(dir, &mut out);
     out.sort_by_key(|f| f.path().to_path_buf());
