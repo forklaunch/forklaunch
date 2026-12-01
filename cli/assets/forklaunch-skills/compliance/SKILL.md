@@ -550,8 +550,9 @@ If in doubt, scope it.
 
 `forklaunch compliance audit-tenancy` reads the app's production TypeScript
 (not `*.test.ts`/`*.spec.ts`, `__test__/`, `test/`, `tests/`, migrations or
-seeders) and reports code that reaches rows under the wrong tenant. Errors exit
-1; warnings exit 1 only with `--strict`. Run it in CI.
+seeders) and Rust ([Rust services](#rust-services) below), and reports code
+that reaches rows under the wrong tenant. Errors exit 1; warnings exit 1 only
+with `--strict`. Run it in CI.
 
 Encryption-binding rules (fixed severity):
 
@@ -590,7 +591,8 @@ Severities live in `.forklaunch/manifest.toml`; each is `"error"`, `"warn"` or
 `"error"` for all five data-access rules, and the generated
 `.github/workflows/ci.yml` installs the CLI version the manifest pins
 (`cli_version`, from the `cli-v<version>` GitHub release) and runs
-`forklaunch compliance audit-tenancy` in the TypeScript job before install. Any
+`forklaunch compliance audit-tenancy` before anything is installed: first in
+the Rust job when the app has Rust, else in the TypeScript job. Any
 code that can reach another organization's rows fails the build unless it
 carries an allow comment with its reason (below):
 
@@ -628,10 +630,9 @@ with the code.
 Apps created before this have no `[compliance.tenancy]` section, so every
 rule stays at `warn` and their CI gets no audit step. To opt in, add the
 section above; the next `forklaunch sync` adds the step to an unmodified
-`ci.yml` (a customized one is kept, so add the two steps by hand). Rust-only
-apps (Rust projects plus the scaffold `core`/`monitoring` libraries) get no
-step: the audit reads TypeScript only, and Rust services are not covered by
-it.
+`ci.yml` (a customized one is kept, so add the two steps by hand).
+`init application --language rust` writes the same section from this release
+on.
 
 The CI step does not pass `--strict`, so the warning-only rules
 (`super-admin-read`, `unbound-fork`) report without failing. `--strict` still
@@ -658,6 +659,29 @@ What it cannot see: a manager whose binding happens in another file (a
 parameter or injected manager is taken to be the request's bound one), a
 statement or `filters` value built at run time somewhere else, and anything
 reached through `any`. It reads syntax, not types.
+
+#### Rust services
+
+A Rust service fences tenants in PostgreSQL: forced row-level security on every
+table with a `tenant_id` column, and `begin_tenant_transaction(&pool, &context)`
+setting `forklaunch.tenant_id` for one transaction. A crate under the modules
+directory is scanned with `syn`, with its `.sql` files; tenant tables are the
+ones those files create with `tenant_id`. Same rule ids, manifest keys, allow
+comment (`//` in Rust, `--` in SQL) and baseline:
+
+| Rule | Finds in Rust |
+| --- | --- |
+| `unbound-orm-access` | a sqlx query (`query`, `query_as`, `query_scalar`, `raw_sql`, the `query!` macros, `executor.execute("…")`) on a tenant table run on the pool, or on `pool.begin()` / `pool.acquire()` |
+| `unbound-orm-handoff` | a `pool.begin()` / `pool.acquire()` transaction or connection passed to another function (sqlx's migrator excepted) |
+| `tenant-filter-off` | SQL that sets `row_security = off` or sets, resets or `set_config`s `forklaunch.tenant_id`; a migration that leaves a tenant table without ENABLE + FORCE row-level security and a `forklaunch.tenant_id` policy (or opens it with another policy), and `BYPASSRLS` |
+| `raw-sql` | a statement on a tenant table with no `tenant_id = $n` (or `$n = tenant_id`, `= ANY($n)`, `= current_setting('forklaunch.tenant_id', …)`); SQL it cannot read (a parameter, a value from another function) in a service that owns tenant tables |
+| `blank-tenant-write` | an `INSERT` into a tenant table without `tenant_id`, or with `''`/`NULL`, or `.bind("")` / `String::new()` in its place; a struct literal with a blank `tenant_id` |
+
+SQL is read through string constants, `let` bindings, `format!` templates,
+literals in every arm of an `if`/`match`, and `AssertSqlSafe(…)`. A
+transaction, connection or `Executor` received as a parameter is taken to be
+bound. `#[cfg(test)]` code, `tests/`, `__test__/`, `benches/`, `examples/` and
+`target/` are skipped.
 
 ### Tenant-Encrypted IAM/Auth Surface Pattern
 

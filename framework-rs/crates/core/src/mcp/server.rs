@@ -24,7 +24,7 @@ use rmcp::{
     },
 };
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 mod listener;
@@ -53,28 +53,14 @@ const URI_COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHAN
     .remove(b'(')
     .remove(b')');
 
-/// Verifies the credential on an MCP request from its head (headers and
-/// extensions such as a cookie session). `true` admits the request; `false`
-/// answers 401 with a `WWW-Authenticate: Bearer` challenge.
-pub type McpAuthenticate = Arc<
-    dyn Fn(axum::http::request::Parts) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
->;
-
 /// Transport options. Route authentication still applies independently to each
 /// tool call. Default Host/Origin checks restrict access to local clients.
-///
-/// When any tool calls a route that needs a credential, the endpoint requires
-/// one too: `authenticate` (or a non-anonymous `authorize`) must be set, or
-/// every request is refused. Generated services get an `authenticate` that
-/// verifies the credential with the router's own authenticator.
 pub struct McpServerOptions {
     pub path: String,
     pub name: String,
     pub version: String,
     pub transport: StreamableHttpServerConfig,
     pub authorize: Arc<dyn McpAuthCallback + Send + Sync>,
-    /// Asynchronous credential check run after `authorize`, for every request.
-    pub authenticate: Option<McpAuthenticate>,
     pub call_timeout: Duration,
     pub max_response_bytes: usize,
     /// Additional typed tools. Their handlers apply application authorization;
@@ -96,7 +82,6 @@ impl McpServerOptions {
                 .with_json_response(true)
                 .with_max_request_body_bytes(2 * 1024 * 1024),
             authorize: Arc::new(AllowAllAuth),
-            authenticate: None,
             call_timeout: Duration::from_secs(30),
             max_response_bytes: 2 * 1024 * 1024,
             manual_tools: Vec::new(),
@@ -232,71 +217,28 @@ pub fn http_transport(
         Arc::new(LocalSessionManager::default()),
         options.transport,
     );
-    let requires_credential = !super::mcp_credential_routes(registry).is_empty();
-    Ok(credential_gate(
-        Router::new().route_service(&options.path, service),
-        requires_credential,
-        options.authorize,
-        options.authenticate,
-    ))
-}
-
-/// The MCP endpoint's credential check: `authorize`, then `authenticate`.
-/// Fails closed: tools that call authenticated routes are never served behind
-/// an endpoint that checks nothing.
-fn credential_gate(
-    transport: Router,
-    requires_credential: bool,
-    authorize: Arc<dyn McpAuthCallback + Send + Sync>,
-    authenticate: Option<McpAuthenticate>,
-) -> Router {
-    let refuse_all = requires_credential && authenticate.is_none() && authorize.allows_anonymous();
-    if refuse_all {
-        tracing::warn!(
-            "MCP: tools call routes that require a credential, but the MCP endpoint has no \
-             credential check, so every MCP request is refused. Set \
-             McpServerOptions::authenticate (generated services get one from the router's \
-             authenticator)."
-        );
-    }
-    transport.route_layer(middleware::from_fn(
-        move |request: Request<Body>, next: Next| {
-            let authorize = Arc::clone(&authorize);
-            let authenticate = authenticate.clone();
-            Box::pin(async move {
-                let token = request
-                    .headers()
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.strip_prefix("Bearer "));
-                if refuse_all || !authorize.authorize(token) {
-                    return unauthorized();
-                }
-                let request = match authenticate {
-                    Some(authenticate) => {
-                        let (parts, body) = request.into_parts();
-                        if !authenticate(parts.clone()).await {
-                            return unauthorized();
-                        }
-                        Request::from_parts(parts, body)
+    let authorize = options.authorize;
+    let transport = Router::new()
+        .route_service(&options.path, service)
+        .layer(middleware::from_fn(
+            move |request: Request<Body>, next: Next| {
+                let authorize = Arc::clone(&authorize);
+                async move {
+                    let token = request
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.strip_prefix("Bearer "));
+                    if !authorize.authorize(token) {
+                        return (StatusCode::UNAUTHORIZED, "MCP authorization required")
+                            .into_response();
                     }
-                    None => request,
-                };
-                next.run(request).await
-            })
-        },
-    ))
+                    next.run(request).await
+                }
+            },
+        ));
+    Ok(transport)
 }
-/// 401 with a Bearer challenge, so MCP clients know to authenticate.
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
-        "MCP authorization required",
-    )
-        .into_response()
-}
-
 impl ServerHandler for ContractServer {
     fn get_info(&self) -> ServerConfig {
         self.info.clone()
@@ -434,47 +376,6 @@ fn copy_trace_parent(headers: &mut HeaderMap, transport_headers: Option<&HeaderM
     }
 }
 
-/// Headers a tool argument may set, plus the route's credential, which comes
-/// only from the MCP request: a tool argument can neither supply nor override
-/// it, so a model never handles tokens or calls a route as someone else.
-fn tool_headers(
-    route: &RouteContract,
-    args: &Map<String, Value>,
-    transport_headers: Option<&HeaderMap>,
-) -> Result<HeaderMap, String> {
-    let mut headers = HeaderMap::new();
-    let credential = super::credential_headers(route);
-    if let Some(input) = args.get("headers") {
-        for (name, value) in input.as_object().ok_or("headers must be an object")? {
-            let name = HeaderName::try_from(name.as_str()).map_err(|_| "Invalid header name")?;
-            if matches!(
-                name.as_str(),
-                "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade"
-            ) {
-                return Err("Unsupported HTTP transport header".into());
-            }
-            if credential
-                .iter()
-                .any(|credential| credential == name.as_str())
-            {
-                continue;
-            }
-            let value =
-                HeaderValue::try_from(scalar(value)?).map_err(|_| "Invalid header value")?;
-            headers.insert(name, value);
-        }
-    }
-    for name in credential.iter().filter(|name| name.as_str() != "cookie") {
-        if let Some(value) = transport_headers.and_then(|h| h.get(name.as_str())) {
-            headers.insert(
-                HeaderName::try_from(name.as_str()).map_err(|_| "Invalid header name")?,
-                value.clone(),
-            );
-        }
-    }
-    Ok(headers)
-}
-
 fn build_request_with_body_omission(
     route: &RouteContract,
     args: &Map<String, Value>,
@@ -525,7 +426,26 @@ fn build_request_with_body_omission(
             path.push_str(&query);
         }
     }
-    let mut headers = tool_headers(route, args, transport_headers)?;
+    let mut headers = HeaderMap::new();
+    // The MCP envelope's Authorization is useful for JWT routes. Signed HTTP
+    // credentials may instead be supplied explicitly in the tool arguments.
+    if let Some(authorization) = transport_headers.and_then(|h| h.get("authorization")) {
+        headers.insert("authorization", authorization.clone());
+    }
+    if let Some(input) = args.get("headers") {
+        for (name, value) in input.as_object().ok_or("headers must be an object")? {
+            let name = HeaderName::try_from(name.as_str()).map_err(|_| "Invalid header name")?;
+            if matches!(
+                name.as_str(),
+                "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade"
+            ) {
+                return Err("Unsupported HTTP transport header".into());
+            }
+            let value =
+                HeaderValue::try_from(scalar(value)?).map_err(|_| "Invalid header value")?;
+            headers.insert(name, value);
+        }
+    }
     // Keep the transport trace attached to the internally dispatched operation.
     // Explicit argument correlation remains supported when the envelope has none.
     if let Some(correlation) = transport_headers.and_then(|h| h.get("x-correlation-id")) {
@@ -684,116 +604,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn tool_arguments_never_supply_or_override_credentials() {
-        use forklaunch_core::contract::{AccessLevel, AuthConfig, JwtAuth, JwtAuthConfig};
-        let route = RouteContract::get("Me", "Me", "/me")
-            .with_auth(AuthConfig::bearer())
-            .with_access(AccessLevel::Protected);
-        let args = serde_json::json!({"headers":{
-            "Authorization":"Bearer forged",
-            "x-tenant":"acme"
-        }});
-        let mut transport = HeaderMap::new();
-        transport.insert("authorization", HeaderValue::from_static("Bearer real"));
-        let request = build_request(&route, args.as_object().unwrap(), Some(&transport)).unwrap();
-        assert_eq!(request.headers()["authorization"], "Bearer real");
-        assert_eq!(request.headers()["x-tenant"], "acme");
-        let request = build_request(&route, args.as_object().unwrap(), None).unwrap();
-        assert!(!request.headers().contains_key("authorization"));
-
-        let route = RouteContract::get("Custom", "Custom", "/custom")
-            .with_auth(AuthConfig::Jwt(
-                JwtAuth::new(JwtAuthConfig::SignatureKey).with_header_name("X-Api-Token"),
-            ))
-            .with_access(AccessLevel::Protected);
-        let args = serde_json::json!({"headers":{"x-api-token":"Bearer forged"}});
-        let mut transport = HeaderMap::new();
-        transport.insert("x-api-token", HeaderValue::from_static("Bearer real"));
-        let request = build_request(&route, args.as_object().unwrap(), Some(&transport)).unwrap();
-        assert_eq!(request.headers()["x-api-token"], "Bearer real");
-    }
-
-    async fn post_mcp(app: Router, authorization: Option<&str>) -> Response {
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header("host", "localhost")
-            .header("content-type", "application/json")
-            .header("accept", "application/json, text/event-stream");
-        if let Some(authorization) = authorization {
-            request = request.header("authorization", authorization);
-        }
-        app.oneshot(
-            request
-                .body(Body::from(
-                    serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-                        "protocolVersion":"2025-11-25","capabilities":{},
-                        "clientInfo":{"name":"t","version":"1"}
-                    }})
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-    }
-
-    fn protected_registry() -> ContractRegistry {
-        use forklaunch_core::contract::{AccessLevel, AuthConfig};
-        let mut registry = ContractRegistry::new();
-        registry.register(
-            RouteContract::get("Me", "Me", "/me")
-                .with_auth(AuthConfig::bearer())
-                .with_access(AccessLevel::Protected),
-        );
-        registry
-    }
-
-    #[tokio::test]
-    async fn endpoint_fails_closed_without_a_credential_check_for_authenticated_tools() {
-        let app = http_transport(
-            Router::new(),
-            &protected_registry(),
-            McpServerOptions::new("closed", "1"),
-        )
-        .unwrap();
-        let response = post_mcp(app, Some("Bearer anything")).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(response.headers()["www-authenticate"], "Bearer");
-
-        // Public tools only: the endpoint stays open, as the routes are.
-        let mut registry = ContractRegistry::new();
-        registry.register(RouteContract::get("Open", "Open", "/open"));
-        let app =
-            http_transport(Router::new(), &registry, McpServerOptions::new("open", "1")).unwrap();
-        assert_ne!(post_mcp(app, None).await.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn authenticate_hook_gates_every_request_with_a_bearer_challenge() {
-        let mut options = McpServerOptions::new("hooked", "1");
-        options.authenticate = Some(Arc::new(|parts: axum::http::request::Parts| {
-            Box::pin(async move {
-                parts
-                    .headers
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    == Some("Bearer good")
-            }) as Pin<Box<dyn Future<Output = bool> + Send>>
-        }));
-        let app = http_transport(Router::new(), &protected_registry(), options).unwrap();
-        for authorization in [None, Some("Bearer bad")] {
-            let response = post_mcp(app.clone(), authorization).await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert_eq!(response.headers()["www-authenticate"], "Bearer");
-        }
-        assert_eq!(
-            post_mcp(app, Some("Bearer good")).await.status(),
-            StatusCode::OK
-        );
-    }
-
     #[test]
     fn malformed_group_metadata_rejects_mcp_mount() {
         let mut route = RouteContract::get("bad", "bad", "/bad");

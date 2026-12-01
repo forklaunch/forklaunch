@@ -47,10 +47,10 @@ struct Shape {
     js: Option<JsWorkspace>,
     dockerfiles: Vec<String>,
     /// The manifest sets `[compliance.tenancy]` (every application
-    /// `forklaunch init` creates from this release on), so CI runs
-    /// `forklaunch compliance audit-tenancy` at the pinned CLI version.
-    /// Applications created earlier have no such section and no step: adding
-    /// it would fail their CI on rules they never ran.
+    /// `forklaunch init` creates, TypeScript or Rust, from this release on),
+    /// so CI runs `forklaunch compliance audit-tenancy` at the pinned CLI
+    /// version. Applications created earlier have no such section and no
+    /// step: adding it would fail their CI on rules they never ran.
     tenancy_audit: bool,
 }
 
@@ -78,40 +78,6 @@ fn has_script(package: &JsonValue, name: &str) -> bool {
     package["scripts"][name].is_string()
 }
 
-/// TypeScript libraries every application starts with. They hold no data
-/// access of their own.
-const SCAFFOLD_LIBRARIES: &[&str] = &["core", "monitoring", "client-sdk"];
-
-/// Whether `audit-tenancy`, which reads TypeScript only, has anything to scan.
-/// An application with Rust projects and no TypeScript beyond the scaffold
-/// libraries has none. A new application with no projects yet does: its
-/// first services are TypeScript unless created with `--language rust`, and
-/// creating a Rust project reconciles these files again.
-fn has_typescript_code(manifest: &toml::Value) -> bool {
-    let projects = manifest
-        .get("projects")
-        .and_then(toml::Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let is_rust = |project: &toml::Value| {
-        project
-            .get("metadata")
-            .and_then(|metadata| metadata.get("language"))
-            .and_then(toml::Value::as_str)
-            == Some("rust")
-    };
-    let is_scaffold = |project: &toml::Value| {
-        project
-            .get("name")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|name| SCAFFOLD_LIBRARIES.contains(&name))
-    };
-    !projects.iter().any(is_rust)
-        || projects
-            .iter()
-            .any(|project| !is_rust(project) && !is_scaffold(project))
-}
-
 fn detect(root: &Path) -> Result<Shape> {
     let manifest: toml::Value = toml::from_str(
         &fs::read_to_string(root.join(".forklaunch/manifest.toml"))
@@ -126,8 +92,7 @@ fn detect(root: &Path) -> Result<Shape> {
     let tenancy_audit = manifest
         .get("compliance")
         .and_then(|compliance| compliance.get("tenancy"))
-        .is_some()
-        && has_typescript_code(&manifest);
+        .is_some();
     let runtime = match manifest.get("runtime").and_then(toml::Value::as_str) {
         Some("bun") => Runtime::Bun,
         _ => Runtime::Node,
@@ -238,9 +203,11 @@ fn rust_setup(toolchain: &str) -> String {
 }
 
 /// Installs the CLI release the manifest pins (`cli_version`) and runs the
-/// tenancy audit. The audit is static source analysis: no login, no network
-/// beyond the download, no `node_modules`, so it runs before install and a
-/// finding at error severity fails the job before anything else is spent.
+/// tenancy audit over the application's TypeScript and Rust. The audit is
+/// static source analysis: no login, no network beyond the download, no
+/// `node_modules` or Rust toolchain, so it runs first in its job and a finding
+/// at error severity fails the job before anything else is spent. It runs
+/// once, in the Rust job when there is one, else in the TypeScript job.
 const TENANCY_AUDIT: &str = r#"      - name: Install the forklaunch CLI this application pins
         run: |
           CLI_VERSION=$(sed -n 's/^cli_version = "\(.*\)"$/\1/p' .forklaunch/manifest.toml)
@@ -279,6 +246,10 @@ fn render_ci(shape: &Shape) -> String {
     );
     if let Some(toolchain) = &shape.rust_toolchain {
         ci.push_str("  rust:\n    name: Rust\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n");
+        if shape.tenancy_audit {
+            // Reads every project, Rust and TypeScript, before the toolchain.
+            ci.push_str(TENANCY_AUDIT);
+        }
         ci.push_str(&rust_setup(toolchain));
         // Not `--all`: that also formats path dependencies such as blueprint copies.
         ci.push_str(&run_step("Format", ".", "cargo fmt -- --check"));
@@ -293,9 +264,8 @@ fn render_ci(shape: &Shape) -> String {
     }
     if let Some(js) = &shape.js {
         ci.push_str("  typescript:\n    name: TypeScript\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n");
-        if shape.tenancy_audit {
-            // The audit reads TypeScript only, so it lives in this job; a
-            // Rust-only application has nothing for it to scan.
+        if shape.tenancy_audit && shape.rust_toolchain.is_none() {
+            // A mixed application already runs it in the Rust job.
             ci.push_str(TENANCY_AUDIT);
         }
         if let Some(toolchain) = &shape.rust_toolchain {
@@ -800,10 +770,10 @@ mod tests {
     }
 
     #[test]
-    fn the_audit_runs_only_where_there_is_typescript_to_scan() {
+    fn the_audit_runs_once_first_in_the_rust_job_when_there_is_one() {
         let projects = |extra: &str| {
             format!(
-                "{MANIFEST}\n[[projects]]\nname = \"core\"\ntype = \"Library\"\n\n[[projects]]\nname = \"monitoring\"\ntype = \"Library\"\n{extra}{TENANCY}"
+                "cli_version = \"1.41.0\"\n{MANIFEST}\n[[projects]]\nname = \"core\"\ntype = \"Library\"\n{extra}{TENANCY}"
             )
         };
         let rust_service = "\n[[projects]]\nname = \"accounts\"\ntype = \"Service\"\n[projects.metadata]\nlanguage = \"rust\"\n";
@@ -816,19 +786,26 @@ mod tests {
             ),
             ("pnpm-workspace.yaml", "packages: []\n"),
         ];
-        // Rust services and only the scaffold TypeScript libraries: the audit
-        // reads TypeScript, so it would scan nothing.
-        let rust = ci_for(&projects(rust_service), rust_files);
-        assert!(rust.contains("  typescript:") && !rust.contains("audit-tenancy"));
-        // Mixed: the TypeScript service is scanned.
-        let mixed = ci_for(
-            &format!("{}{ts_service}", projects(rust_service)),
-            rust_files,
-        );
-        assert!(mixed.contains(AUDIT_STEP));
-        // A new TypeScript application with no services yet.
+        // Rust-only and mixed alike: the audit reads both languages, so it
+        // runs once, first in the Rust job, before the toolchain is installed.
+        for manifest in [
+            projects(rust_service),
+            format!("{}{ts_service}", projects(rust_service)),
+        ] {
+            let ci = ci_for(&manifest, rust_files);
+            assert_eq!(ci.matches(AUDIT_STEP).count(), 1, "{ci}");
+            let rust = &ci[ci.find("  rust:").unwrap()..ci.find("  typescript:").unwrap()];
+            let audit = rust.find(AUDIT_STEP).unwrap();
+            assert!(rust.find("Install the forklaunch CLI").unwrap() < audit);
+            assert!(audit < rust.find("Install Rust").unwrap(), "{rust}");
+            serde_yml::from_str::<serde_yml::Value>(&ci).unwrap();
+        }
+        // A TypeScript application with no services yet runs it in its only job.
         let fresh = ci_for(&projects(""), &[("src/package.json", TS_SCRIPTS)]);
-        assert!(fresh.contains(AUDIT_STEP));
+        assert!(fresh.contains(AUDIT_STEP) && !fresh.contains("  rust:"));
+        // No [compliance.tenancy]: no step in either job.
+        let old = ci_for(&format!("{MANIFEST}{rust_service}"), rust_files);
+        assert!(!old.contains("audit-tenancy"));
     }
 
     #[test]

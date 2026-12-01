@@ -1424,6 +1424,11 @@ under `[compliance.tenancy]` in `.forklaunch/manifest.toml`; a rule with no key
 is `warn`. Apps created with `init application` from 1.41 set all five to
 `"error"`, so their CI fails on them. Details: `/compliance` → Static Check.
 
+Rust projects (a crate under the modules directory) are scanned too, with the
+same five rule ids and the same manifest keys, allow comment and baseline.
+`init application --language rust` writes the same section, and the generated
+CI runs the audit first in the Rust job. See `/compliance` → Rust services.
+
 ### 13. Eject Command (`eject`)
 
 Eject from Forklaunch management (irreversible).

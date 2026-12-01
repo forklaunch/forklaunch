@@ -52,7 +52,7 @@ ForkLaunch provides several security controls that map to compliance requirement
 
 ## Tenant Isolation Check
 
-`forklaunch compliance audit-tenancy` reads your TypeScript code and reports places that could read or write another organization's rows. For example: a query with no tenant bound, the tenant filter switched off, raw SQL without a tenant condition, or a new row with a blank tenant. It runs offline and needs no login.
+`forklaunch compliance audit-tenancy` reads your TypeScript and Rust code and reports places that could read or write another organization's rows. For example: a query with no tenant bound, the tenant filter switched off, raw SQL without a tenant condition, or a new row with a blank tenant. It runs offline and needs no login.
 
 Apps created with CLI 1.41.0 or later turn this check on by default. Their `.forklaunch/manifest.toml` has:
 
@@ -73,7 +73,9 @@ and their CI runs the check, so a finding fails the build.
 - If a line crosses tenants on purpose, put `// forklaunch-tenancy: allow <reason>` on the line above it. The reason is shown with the code in review.
 - To adopt the check on an existing app, add the section above and run `forklaunch compliance audit-tenancy --write-baseline` once. Only new findings fail after that.
 
-Apps created before 1.41.0 have no `[compliance.tenancy]` section. Every rule reports as a warning, and their CI does not run the check until you add the section and run `forklaunch sync` (sync adds the CI step only to a `ci.yml` you have not edited). The check reads TypeScript only; Rust services are not covered.
+Apps created before 1.41.0 have no `[compliance.tenancy]` section. Every rule reports as a warning, and their CI does not run the check until you add the section and run `forklaunch sync` (sync adds the CI step only to a `ci.yml` you have not edited).
+
+In a Rust service the same five rules read sqlx code and the service's SQL migrations. A query on a table with a `tenant_id` column must run on the transaction from `begin_tenant_transaction(&pool, &context)`, not on the pool or on `pool.begin()`, and its SQL must compare `tenant_id` to a bound parameter. Every such table needs forced row-level security with a `forklaunch.tenant_id` policy. Rust apps created with `init application --language rust` get the same `[compliance.tenancy]` section, and their CI runs the check first in the Rust job.
 
 ## Shared Responsibility
 

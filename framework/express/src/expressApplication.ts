@@ -214,8 +214,7 @@ export class Application<
         this.mcpConfiguration,
         options,
         contentTypeMapping,
-        authenticate,
-        this.openTelemetryCollector
+        authenticate
       );
 
       if (additionalTools) {
