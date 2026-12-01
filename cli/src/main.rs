@@ -29,6 +29,7 @@ use notifiers::NotifiersCommand;
 use observe::ObserveCommand;
 use openapi::OpenApiCommand;
 use org::OrgCommand;
+use payments::PaymentsCommand;
 use release::ReleaseCommand;
 use score::ScoreCommand;
 use sync::SyncCommand;
@@ -73,6 +74,7 @@ mod notifiers;
 mod observe;
 mod openapi;
 mod org;
+mod payments;
 mod prompt;
 mod release;
 mod sdk;
@@ -120,6 +122,7 @@ fn main() -> Result<()> {
     let observe = ObserveCommand::new();
     let openapi = OpenApiCommand::new();
     let org = OrgCommand::new();
+    let payments = PaymentsCommand::new();
     let release = ReleaseCommand::new();
     let sdk = SdkCommand::new();
     let whoami = WhoAmICommand::new();
@@ -166,6 +169,7 @@ fn main() -> Result<()> {
         .subcommand(integrate.command())
         .subcommand(openapi.command())
         .subcommand(org.command())
+        .subcommand(payments.command())
         .subcommand(release.command())
         .subcommand(login.command())
         .subcommand(model.command())
@@ -214,6 +218,7 @@ fn main() -> Result<()> {
         Some(("integrate", sub_matches)) => integrate.handler(sub_matches),
         Some(("openapi", sub_matches)) => openapi.handler(sub_matches),
         Some(("org", sub_matches)) => org.handler(sub_matches),
+        Some(("payments", sub_matches)) => payments.handler(sub_matches),
         Some(("release", sub_matches)) => release.handler(sub_matches),
         Some(("login", sub_matches)) => login.handler(sub_matches),
         Some(("model", sub_matches)) => model.handler(sub_matches),
