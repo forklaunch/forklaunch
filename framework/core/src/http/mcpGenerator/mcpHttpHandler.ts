@@ -3,10 +3,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import { FastMCP, FastMCPSession } from 'fastmcp';
 import http from 'http';
-
-type McpAuthenticate = (
-  request: http.IncomingMessage
-) => Promise<Record<string, unknown> | undefined>;
+import { getGeneratedMcpAuthenticate, McpAuthenticate } from './mcpAuth';
 
 type McpSessionEntry = {
   transport: WebStandardStreamableHTTPServerTransport;
@@ -44,6 +41,11 @@ export function getMcpTransportHeaders(): Headers | undefined {
  * returned `Response` back. `authRequest` is what the `authenticate` hook
  * receives; adapters that are not backed by Node's `http.IncomingMessage` pass
  * a header-compatible stand-in.
+ *
+ * Without an `authenticate` option, the check `generateMcpServer` chose for
+ * this server applies (it requires a credential whenever an exposed tool
+ * calls an authenticated route). A request that fails the check gets a 401
+ * with a `WWW-Authenticate: Bearer` challenge.
  */
 export function createMcpHttpHandler(
   mcpServer: FastMCP<Record<string, unknown> | undefined>,
@@ -60,6 +62,8 @@ export function createMcpHttpHandler(
     workerCount?: number;
   }
 ) {
+  const authenticate =
+    options?.authenticate ?? getGeneratedMcpAuthenticate(mcpServer);
   const mode = options?.sessions ?? 'stateless';
   if (mode === 'stateful' && (options?.workerCount ?? 1) > 1) {
     throw new Error(
@@ -106,11 +110,11 @@ export function createMcpHttpHandler(
   ): Promise<
     { ok: true; auth: Record<string, unknown> | undefined } | { ok: false }
   > {
-    if (!options?.authenticate) {
+    if (!authenticate) {
       return { ok: true, auth: undefined };
     }
     try {
-      const auth = await options.authenticate(authRequest);
+      const auth = await authenticate(authRequest);
       return auth ? { ok: true, auth } : { ok: false };
     } catch {
       return { ok: false };

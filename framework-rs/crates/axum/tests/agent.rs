@@ -228,15 +228,10 @@ async fn agent_service(notes: &str, model: Arc<FakeModel>) -> String {
     .finish()
     .unwrap();
     let router = with_openapi(router, &registry, "/openapi.json", "v1").unwrap();
-    serve(
-        mount_http(
-            router,
-            &registry,
-            McpServerOptions::new("assistant", "1.0.0"),
-        )
-        .unwrap(),
-    )
-    .await
+    // The agent routes need a session, so MCP checks it the same way.
+    let mut mcp = McpServerOptions::new("assistant", "1.0.0");
+    mcp.authenticate = session_policy().mcp_authenticate(&registry);
+    serve(mount_http(router, &registry, mcp).unwrap()).await
 }
 
 #[tokio::test]
@@ -506,9 +501,16 @@ async fn agent_routes_list_tools_run_tasks_and_stream_events() {
                 .is_some()
         );
     }
-    let client = McpClient::connect(McpClientOptions::new(format!("{base}/mcp")))
-        .await
-        .unwrap();
+    assert!(
+        McpClient::connect(McpClientOptions::new(format!("{base}/mcp")))
+            .await
+            .is_err()
+    );
+    let client = McpClient::connect(
+        McpClientOptions::new(format!("{base}/mcp")).header("authorization", "Bearer user-token"),
+    )
+    .await
+    .unwrap();
     let names: Vec<_> = client
         .list_tools()
         .await
