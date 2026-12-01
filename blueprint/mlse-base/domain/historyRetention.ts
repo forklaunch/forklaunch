@@ -14,6 +14,7 @@ export const HISTORY_RETENTION_DAYS = 90;
  */
 export async function anonymizeExpiredHistory(em: EntityManager, now: Date = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  // forklaunch-tenancy: allow 90-day retention runs over every organization by design; it nulls query text (no decryption) and returns only ids
   const rows: { id: string }[] = await em.getConnection().execute(
     `update search_history
         set query = null, retention_anonymized_at = now(), updated_at = now()
@@ -31,6 +32,7 @@ export async function anonymizeExpiredHistory(em: EntityManager, now: Date = new
  */
 export async function anonymizeExpiredAnswers(em: EntityManager, now: Date = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  // forklaunch-tenancy: allow 90-day retention runs over every organization by design; it nulls query text (no decryption) and returns only ids
   const rows: { id: string }[] = await em.getConnection().execute(
     `update generated_answer
         set query = null, retention_anonymized_at = now(), updated_at = now()

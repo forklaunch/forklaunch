@@ -507,19 +507,58 @@ tables of entities that are not tenant-scoped. A builder from `getKysely()` /
 `getKnex()` passes when the same statement has `where('organization_id', …)`.
 
 Severities live in `.forklaunch/manifest.toml`; each is `"error"`, `"warn"` or
-`"off"`, and a rule with no key takes the CLI default (`warn`; the handoff rule
-is always `warn` unless set):
+`"off"`, and a rule with no key takes the CLI default (`warn`).
+
+**New apps fail CI on these findings.** `forklaunch init application` writes
+`"error"` for all five data-access rules, and the generated
+`.github/workflows/ci.yml` installs the CLI version the manifest pins
+(`cli_version`, from the `cli-v<version>` GitHub release) and runs
+`forklaunch compliance audit-tenancy` in the TypeScript job before install. Any
+code that can reach another organization's rows fails the build unless it
+carries an allow comment with its reason (below):
 
 ```toml
 [compliance.tenancy]
+block = true
 unbound-orm-access = "error"
+unbound-orm-handoff = "error"
 tenant-filter-off = "error"
 raw-sql = "error"
 blank-tenant-write = "error"
-unbound-orm-handoff = "warn"
 ```
 
-`--strict` still turns every warning into a failure.
+Blocking is configurable per app, in the manifest (the CLI reads it, so local
+runs and CI agree):
+
+- **One rule:** set it to `"warn"` (printed, does not fail CI) or `"off"` (not
+  reported), e.g. `raw-sql = "warn"`.
+- **The whole check:** set `block = false`. Every error, from every rule
+  including `empty-tenant` and `unbound-resolve`, is reported as a warning
+  and the run exits 0 (unless `--strict`). Per-rule settings stay as written,
+  so setting `block = true` again restores them:
+
+  ```toml
+  [compliance.tenancy]
+  block = false
+  ```
+
+  A missing `block` key means `true`.
+
+Prefer not to lower a rule to make CI pass: fix the query (bind the tenant),
+or, for a deliberate crossing, add the allow comment so the reason is reviewed
+with the code.
+
+Apps created before this have no `[compliance.tenancy]` section, so every
+rule stays at `warn` and their CI gets no audit step. To opt in, add the
+section above; the next `forklaunch sync` adds the step to an unmodified
+`ci.yml` (a customized one is kept, so add the two steps by hand). Rust-only
+apps (Rust projects plus the scaffold `core`/`monitoring` libraries) get no
+step: the audit reads TypeScript only, and Rust services are not covered by
+it.
+
+The CI step does not pass `--strict`, so the warning-only rules
+(`super-admin-read`, `unbound-fork`) report without failing. `--strict` still
+turns every warning into a failure.
 
 Not flagged: `getSuperAdminContext(em)` and helpers named for it
 (`*SuperAdmin*`) — the declared cross-tenant path, reported by

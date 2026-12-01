@@ -118,6 +118,7 @@ export class IngestionService {
   // LicensedContentAdapter, so forgetting to register a licensed source
   // cannot make it public.
   private async mayIngest(sourceKey: string, licensedFetcher: boolean): Promise<boolean> {
+    // forklaunch-tenancy: allow the literature corpus is shared, so a licensed source is ingested while any organization holds a license; this returns only a count, and each organization's search is gated on its own license in sourceAccess
     const rows: { requires_license: boolean | null; active: number }[] = await this.em.getConnection().execute(
       `select s.requires_license,
               (select count(*)::int from content_license l

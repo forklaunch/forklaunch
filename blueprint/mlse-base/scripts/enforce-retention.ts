@@ -9,11 +9,14 @@ async function main() {
   const orm = ci.resolve(tokens.Orm);
   const dryRun = process.argv.includes('--dry-run');
 
+  // forklaunch-tenancy: allow daily retention job spans every organization by design (see historyRetention.ts)
   const anonymizedHistory = dryRun ? 0 : await anonymizeExpiredHistory(orm.em.fork());
+  // forklaunch-tenancy: allow daily retention job spans every organization by design (see historyRetention.ts)
   const anonymizedAnswers = dryRun ? 0 : await anonymizeExpiredAnswers(orm.em.fork());
 
   // Framework retention for any other policies. It runs once per
   // organization because encrypted rows must be read with their own key.
+  // forklaunch-tenancy: allow lists organization ids only; RetentionService then runs once per organization under its own key
   const tenantIds = await organizationsWithUserData(orm.em.fork());
   const result = await ci.resolve(tokens.RetentionService).enforce({ dryRun, tenantIds });
 
