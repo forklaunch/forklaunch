@@ -33,6 +33,9 @@ const STRIPE_WEBHOOK_SECRET = ci.resolve(tokens.STRIPE_WEBHOOK_SECRET);
 const PAYPAL_WEBHOOK_ID = ci.resolve(tokens.PAYPAL_WEBHOOK_ID);
 
 /**
+ * Exported for api/platformEvents/payments.ts: payments that arrive through
+ * the ForkLaunch gateway end in the same steps as this route.
+ *
  * Moves an order from PENDING to PAID and enqueues the same OrderEventRecord
  * order.controller.ts's own `transitionOrder` HTTP handler enqueues on every
  * legal transition — worker.ts's inventory decrement is driven by that
@@ -42,7 +45,7 @@ const PAYPAL_WEBHOOK_ID = ci.resolve(tokens.PAYPAL_WEBHOOK_ID);
  * PENDING, so a redelivered/duplicate "succeeded" event (or one arriving
  * after some other path already moved the order) is a safe no-op.
  */
-async function transitionOrderToPaid(orderId: string): Promise<void> {
+export async function transitionOrderToPaid(orderId: string): Promise<void> {
   const before = await orderServiceFactory().getOrder({ id: orderId });
   if (before.status !== OrderStatus.PENDING) {
     openTelemetryCollector.info(
@@ -101,7 +104,7 @@ async function transitionOrderToPaid(orderId: string): Promise<void> {
   }
 }
 
-async function handleStripePaymentSucceeded(
+export async function handleStripePaymentSucceeded(
   paymentIntent: Stripe.PaymentIntent
 ): Promise<void> {
   // confirmPayment is idempotent (base service no-ops if already
@@ -141,7 +144,7 @@ async function handleStripePaymentSucceeded(
   await transitionOrderToPaid(payment.orderId);
 }
 
-async function handleStripePaymentFailed(
+export async function handleStripePaymentFailed(
   paymentIntent: Stripe.PaymentIntent
 ): Promise<void> {
   const payment = await stripePaymentServiceFactory().failPayment({
