@@ -995,6 +995,8 @@ impl ForkLaunchRouter {
                 }
             }
         }
+        options.protected_resource =
+            forklaunch_core::mcp::server::McpProtectedResource::from_env()?;
         Ok(Some(options))
     }
 

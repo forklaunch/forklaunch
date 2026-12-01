@@ -8,7 +8,7 @@ import { SchemaValidator, string } from '@forklaunch/validator/zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { FastMCP } from 'fastmcp';
-import { createHmac } from 'crypto';
+import { createHmac, generateKeyPairSync, sign } from 'crypto';
 import http from 'http';
 import { forklaunchExpress, forklaunchRouter } from '../index';
 
@@ -616,6 +616,124 @@ describe('MCP with an explicit authenticate hook in front of authenticated route
 
     const { client } = await connect(PORT, { 'x-mcp-key': 'let-me-in' });
     expect((await client.listTools()).tools.length).toBeGreaterThan(0);
+    await client.close();
+  });
+});
+
+describe('MCP authorization (OAuth protected resource)', () => {
+  const PORT = BASE_PORT + 22;
+  const JWKS_PORT = BASE_PORT + 23;
+  const ISSUER = 'https://iam.example.test/api/auth';
+  const RESOURCE = `http://127.0.0.1:${PORT}/mcp`;
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048
+  });
+  const signRs256 = (claims: Record<string, unknown>) => {
+    const encode = (value: object) =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    const unsigned = `${encode({ alg: 'RS256', typ: 'JWT', kid: 'k1' })}.${encode(
+      {
+        iss: ISSUER,
+        sub: 'ada',
+        exp: Math.floor(Date.now() / 1000) + 300,
+        ...claims
+      }
+    )}`;
+    return `${unsigned}.${sign('sha256', Buffer.from(unsigned), privateKey).toString('base64url')}`;
+  };
+  const stops: (() => Promise<void>)[] = [];
+
+  beforeAll(async () => {
+    const jwks = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          keys: [
+            { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256' }
+          ]
+        })
+      );
+    });
+    jwks.listen(JWKS_PORT, '127.0.0.1');
+    await new Promise<void>((resolve) => jwks.once('listening', resolve));
+    stops.push(
+      () =>
+        new Promise<void>((resolve) => {
+          jwks.closeAllConnections();
+          jwks.close(() => resolve());
+        })
+    );
+    stops.push(
+      await start(
+        buildApp({
+          oauth: {
+            authorizationServers: [ISSUER],
+            resource: RESOURCE,
+            jwksUrl: `http://127.0.0.1:${JWKS_PORT}/jwks`,
+            scopesSupported: ['mcp:tools']
+          }
+        }),
+        PORT
+      )
+    );
+  });
+
+  afterAll(async () => {
+    await Promise.all(stops.map((stop) => stop()));
+  });
+
+  it('serves Protected Resource Metadata at the root and path-inserted URLs', async () => {
+    for (const path of [
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource/mcp'
+    ]) {
+      const response = await fetch(`http://127.0.0.1:${PORT}${path}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        resource: RESOURCE,
+        authorization_servers: [ISSUER],
+        bearer_methods_supported: ['header'],
+        scopes_supported: ['mcp:tools']
+      });
+    }
+  });
+
+  it('challenges with resource_metadata and refuses tokens for another audience', async () => {
+    const metadata = `http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource/mcp`;
+    const anonymous = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: initializeBody
+    });
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get('www-authenticate')).toBe(
+      `Bearer scope="mcp:tools", resource_metadata="${metadata}"`
+    );
+
+    const otherAudience = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: {
+        ...mcpHeaders,
+        Authorization: `Bearer ${signRs256({ aud: 'https://another.example.test' })}`
+      },
+      body: initializeBody
+    });
+    expect(otherAudience.status).toBe(401);
+    expect(otherAudience.headers.get('www-authenticate')).toContain(
+      'error="invalid_token"'
+    );
+  });
+
+  it('serves tools for a token issued for this server and forwards it to routes', async () => {
+    const token = `Bearer ${signRs256({ aud: RESOURCE })}`;
+    const { client } = await connect(PORT, { Authorization: token });
+    const result = await client.callTool({
+      name: 'EchoHeaders',
+      arguments: {}
+    });
+    expect(
+      JSON.parse((result.content as { text: string }[])[0].text).authorization
+    ).toBe(token);
     await client.close();
   });
 });

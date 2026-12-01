@@ -23,6 +23,11 @@ import {
 } from './mcpAuth';
 import { getMcpTransportHeaders } from './mcpHttpHandler';
 import {
+  createMcpOAuthAuthenticate,
+  resolveMcpOAuth,
+  setGeneratedMcpOAuth
+} from './mcpOAuth';
+import {
   Body,
   HeadersObject,
   Method,
@@ -188,19 +193,49 @@ export function generateMcpServer<
   }
 
   const exposedRoutes = collectMcpRoutes(application, appOptions);
-  const resolvedAuthenticate = resolveMcpAuthenticate(
-    exposedRoutes,
-    authenticate,
-    logger
-  );
+  const oauth = resolveMcpOAuth(appOptions ? appOptions.oauth : undefined, {
+    protocol,
+    host,
+    port,
+    path: (appOptions && appOptions.path) || '/mcp'
+  });
+  // With OAuth on, the endpoint accepts only tokens issued for it.
+  const resolvedAuthenticate = oauth
+    ? (authenticate ?? createMcpOAuthAuthenticate(oauth))
+    : resolveMcpAuthenticate(exposedRoutes, authenticate, logger);
+  if (oauth) {
+    logger?.info(
+      `MCP: OAuth on; resource ${oauth.resource}, authorization server(s) ${oauth.authorizationServers.join(', ')}, metadata at ${oauth.metadataUrl}.`
+    );
+  }
 
   const mcpServer = new FastMCP({
     ...options,
     name: options?.name ?? 'mcp-server',
     version,
-    authenticate: resolvedAuthenticate
+    authenticate: resolvedAuthenticate,
+    ...(oauth
+      ? {
+          oauth: {
+            ...options?.oauth,
+            enabled: true,
+            protectedResource: {
+              resource: oauth.resource,
+              authorizationServers: oauth.authorizationServers,
+              bearerMethodsSupported: ['header'],
+              ...(oauth.scopesSupported?.length
+                ? { scopesSupported: oauth.scopesSupported }
+                : {}),
+              ...(oauth.resourceName
+                ? { resourceName: oauth.resourceName }
+                : {})
+            }
+          }
+        }
+      : {})
   });
   setGeneratedMcpAuthenticate(mcpServer, resolvedAuthenticate);
+  setGeneratedMcpOAuth(mcpServer, oauth);
 
   exposedRoutes.forEach(({ fullPath, route }) => {
     const inputSchemas: ZodType[] = [];
