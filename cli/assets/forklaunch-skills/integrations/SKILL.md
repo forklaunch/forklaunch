@@ -669,19 +669,27 @@ forklaunch infra remove <service> payments
 - `registrations.ts`: `StripeClient` built by `createStripeClient`
   (`@forklaunch/core/http`). A service with no Stripe gets
   `factory: () => createStripeClient({ Stripe })` and the `stripe` dependency.
-  A service that already registers one (billing-stripe, ecommerce-stripe) has
-  its factory **switched**, never duplicated:
-  `createStripeClient({ Stripe, apiKey: STRIPE_API_KEY })`, with
-  `STRIPE_API_KEY` / `STRIPE_WEBHOOK_SECRET` made `optional(...)` (used only
-  when the gateway settings are absent). A factory it does not recognise is
-  refused, not guessed.
+  A service that already registers one (ecommerce-stripe) has its factory
+  **switched**, never duplicated, to the billing-stripe shape: the service's
+  own `STRIPE_API_KEY` when it is set, else `createStripeClient({ Stripe })`
+  through the gateway when the gateway settings are present, else an error.
+  `STRIPE_API_KEY` / `STRIPE_WEBHOOK_SECRET` become `optional(...)`. **A set
+  key wins over the gateway** (the gateway settings also reach components
+  that only use email, and those must not reroute payments), and the factory
+  logs a warning when both are present. Leave `STRIPE_API_KEY` unset to take
+  payments through the gateway. A factory it does not recognise is refused,
+  not guessed.
 - The gateway contract (`PLATFORM_GATEWAY_URL`, `INSTANCE_ID`,
   `INSTANCE_HMAC_KEY`, all optional), the local gateway mock in docker-compose,
   and the manifest capability (release resource type `payment`).
 - `/platform-events/:feature` plus `api/platformEvents/payments.ts` exporting
   `handle(event)`: dedupes on `event.id`, with a TODO where the app records the
   payment. In billing-stripe it hands the event to the existing
-  `StripeWebhookService`.
+  `StripeWebhookService`. In ecommerce-stripe it is the blueprint's working
+  handler: a paid Checkout Session marks its order paid (amount, currency and
+  a not-cancelled order checked first), an expired one fails the payment, and
+  PaymentIntent events go to the webhook controller's own handlers, which it
+  exports.
 
 ### Using it
 

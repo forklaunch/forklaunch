@@ -125,7 +125,15 @@ await stripe.checkout.sessions.create({
 });
 ```
 
-A service that already registers a Stripe client (billing-stripe, ecommerce-stripe) has its factory switched to `createStripeClient({ Stripe, apiKey: STRIPE_API_KEY })`, with the key made optional. It is used only when the gateway settings are absent.
+A service that already registers a Stripe client keeps it. billing-stripe's own factory already works as below. An ecommerce-stripe one is switched to the same shape, with the key made optional. The factory picks one of three, in this order:
+
+1. `STRIPE_API_KEY` is set: the service calls Stripe directly with that key, **even when the gateway settings are present**. The key wins on purpose: the gateway settings also reach a regular app's component that uses another platform feature, such as email, and that must not reroute its payments. When both are present, the factory `infra add` writes logs a warning as it builds the Stripe client, saying the key bypasses the gateway.
+2. No key, and the gateway settings (`PLATFORM_GATEWAY_URL`, `INSTANCE_ID`, `INSTANCE_HMAC_KEY`) are present: `createStripeClient({ Stripe })`, through the gateway.
+3. Neither: building the Stripe client throws an error naming both options.
+
+So to take payments through the gateway, leave `STRIPE_API_KEY` unset in that environment.
+
+In an ecommerce-stripe service, `api/platformEvents/payments.ts` is a working handler, not a stub. A paid Checkout Session (`checkout.session.completed`, `checkout.session.async_payment_succeeded`) marks its order paid after checking the amount and currency against the stored payment and that the order was not cancelled. An expired one fails the payment, and PaymentIntent events go to the same handlers as the service's own `/webhook/stripe` route.
 
 ### Models
 
