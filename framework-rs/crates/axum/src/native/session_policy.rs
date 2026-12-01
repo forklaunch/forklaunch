@@ -51,7 +51,6 @@ impl SessionPolicy {
             // Signed internal routes are never admitted by this policy.
             if route.access == AccessLevel::Internal
                 || matches!(route.auth, Some(AuthConfig::Hmac(_)))
-                || routes.iter().any(|seen| seen.auth == route.auth)
             {
                 continue;
             }

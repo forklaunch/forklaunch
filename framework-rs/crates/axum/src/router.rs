@@ -1015,9 +1015,9 @@ impl ForkLaunchRouter {
             if matches!(contract.auth, Some(AuthConfig::Hmac(_))) {
                 continue;
             }
-            if !contracts.iter().any(|seen| seen.auth == contract.auth) {
-                contracts.push(contract);
-            }
+            // Every route is tried: the authenticator receives the contract and
+            // may verify routes with the same auth config differently.
+            contracts.push(contract);
         }
         if forklaunch_core::mcp::mcp_credential_routes(self.registry()).is_empty() {
             return None;
