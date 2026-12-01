@@ -20,6 +20,11 @@ use std::time::Duration;
 pub const INSTRUCTIONS: &str = {{{instructions}}};
 
 /// The agent definition. Tests add a model backend or extra tools to it.
+///
+/// Tools that need approval are switched off until the agent has an approval
+/// store shared by every copy of the service, which makes each approval
+/// single-use: add `forklaunch-infrastructure-redis` with the `agent` feature
+/// and `.approval_store(RedisApprovalStore::new(redis_url))`.
 #[must_use]
 pub fn builder() -> AgentBuilder {
     tools::all()

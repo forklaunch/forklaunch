@@ -13,6 +13,6 @@ export async function runTask(body: Task): Promise<TaskResult> {
   const token = await auth.token();
   if (!token.data?.token) throw new Error('Sign in before asking your assistant.');
   const response = await fetch(url.href.replace(/\/$/, '') + '/api/v1/agent/tasks', { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.data.token}` }, body: JSON.stringify(body) });
-  if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Sign in with an account that can use this assistant.' : 'Your assistant could not finish. Try again.');
+  if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Sign in with an account that can use this assistant.' : response.status === 409 ? 'This action was already decided. Ask again if you still want it.' : 'Your assistant could not finish. Try again.');
   return await response.json() as TaskResult;
 }
