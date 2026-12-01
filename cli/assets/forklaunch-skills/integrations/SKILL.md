@@ -745,6 +745,18 @@ the product, `forklaunch managed instance payments-gateway --id <id>
 --fee-percent 1` for one instance. Unset, the platform's `PAYMENTS_APPLICATION_FEES`
 and `PAYMENTS_RPM` apply.
 
+**Test mode, for demos.** The platform operator can mark an app environment,
+a product or one instance `mode: "test"` (an environment's is
+`settingsOverrides.payments.mode` on its gateway principal; ForkLaunch sets
+it). Its payments then go through a Stripe sandbox: same code, same calls, no
+real money. Onboarding takes Stripe's test data, test cards such as
+`4242 4242 4242 4242` pay, and `payments.status()` answers `testMode: true`
+so the app can show a "test mode" banner. Test mode has its own connected
+account; switching back to live finds the live one as it was. A test-mode
+caller never touches the live Connect key (if the platform has no sandbox
+key it gets 503 `payments_unconfigured`), and a live caller never touches the
+sandbox. The app holds no Stripe key either way.
+
 ### Events
 
 Stripe's webhooks go to the platform, which checks Stripe's signature and relays

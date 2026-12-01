@@ -6,7 +6,9 @@
  *   POST /payments/onboarding-link  { returnUrl, refreshUrl } -> { url }
  *                                   creates the instance's connected account
  *                                   on first use (acct_mock_<n>)
- *   GET  /payments/status           { chargesEnabled, payoutsEnabled, requirementsDue }
+ *   GET  /payments/status           { chargesEnabled, payoutsEnabled, requirementsDue, testMode }
+ *                                   (testMode: MOCK_PAYMENTS_TEST_MODE=1, as the
+ *                                   platform answers for an environment in test mode)
  *   GET  /payments/payouts?limit=N  { available, pending, payouts, bank, schedule }:
  *                                   empty before onboarding; once enabled, a
  *                                   balance and one paid payout (read-only)
@@ -468,7 +470,8 @@ function status(ctx) {
   return ctx.send(200, {
     chargesEnabled: Boolean(account?.chargesEnabled),
     payoutsEnabled: Boolean(account?.payoutsEnabled),
-    requirementsDue: account ? account.requirementsDue : ['onboarding']
+    requirementsDue: account ? account.requirementsDue : ['onboarding'],
+    testMode: process.env.MOCK_PAYMENTS_TEST_MODE === '1'
   });
 }
 
