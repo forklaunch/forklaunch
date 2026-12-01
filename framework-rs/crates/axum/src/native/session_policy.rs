@@ -36,6 +36,53 @@ impl SessionPolicy {
             Arc::new(move |session, route| rules.authorize(&session.principal, Some(route.access))),
         )
     }
+    #[cfg(feature = "native-server")]
+    /// The MCP endpoint's credential check for `registry`: a request passes
+    /// when its credential authenticates (with this policy's verifier) for at
+    /// least one MCP tool's protected operation. Authorization stays with each
+    /// operation. `None` when no tool needs a credential.
+    #[must_use]
+    pub fn mcp_authenticate(
+        &self,
+        registry: &forklaunch_core::contract::ContractRegistry,
+    ) -> Option<forklaunch_core::mcp::server::McpAuthenticate> {
+        let mut routes: Vec<RouteContract> = Vec::new();
+        for route in forklaunch_core::mcp::mcp_credential_routes(registry) {
+            // Signed internal routes are never admitted by this policy.
+            if route.access == AccessLevel::Internal
+                || matches!(route.auth, Some(AuthConfig::Hmac(_)))
+            {
+                continue;
+            }
+            routes.push(route);
+        }
+        if forklaunch_core::mcp::mcp_credential_routes(registry).is_empty() {
+            return None;
+        }
+        let routes = Arc::new(routes);
+        let authenticate = self.authenticate.clone();
+        Some(Arc::new(move |parts: Parts| {
+            let routes = Arc::clone(&routes);
+            let authenticate = authenticate.clone();
+            Box::pin(async move {
+                for route in routes.iter() {
+                    let mut probe = parts.clone();
+                    if let Ok(method) =
+                        axum::http::Method::from_bytes(route.method.as_str().as_bytes())
+                    {
+                        probe.method = method;
+                    }
+                    let Ok(request) = request(&probe, route) else {
+                        continue;
+                    };
+                    if authenticate(request, route.clone()).await.is_ok() {
+                        return true;
+                    }
+                }
+                false
+            })
+        }))
+    }
 }
 impl AuthorizationPolicy for SessionPolicy {}
 impl<S: Send + Sync + 'static> EndpointPolicy<S> for SessionPolicy {

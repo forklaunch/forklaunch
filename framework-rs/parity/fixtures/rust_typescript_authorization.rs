@@ -16,6 +16,16 @@ use forklaunch_core::http::{ErrorKind, ErrorResponse};
 use forklaunch_validator::{ParseError, pretty_print_parse_errors};
 use serde_json::{Value, json};
 const SECRET: &[u8] = b"fixture-only-session-authorization-key";
+/// The generated application's MCP endpoint checks credentials the way these
+/// routes do, with the same verifier.
+pub fn mcp_authenticate() -> Option<forklaunch_core::mcp::server::McpAuthenticate> {
+    register(ForkLaunchRouter::new(forklaunch_core::ServiceInfo::new(
+        "authorization",
+        env!("CARGO_PKG_VERSION"),
+    )))
+    .mcp_authenticate()
+}
+
 pub fn register(mut router: ForkLaunchRouter) -> ForkLaunchRouter {
     let config = RouterConfig {
         auth_error_format: if std::env::var("FORKLAUNCH_TEST_AUTH_TEXT").as_deref() == Ok("1") {

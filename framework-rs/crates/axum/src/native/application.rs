@@ -71,6 +71,18 @@ impl NativeApplication {
         self.policy = self.policy.with_cors_origins(origins)?;
         Ok(self)
     }
+    /// Check credentials on MCP requests with `authenticate` (for example
+    /// [`super::SessionPolicy::mcp_authenticate`]). Required for MCP when any
+    /// tool calls a protected operation: without it the MCP endpoint refuses
+    /// every request rather than serve such tools unauthenticated.
+    #[must_use]
+    pub fn with_mcp_authenticate(
+        mut self,
+        authenticate: Option<forklaunch_core::mcp::server::McpAuthenticate>,
+    ) -> Self {
+        self.options.authenticate = authenticate;
+        self
+    }
     /// Build an in-process router with MCP mounted using its default options.
     /// Executable MCP environment settings are interpreted by [`Self::serve`].
     ///

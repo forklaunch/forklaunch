@@ -8,6 +8,7 @@ import { SchemaValidator, string } from '@forklaunch/validator/zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { FastMCP } from 'fastmcp';
+import { createHmac } from 'crypto';
 import http from 'http';
 import { forklaunchExpress, forklaunchRouter } from '../index';
 
@@ -407,6 +408,214 @@ describe('MCP on the application port with authenticate', () => {
     expect(
       JSON.parse((result.content as { text: string }[])[0].text).authorization
     ).toBe('Bearer good-token');
+    await client.close();
+  });
+});
+
+const JWT_SECRET = 'mcp-test-secret';
+
+/** An HS256 token for `sub`, signed with the routes' key unless given one. */
+function signJwt(sub: string, secret = JWT_SECRET): string {
+  const encode = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  const unsigned = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+    sub,
+    exp: Math.floor(Date.now() / 1000) + 300
+  })}`;
+  const signature = createHmac('sha256', secret)
+    .update(unsigned)
+    .digest('base64url');
+  return `${unsigned}.${signature}`;
+}
+
+/** An app whose MCP tools call a JWT-protected route. */
+function buildAuthedApp(mcp?: McpOptions) {
+  const app = buildApp(mcp);
+  const router = forklaunchRouter(
+    '/secure',
+    zodSchemaValidator,
+    openTelemetryCollector
+  );
+  router.get(
+    '/whoami',
+    {
+      name: 'WhoAmI',
+      access: 'protected',
+      summary: 'Returns the caller and the headers the route received',
+      requestHeaders: {
+        authorization: string,
+        'x-tenant': string
+      },
+      auth: {
+        jwt: { signatureKey: JWT_SECRET },
+        allowedRoles: new Set(['member']),
+        surfaceRoles: () => new Set(['member'])
+      },
+      responses: {
+        200: {
+          json: { sub: string, authorization: string, tenant: string }
+        }
+      }
+    },
+    (req, res) => {
+      res.status(200).json({
+        sub: String(req.session?.sub ?? ''),
+        authorization: String(req.headers.authorization ?? ''),
+        tenant: String(req.headers['x-tenant'] ?? '')
+      });
+    }
+  );
+  router.get(
+    '/custom-header',
+    {
+      name: 'CustomHeaderRoute',
+      access: 'protected',
+      summary: 'A route whose credential travels in x-api-token',
+      requestHeaders: {
+        'x-api-token': string,
+        'x-trace-note': string
+      },
+      auth: {
+        headerName: 'x-api-token',
+        jwt: { signatureKey: JWT_SECRET },
+        allowedRoles: new Set(['member']),
+        surfaceRoles: () => new Set(['member'])
+      },
+      responses: { 200: { json: { token: string } } }
+    },
+    (req, res) => {
+      res.status(200).json({ token: String(req.headers['x-api-token'] ?? '') });
+    }
+  );
+  app.use(router);
+  return app;
+}
+
+describe('MCP in front of authenticated routes', () => {
+  const PORT = BASE_PORT + 18;
+  let stop: () => Promise<void>;
+
+  beforeAll(async () => {
+    stop = await start(buildAuthedApp(), PORT);
+  });
+
+  afterAll(async () => {
+    await stop();
+  });
+
+  it('requires a credential by default: 401 with a Bearer challenge', async () => {
+    const response = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: initializeBody
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+
+    const forged = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: {
+        ...mcpHeaders,
+        Authorization: `Bearer ${signJwt('mallory', 'not-the-key')}`
+      },
+      body: initializeBody
+    });
+    expect(forged.status).toBe(401);
+    expect(forged.headers.get('www-authenticate')).toBe('Bearer');
+  });
+
+  it('never asks the model for a credential header', async () => {
+    const { client } = await connect(PORT, {
+      Authorization: `Bearer ${signJwt('ada')}`
+    });
+    const { tools } = await client.listTools();
+    const schemaOf = (name: string) =>
+      JSON.stringify(tools.find((tool) => tool.name === name)?.inputSchema);
+
+    const whoAmI = schemaOf('WhoAmI');
+    expect(whoAmI).toContain('x-tenant');
+    expect(whoAmI.toLowerCase()).not.toContain('authorization');
+
+    const custom = schemaOf('CustomHeaderRoute');
+    expect(custom).toContain('x-trace-note');
+    expect(custom.toLowerCase()).not.toContain('x-api-token');
+    expect(custom.toLowerCase()).not.toContain('authorization');
+    await client.close();
+  });
+
+  it('calls routes with the MCP request credential, never a tool argument', async () => {
+    const { client } = await connect(PORT, {
+      Authorization: `Bearer ${signJwt('ada')}`
+    });
+    const result = await client.callTool({
+      name: 'WhoAmI',
+      arguments: {
+        headers: {
+          'x-tenant': 'acme',
+          authorization: `Bearer ${signJwt('mallory')}`,
+          Authorization: `Bearer ${signJwt('mallory')}`
+        }
+      }
+    });
+    expect(result.isError).toBeFalsy();
+    const body = JSON.parse((result.content as { text: string }[])[0].text);
+    expect(body.sub).toBe('ada');
+    expect(body.tenant).toBe('acme');
+    expect(body.authorization).toBe(`Bearer ${signJwt('ada')}`);
+    await client.close();
+  });
+
+  it('accepts the custom auth header the routes use', async () => {
+    const token = `Bearer ${signJwt('grace')}`;
+    const { client } = await connect(PORT, { 'x-api-token': token });
+    const result = await client.callTool({
+      name: 'CustomHeaderRoute',
+      arguments: {
+        headers: { 'x-trace-note': 'n', 'x-api-token': 'Bearer forged' }
+      }
+    });
+    expect(result.isError).toBeFalsy();
+    expect(
+      JSON.parse((result.content as { text: string }[])[0].text).token
+    ).toBe(token);
+    await client.close();
+  });
+});
+
+describe('MCP with an explicit authenticate hook in front of authenticated routes', () => {
+  const PORT = BASE_PORT + 20;
+  let stop: () => Promise<void>;
+
+  beforeAll(async () => {
+    stop = await start(
+      buildAuthedApp({
+        authenticate: async (request) =>
+          request.headers['x-mcp-key'] === 'let-me-in'
+            ? { user: 'hook' }
+            : undefined
+      }),
+      PORT
+    );
+  });
+
+  afterAll(async () => {
+    await stop();
+  });
+
+  it('uses the hook instead of the default check', async () => {
+    const denied = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: {
+        ...mcpHeaders,
+        Authorization: `Bearer ${signJwt('ada')}`
+      },
+      body: initializeBody
+    });
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get('www-authenticate')).toBe('Bearer');
+
+    const { client } = await connect(PORT, { 'x-mcp-key': 'let-me-in' });
+    expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     await client.close();
   });
 });
