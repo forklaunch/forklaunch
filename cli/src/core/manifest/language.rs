@@ -1,9 +1,7 @@
 //! A typed view of legacy string metadata; never rewrites the user's manifest.
-use std::path::Path;
-
-use anyhow::{Context, Result, bail, ensure};
-
 use super::{ProjectLanguage, ProjectType, application::ApplicationManifestData};
+use anyhow::{Context, Result, bail, ensure};
+use std::path::Path;
 
 impl ProjectLanguage {
     pub(crate) fn as_str(&self) -> &'static str {
