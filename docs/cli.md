@@ -123,6 +123,8 @@ forklaunch config --show               # Show configuration
 **Platform Integration:**
 ```bash
 forklaunch login                       # Login to platform
+forklaunch login --start               # From an agent: prints a link to approve, then exits
+forklaunch login --finish              #   ...then saves the login once approved
 forklaunch whoami                      # Check current user
 forklaunch logout                      # Logout
 ```
