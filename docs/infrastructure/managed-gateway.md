@@ -91,10 +91,12 @@ await whatsapp.sendText({ to: '+14155550123', body: 'Which day works?' }); // on
 const voice = ci.resolve(tokens.VoiceClient);
 const { callId } = await voice.startOutboundCall({
   to: '+15551230000',
-  flow: 'appointment_reminder',             // a flow name from the catalog, never an ARN
+  flow: 'appointment_reminder',             // a flow name, never an ARN
   attributes: { appointmentId: appt.id }    // ids only, no protected data
 });
 ```
+
+Write the call itself in your repo: `.forklaunch/voice/appointment_reminder.yaml` says what the call says, which keys the person can press and what to record, and `forklaunch infra add <service> voice --flow appointment_reminder` declares it. The deploy publishes it as a flow only your app can run, the call's `attributes` must be exactly the flow's inputs, and `voice.call.ended` carries what the flow recorded (`results`). See [Voice Flows](/docs/infrastructure/voice-flows.md).
 
 ### Payments
 
