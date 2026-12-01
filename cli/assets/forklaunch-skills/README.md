@@ -116,8 +116,6 @@ Full version in `AGENTS.md` and `CLAUDE.md`.
 - `/plan` — 4-phase plan pipeline: CEO review, eng review, diagrams, plan doc.
 - `/plan-ceo-review` — CEO/founder scope challenge and premise audit.
 - `/plan-eng-review` — Engineering architecture, code quality, tests, performance review.
-- `/plan-design-review` — Designer's-eye review of a plan's UI/UX, rated per dimension. (gstack)
-- `/plan-devex-review` — Developer-experience review for APIs, CLIs, SDKs and docs. (gstack)
 
 ## Critical Rules
 

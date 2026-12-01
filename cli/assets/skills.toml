@@ -6,7 +6,9 @@
 #
 # `include` is an allowlist, not a mirror — anything not listed here is never
 # vendored, even if it exists upstream. Excluded on purpose:
-#   - gstack: third-party workflow tooling, not ForkLaunch documentation.
+#   - gstack and the skills generated from it (plan-design-review,
+#     plan-devex-review): third-party workflow tooling, not ForkLaunch
+#     documentation.
 #   - db-query.md: a production-database runbook, not agent-facing content.
 #
 # The list below is EVERYTHING ELSE under .claude/skills. It used to be a
@@ -48,8 +50,6 @@ include = [
   "observability",
   "plan",
   "plan-ceo-review",
-  "plan-design-review",
-  "plan-devex-review",
   "plan-eng-review",
   "platform-architecture",
   "prereqs",
