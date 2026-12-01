@@ -186,6 +186,7 @@ async fn verified_session_roles_and_duplicate_credentials_are_enforced() {
         .unwrap();
     assert_eq!(response.status(), 401);
 }
+#[cfg(feature = "native-server")]
 #[tokio::test]
 async fn mcp_authenticate_verifies_the_credential_like_the_operations() {
     let authenticate = policy()

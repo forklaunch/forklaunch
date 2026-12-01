@@ -36,6 +36,7 @@ impl SessionPolicy {
             Arc::new(move |session, route| rules.authorize(&session.principal, Some(route.access))),
         )
     }
+    #[cfg(feature = "native-server")]
     /// The MCP endpoint's credential check for `registry`: a request passes
     /// when its credential authenticates (with this policy's verifier) for at
     /// least one MCP tool's protected operation. Authorization stays with each

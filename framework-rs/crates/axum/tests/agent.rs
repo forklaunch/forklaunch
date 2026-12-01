@@ -228,9 +228,17 @@ async fn agent_service(notes: &str, model: Arc<FakeModel>) -> String {
     .finish()
     .unwrap();
     let router = with_openapi(router, &registry, "/openapi.json", "v1").unwrap();
-    // The agent routes need a session, so MCP checks it the same way.
+    // The agent routes need a session, so the MCP endpoint checks one too.
     let mut mcp = McpServerOptions::new("assistant", "1.0.0");
-    mcp.authenticate = session_policy().mcp_authenticate(&registry);
+    mcp.authenticate = Some(Arc::new(|parts: axum::http::request::Parts| {
+        Box::pin(async move {
+            parts
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some("Bearer user-token")
+        })
+    }));
     serve(mount_http(router, &registry, mcp).unwrap()).await
 }
 
