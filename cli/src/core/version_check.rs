@@ -200,6 +200,13 @@ pub(crate) fn precheck_version(
         return Ok(VersionCheckOutcome::SkipWhitelisted);
     }
 
+    // `mcp` speaks JSON-RPC on stdout, so it must never print the pin prompt there or re-exec a
+    // pinned binary that may predate the command. It serves its own embedded skills and tells
+    // the agent which `npx -y forklaunch@<pin> mcp` to run when the app is pinned elsewhere.
+    if subcommand == "mcp" {
+        return Ok(VersionCheckOutcome::SkipWhitelisted);
+    }
+
     // Changing the pin must run in the explicitly invoked CLI, not the old
     // pinned binary that the user is replacing. Other changes remain pinned.
     if subcommand == "change"
