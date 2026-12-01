@@ -179,6 +179,61 @@ fn args(cmd: Command) -> Command {
     )
 }
 
+/// `infra add|remove <project> voice --flow <name>`: the call flows the
+/// project starts (files in `.forklaunch/voice/`).
+fn flow_args(cmd: Command) -> Command {
+    cmd.arg(
+        Arg::new("flow")
+            .long("flow")
+            .value_name("NAME")
+            .action(ArgAction::Append)
+            .help(
+                "voice only: a call flow this project starts, from .forklaunch/voice/<NAME>.yaml \
+                 (checked with the platform's rules; the release carries it and the deploy \
+                 publishes it). Repeat for several. With `infra remove`, drops only these flows",
+            ),
+    )
+}
+
+/// The `--flow` names given, in order, without repeats.
+fn flow_names(matches: &ArgMatches) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in matches
+        .try_get_many::<String>("flow")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+    {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// The project's declared call flows after adding or removing `flows`.
+fn changed_voice_flows(
+    current: &[String],
+    flows: &[String],
+    adding: bool,
+    service: &str,
+) -> Result<Vec<String>> {
+    let mut out = current.to_vec();
+    for flow in flows {
+        let at = out.iter().position(|f| f == flow);
+        match (adding, at) {
+            (true, None) => out.push(flow.clone()),
+            (false, Some(i)) => {
+                out.remove(i);
+            }
+            (false, None) => bail!("'{service}' does not declare voice flow '{flow}'"),
+            (true, Some(_)) => {}
+        }
+    }
+    Ok(out)
+}
+
 /// `infra add <project> object-store` on a bucket that already exists.
 fn existing_bucket_args(cmd: Command) -> Command {
     cmd.arg(
@@ -436,6 +491,9 @@ fn change_infrastructure(matches: &ArgMatches, adding: bool) -> Result<()> {
 
     let service = matches.get_one::<String>("service").unwrap().clone();
     let wanted = parse_type(matches.get_one::<String>("type").unwrap())?;
+    if !flow_names(matches).is_empty() {
+        bail!("--flow names a call flow; it applies to voice only");
+    }
     let existing = existing_bucket(matches)?;
     if existing.is_some() && wanted != Infrastructure::S3 {
         bail!(
@@ -902,6 +960,34 @@ fn change_capability(
         .and_then(|r| r.capabilities.clone())
         .unwrap_or_default();
     let present = service_capabilities.iter().any(|c| c == capability.id);
+
+    // Call flows (`--flow`): checked before anything is written; on a
+    // project that already has voice only its flow list changes.
+    let flows = flow_names(matches);
+    if !flows.is_empty() && capability.id != "voice" {
+        bail!("--flow names a call flow; it applies to voice only");
+    }
+    if adding {
+        for flow in &flows {
+            crate::voice::load_flow(&app_root, flow)?;
+        }
+    }
+    let current_flows: Vec<String> = project
+        .resources
+        .as_ref()
+        .and_then(|r| r.voice_flows.clone())
+        .unwrap_or_default();
+    let voice_flows = if adding {
+        changed_voice_flows(&current_flows, &flows, true, &service)?
+    } else if flows.is_empty() {
+        Vec::new()
+    } else {
+        changed_voice_flows(&current_flows, &flows, false, &service)?
+    };
+    if !flows.is_empty() && present {
+        return change_voice_flows(matches, &app_root, &service, &voice_flows, &flows, adding);
+    }
+
     match (adding, present) {
         (true, true) => bail!("'{service}' already has {}", capability.id),
         (false, false) => bail!("'{service}' does not have {}", capability.id),
@@ -977,7 +1063,11 @@ fn change_capability(
     // `resources.capabilities` changes (see `in_place`).
     let manifest_path = app_root.join(".forklaunch").join("manifest.toml");
     let text = std::fs::read_to_string(&manifest_path)?;
-    let changed = super::in_place::set_manifest_capability(&text, &service, capability.id, adding)?;
+    let mut changed =
+        super::in_place::set_manifest_capability(&text, &service, capability.id, adding)?;
+    if capability.id == "voice" && (voice_flows != current_flows || !adding) {
+        changed = super::in_place::set_manifest_voice_flows(&changed, &service, &voice_flows)?;
+    }
     if changed != text {
         edit.write(manifest_path, changed);
     }
@@ -1023,6 +1113,54 @@ fn change_capability(
             eprintln!("{note}");
         }
     }
+    if adding && !voice_flows.is_empty() {
+        println!("{}", voice_flows_report(&service, &voice_flows));
+    }
+    Ok(())
+}
+
+/// What `infra add <project> voice --flow` says once the flows are declared.
+fn voice_flows_report(service: &str, flows: &[String]) -> String {
+    format!(
+        "  Call flows on {service}: {}. The next deploy publishes them; start one with \
+         startOutboundCall({{ to, flow: '{}', attributes }}). See them with `forklaunch voice flows list`.",
+        flows.join(", "),
+        flows[0]
+    )
+}
+
+/// Only the call flows a project with voice declares change: the manifest's
+/// `resources.voice_flows`, nothing else.
+fn change_voice_flows(
+    matches: &ArgMatches,
+    app_root: &std::path::Path,
+    service: &str,
+    voice_flows: &[String],
+    flows: &[String],
+    adding: bool,
+) -> Result<()> {
+    let manifest_path = app_root.join(".forklaunch").join("manifest.toml");
+    let text = std::fs::read_to_string(&manifest_path)?;
+    let changed = super::in_place::set_manifest_voice_flows(&text, service, voice_flows)?;
+    if matches.get_flag("dryrun") {
+        if changed != text {
+            println!("write  .forklaunch/manifest.toml");
+        }
+        return Ok(());
+    }
+    if changed != text {
+        std::fs::write(&manifest_path, changed)?;
+    }
+    println!(
+        "{} voice flow{} {} {} {service}",
+        if adding { "Declared" } else { "Removed" },
+        if flows.len() == 1 { "" } else { "s" },
+        flows.join(", "),
+        if adding { "on" } else { "from" },
+    );
+    if adding {
+        println!("{}", voice_flows_report(service, voice_flows));
+    }
     Ok(())
 }
 
@@ -1031,10 +1169,10 @@ pub(super) struct AddCommand;
 
 impl CliCommand for AddCommand {
     fn command(&self) -> Command {
-        existing_bucket_args(args(command(
+        flow_args(existing_bucket_args(args(command(
             "add",
             "Add a capability to a service or worker (the cache only to a service or a Rust worker): writes its setup code, local stand-in and manifest resource",
-        )))
+        ))))
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
@@ -1058,10 +1196,10 @@ pub(super) struct RemoveCommand;
 
 impl CliCommand for RemoveCommand {
     fn command(&self) -> Command {
-        args(command(
+        flow_args(args(command(
             "remove",
-            "Remove a capability from a service, undoing everything `infra add` wrote",
-        ))
+            "Remove a capability from a service, undoing everything `infra add` wrote (with --flow, only those voice flows)",
+        )))
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
@@ -1077,15 +1215,63 @@ impl CliCommand for RemoveCommand {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExistingBucket, check_project_type, component_scopes, existing_bucket_report,
-        manual_compose_note, new_environment_report, own_registration_report, parse_type,
-        type_help, worker_events_note,
+        AddCommand, ExistingBucket, RemoveCommand, changed_voice_flows, check_project_type,
+        component_scopes, existing_bucket_report, flow_names, manual_compose_note,
+        new_environment_report, own_registration_report, parse_type, type_help, worker_events_note,
     };
     use crate::{
         constants::Infrastructure,
         core::manifest::{ProjectEntry, ProjectType},
         infra::capabilities::{CAPABILITIES, find},
     };
+
+    #[test]
+    fn voice_flows_are_added_once_and_removed_by_name() {
+        let current = vec!["appointment_reminder".to_string()];
+        let added = changed_voice_flows(
+            &current,
+            &["survey".to_string(), "appointment_reminder".to_string()],
+            true,
+            "api",
+        )
+        .unwrap();
+        assert_eq!(added, vec!["appointment_reminder", "survey"]);
+        let removed =
+            changed_voice_flows(&added, &["appointment_reminder".to_string()], false, "api")
+                .unwrap();
+        assert_eq!(removed, vec!["survey"]);
+        let error = changed_voice_flows(&removed, &["nope".to_string()], false, "api")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "'api' does not declare voice flow 'nope'");
+    }
+
+    #[test]
+    fn infra_add_and_remove_take_repeated_flows() {
+        use crate::CliCommand;
+        let matches = AddCommand
+            .command()
+            .version("test")
+            .try_get_matches_from([
+                "add",
+                "api",
+                "voice",
+                "--flow",
+                "appointment_reminder",
+                "--flow",
+                "survey",
+                "--flow",
+                "survey",
+            ])
+            .unwrap();
+        assert_eq!(flow_names(&matches), vec!["appointment_reminder", "survey"]);
+        let matches = RemoveCommand
+            .command()
+            .version("test")
+            .try_get_matches_from(["remove", "api", "voice", "--flow", "survey"])
+            .unwrap();
+        assert_eq!(flow_names(&matches), vec!["survey"]);
+    }
 
     #[test]
     fn workers_may_hold_every_capability_and_libraries_none() {
