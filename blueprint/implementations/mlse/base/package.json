@@ -39,7 +39,7 @@
     "test": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "@forklaunch/core": "^4.1.1",
+    "@forklaunch/core": "^4.2.0",
     "@forklaunch/interfaces-mlse": "workspace:^",
     "fast-xml-parser": "^5.12.1"
   },
