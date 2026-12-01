@@ -270,6 +270,7 @@ fn add_worker_to_artifacts(
                 None
             },
             capabilities: None,
+            voice_flows: None,
             object_store_bucket: None,
             object_store_prefixes: None,
         }),

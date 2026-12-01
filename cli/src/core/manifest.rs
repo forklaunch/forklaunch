@@ -124,6 +124,12 @@ pub(crate) struct ResourceInventory {
     /// matching platform type, bound to this service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) capabilities: Option<Vec<String>>,
+    /// Call flows this project starts with its `voice` capability
+    /// (`forklaunch infra add <project> voice --flow <name>`): names of files
+    /// in `.forklaunch/voice/`. The release carries each file's content in
+    /// the project's voice resource; the deploy publishes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) voice_flows: Option<Vec<String>>,
 }
 
 /// Top-level keys earlier CLIs wrote into `.forklaunch/manifest.toml` by
