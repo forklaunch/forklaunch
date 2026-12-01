@@ -1,5 +1,22 @@
 # @forklaunch/core
 
+## 4.3.0
+
+### Minor Changes
+
+- e55f5f8: Security: MCP tools never take credentials from the model, and the MCP endpoint is no longer open in front of authenticated routes.
+
+  - Tool input schemas no longer include the `authorization` header, or the route's own `auth.headerName`. A route called through a tool sees only the credential on the MCP request; a tool argument can neither supply nor override it. Other declared request headers stay tool inputs.
+  - When any exposed tool calls a route that needs a credential and `mcp.authenticate` is not set, the MCP endpoint now requires a credential and verifies it the way those routes do (same header, prefix, keys, issuer and audience). Requests without a valid one get `401` with `WWW-Authenticate: Bearer`. An app whose exposed routes are all public keeps an open endpoint. A startup log line says when this check is in effect; set `mcp.authenticate` to replace it.
+  - HMAC credentials cannot pass that default check (a signature covers one request, not the MCP request), so tools for HMAC routes need an `mcp.authenticate` hook to be reachable.
+  - New export `createRouteMcpAuthenticate(routeAuths)` builds that default check.
+
+- a0ac7d2: MCP authorization (MCP spec 2026-07-28), resource-server side: set `mcp.oauth` (or `MCP_AUTHORIZATION_SERVERS`, `MCP_RESOURCE_URL`, `MCP_JWKS_URL`, `MCP_SCOPES_SUPPORTED`, `MCP_REQUIRED_SCOPES`) and the MCP endpoint publishes OAuth 2.0 Protected Resource Metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and its path-inserted URL, answers 401 with `WWW-Authenticate: Bearer resource_metadata="…"` (plus `scope`, and `error="invalid_token"` when a token was sent), and accepts only JWTs issued for it: signed by the authorization server, from an accepted issuer, with `aud` containing the canonical resource (RFC 8707). A token missing a required scope gets 403 `insufficient_scope`. New exports: `resolveMcpOAuth`, `createMcpOAuthAuthenticate`, `mcpProtectedResourceMetadata`, `mcpBearerChallenge`, `canonicalMcpResource`, `McpInsufficientScopeError`.
+
+### Patch Changes
+
+- 540f15b: `PaymentsStatus` gains an optional `testMode`: true when the platform runs the environment's payments in a Stripe sandbox. The gateway mock answers it (`MOCK_PAYMENTS_TEST_MODE=1` for true).
+
 ## 4.2.0
 
 ### Minor Changes
