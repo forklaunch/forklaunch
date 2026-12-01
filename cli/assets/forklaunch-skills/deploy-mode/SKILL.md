@@ -167,9 +167,11 @@ Cluster placement says *where* a service runs. Compute mode says *whether it
 runs when nobody is calling it*.
 
 - **scale-to-zero**: the service is suspended after a few minutes without a
-  request and woken by the next one. The wake takes about a second, and the
-  first request that touches the database after it can take a few seconds. You
-  pay for the time it is awake.
+  request and woken by the next one. The request that wakes it usually waits
+  0.6 to 1 second more than usual, however long the service slept. Right
+  after a deploy, the first request can wait 2 to 3 seconds while a fresh copy
+  starts. You pay for the time it is awake; asleep, it costs only its stored
+  snapshot, well under a dollar a month for a typical service.
 - **always-on**: it runs all the time. No request waits.
 - **auto**: the platform picks on every deploy: scale to zero when the service
   can run that way, always on when it cannot. **A new service starts here.**
