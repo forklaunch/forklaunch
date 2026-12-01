@@ -30,7 +30,7 @@ const RETENTION_SOURCE: &str = "scripts/enforce-retention.ts";
 fn retention_script_rewrite(runtime: &str, relative: &str) -> String {
     let script = format!("{runtime} --enable-source-maps production/retention.mjs");
     format!(
-        "RUN {runtime} -e \"const fs=require('fs');const f='/out/{relative}/package.json';const p=JSON.parse(fs.readFileSync(f,'utf8'));p.scripts={{...p.scripts,'retention:enforce':'{script}'}};fs.writeFileSync(f,JSON.stringify(p,null,2)+'\\\\n')\"\n"
+        "{runtime} -e \"const fs=require('fs');const f='/out/{relative}/package.json';const p=JSON.parse(fs.readFileSync(f,'utf8'));p.scripts={{...p.scripts,'retention:enforce':'{script}'}};fs.writeFileSync(f,JSON.stringify(p,null,2)+'\\\\n')\""
     )
 }
 
@@ -1038,7 +1038,13 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
             "COPY <<\"FORKLAUNCH_EOF\" {path}\n{content}FORKLAUNCH_EOF\n"
         ));
     }
-    docker.push_str(&format!("WORKDIR /app/{modules}\nRUN {package_manager} install --frozen-lockfile{}\nRUN {package_manager} run build\nRUN {runtime} {BUILD_TOOL} {BUILD_PLAN}\nRUN mkdir -p /out\n", if bun { " --ignore-scripts" } else { "" }));
+    docker.push_str(&format!("WORKDIR /app/{modules}\nRUN {package_manager} install --frozen-lockfile{}\nRUN {package_manager} run build\nRUN {runtime} {BUILD_TOOL} {BUILD_PLAN}\n", if bun { " --ignore-scripts" } else { "" }));
+    // Every step that writes the production tree runs in one RUN: BuildKit
+    // snapshots the layer after each instruction, and with a growing /out that
+    // costs tens of seconds per step even for a bare mkdir. The steps are
+    // chained with `&&` so the first failure fails the build, as separate RUNs
+    // did (`set -e` alone ignores failures on the left of an `&&`).
+    let mut assembly = vec!["mkdir -p /out".to_owned()];
     for project in projects.values() {
         let directory = project["directory"].as_str().unwrap();
         let name = project["package"].as_str().unwrap();
@@ -1057,26 +1063,30 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
             // time from the full metadata, which the frozen install does not
             // leave in the offline mirror (ERR_PNPM_NO_OFFLINE_META). The
             // frozen lockfile still forbids any re-resolution.
-            docker.push_str(&format!("RUN pnpm --filter {name} --prod deploy --frozen-lockfile /out/{directory}\nRUN mkdir -p /out/{directory}/production && cp -R {directory}/production/. /out/{directory}/production/\n"));
+            assembly.push(format!(
+                "pnpm --filter {name} --prod deploy --frozen-lockfile /out/{directory}"
+            ));
+            assembly.push(format!("mkdir -p /out/{directory}/production && cp -R {directory}/production/. /out/{directory}/production/"));
         }
     }
     if bun {
         // Keep the original lock and workspace graph, install only production
         // dependencies, and copy compiled code rather than TypeScript sources.
-        docker.push_str("RUN cp package.json bun.lock /out/\n");
+        assembly.push("cp package.json bun.lock /out/".to_owned());
         for (directory, _) in packages.values() {
             let relative = directory.strip_prefix(&workspace)?.to_string_lossy();
             anyhow::ensure!(
                 safe_bun_workspace_path(&relative),
                 "Unsupported Bun workspace path"
             );
-            docker.push_str(&format!("RUN mkdir -p /out/{relative} && cp {relative}/package.json /out/{relative}/ && if [ -d {relative}/dist ]; then cp -R {relative}/dist /out/{relative}/; fi && if [ -d {relative}/lib ]; then cp -R {relative}/lib /out/{relative}/; fi && if [ -d {relative}/production ]; then cp -R {relative}/production /out/{relative}/; fi\n"));
+            assembly.push(format!("mkdir -p /out/{relative} && cp {relative}/package.json /out/{relative}/ && if [ -d {relative}/dist ]; then cp -R {relative}/dist /out/{relative}/; fi && if [ -d {relative}/lib ]; then cp -R {relative}/lib /out/{relative}/; fi && if [ -d {relative}/production ]; then cp -R {relative}/production /out/{relative}/; fi"));
         }
         if let Some(relative) = sdk_workspace {
-            docker.push_str(&format!("RUN {}\n", bun_sdk_runtime_copy(&relative)?));
+            assembly.push(bun_sdk_runtime_copy(&relative)?);
         }
-        docker.push_str(
-            "RUN cd /out && bun install --production --frozen-lockfile --ignore-scripts\n",
+        // A subshell, so the later steps still run from the workspace.
+        assembly.push(
+            "(cd /out && bun install --production --frozen-lockfile --ignore-scripts)".to_owned(),
         );
     }
     for project in projects.values() {
@@ -1094,15 +1104,19 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
             } else {
                 directory.to_owned()
             };
-            docker.push_str(&retention_script_rewrite(runtime, &relative));
+            assembly.push(retention_script_rewrite(runtime, &relative));
         }
     }
     let has_ca_bundle = workspace
         .join("core/certs/aws-rds-global-bundle.pem")
         .is_file();
     if has_ca_bundle {
-        docker.push_str("RUN mkdir -p /out/.certs && cp core/certs/aws-rds-global-bundle.pem /out/.certs/aws-rds-global-bundle.pem\n");
+        assembly.push("mkdir -p /out/.certs && cp core/certs/aws-rds-global-bundle.pem /out/.certs/aws-rds-global-bundle.pem".to_owned());
     }
+    docker.push_str(&format!(
+        "RUN set -eu; \\\n    {}\n",
+        assembly.join(" && \\\n    ")
+    ));
     if bun {
         docker.push_str(&crate::core::runtime_image::bun_runtime_stage());
     } else {
@@ -1554,6 +1568,13 @@ mod tests {
         let docker = read_to_string(path.join("Dockerfile.typescript")).unwrap();
         assert!(docker.contains(&crate::core::runtime_image::bun_builder_stage()));
         assert!(docker.contains("bun install --production --frozen-lockfile --ignore-scripts"));
+        assert_eq!(docker.matches("RUN set -eu;").count(), 1);
+        assert!(
+            docker.contains(
+                "(cd /out && bun install --production --frozen-lockfile --ignore-scripts)"
+            )
+        );
+        assert_shell_syntax(&production_assembly(&docker));
         // The runtime is the pinned ForkLaunch Bun image of the same release.
         assert!(docker.contains(&crate::core::runtime_image::bun_runtime_stage()));
         assert!(!docker.contains("apt-get") && !docker.contains("oven/bun"));
@@ -1587,6 +1608,31 @@ mod tests {
             docker,
             read_to_string(path.join("Dockerfile.typescript")).unwrap()
         );
+    }
+
+    /// The single production-assembly RUN as the shell receives it: Docker
+    /// removes each backslash-newline continuation.
+    fn production_assembly(docker: &str) -> String {
+        let start = docker.find("RUN set -eu; \\\n").unwrap() + "RUN ".len();
+        let mut body = String::new();
+        for line in docker[start..].lines() {
+            match line.strip_suffix('\\') {
+                Some(continued) => body.push_str(continued),
+                None => {
+                    body.push_str(line);
+                    break;
+                }
+            }
+        }
+        body
+    }
+
+    fn assert_shell_syntax(script: &str) {
+        let status = std::process::Command::new("sh")
+            .args(["-n", "-c", script])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{script}");
     }
 
     #[test]
@@ -1812,6 +1858,15 @@ mod tests {
         reconcile(root.path()).unwrap();
         let docker = read_to_string(root.path().join("Dockerfile.typescript")).unwrap();
         assert!(!docker.contains("COPY . .") && !docker.contains("src/native"));
+        // The production tree is assembled in one RUN, not one per step.
+        let assembly = docker
+            .lines()
+            .position(|line| line == "RUN set -eu; \\")
+            .unwrap();
+        assert_eq!(docker.matches("RUN set -eu;").count(), 1);
+        let lines: Vec<&str> = docker.lines().collect();
+        assert_eq!(lines[assembly + 1], "    mkdir -p /out && \\");
+        assert_shell_syntax(&production_assembly(&docker));
         assert!(
             docker.contains("--frozen-lockfile")
                 && docker.contains("--prod deploy --frozen-lockfile")
@@ -1916,6 +1971,7 @@ mod tests {
         let rewrite = retention_script_rewrite("node", "api");
         assert!(docker.contains(&rewrite), "{docker}");
         assert!(docker.find(&rewrite).unwrap() > docker.find("--prod deploy").unwrap());
+        assert_shell_syntax(&production_assembly(&docker));
         assert!(
             rewrite.contains(
                 "'retention:enforce':'node --enable-source-maps production/retention.mjs'"
@@ -1945,8 +2001,8 @@ mod tests {
     fn retention_rewrite_writes_valid_javascript_for_the_image() {
         let rewrite = retention_script_rewrite("node", "api");
         let body = rewrite
-            .strip_prefix("RUN node -e \"")
-            .and_then(|rest| rest.strip_suffix("\"\n"))
+            .strip_prefix("node -e \"")
+            .and_then(|rest| rest.strip_suffix('"'))
             .unwrap();
         // The shell turns `\\n` inside double quotes into `\n` for JavaScript.
         let js = body.replace("\\\\", "\\");
