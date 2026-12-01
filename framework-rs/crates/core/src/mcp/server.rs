@@ -60,6 +60,135 @@ pub type McpAuthenticate = Arc<
     dyn Fn(axum::http::request::Parts) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
 >;
 
+/// OAuth 2.0 Protected Resource Metadata (RFC 9728) for the MCP endpoint, per
+/// the MCP authorization spec: served at `/.well-known/oauth-protected-resource`
+/// (and the path-inserted variant), and named by every 401 challenge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpProtectedResource {
+    /// Canonical URI of this MCP server (the RFC 8707 `resource`).
+    pub resource: String,
+    /// Issuer URLs of the authorization servers that issue its tokens.
+    pub authorization_servers: Vec<String>,
+    pub scopes_supported: Vec<String>,
+    pub resource_name: Option<String>,
+}
+
+impl McpProtectedResource {
+    /// # Errors
+    /// Rejects a resource that is not an absolute http(s) URL without a
+    /// fragment, and an empty authorization server list.
+    pub fn new(resource: &str, authorization_servers: Vec<String>) -> Result<Self, String> {
+        let (scheme, rest) = resource
+            .split_once("://")
+            .ok_or("MCP resource must be an absolute URL")?;
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https")
+            || rest.is_empty()
+            || rest.contains('#')
+            || rest.contains('?')
+        {
+            return Err("MCP resource must be an http(s) URL without query or fragment".into());
+        }
+        if authorization_servers.is_empty() {
+            return Err("MCP OAuth needs at least one authorization server".into());
+        }
+        let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+        let path = path.trim_end_matches('/');
+        let resource = if path.is_empty() {
+            format!("{scheme}://{}", host.to_ascii_lowercase())
+        } else {
+            format!("{scheme}://{}/{path}", host.to_ascii_lowercase())
+        };
+        Ok(Self {
+            resource,
+            authorization_servers,
+            scopes_supported: Vec::new(),
+            resource_name: None,
+        })
+    }
+
+    /// Reads `MCP_AUTHORIZATION_SERVERS` (comma separated), `MCP_RESOURCE_URL`
+    /// and `MCP_SCOPES_SUPPORTED`, as the TypeScript runtime does. `None`
+    /// when no authorization server is configured.
+    /// # Errors
+    /// Rejects authorization servers without `MCP_RESOURCE_URL`, and invalid values.
+    pub fn from_env() -> Result<Option<Self>, String> {
+        let split = |value: String| -> Vec<String> {
+            value
+                .split([',', ' '])
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let servers = std::env::var("MCP_AUTHORIZATION_SERVERS").map_or_else(|_| Vec::new(), split);
+        if servers.is_empty() {
+            return Ok(None);
+        }
+        let resource = std::env::var("MCP_RESOURCE_URL")
+            .map_err(|_| "MCP_AUTHORIZATION_SERVERS requires MCP_RESOURCE_URL")?;
+        let mut metadata = Self::new(&resource, servers)?;
+        metadata.scopes_supported =
+            std::env::var("MCP_SCOPES_SUPPORTED").map_or_else(|_| Vec::new(), split);
+        Ok(Some(metadata))
+    }
+
+    fn origin_and_path(&self) -> (&str, &str) {
+        let after_scheme = self.resource.find("://").map_or(0, |i| i + 3);
+        match self.resource[after_scheme..].find('/') {
+            Some(slash) => self.resource.split_at(after_scheme + slash),
+            None => (self.resource.as_str(), ""),
+        }
+    }
+
+    /// The RFC 9728 metadata URL for the resource (path inserted after the host).
+    #[must_use]
+    pub fn metadata_url(&self) -> String {
+        let (origin, path) = self.origin_and_path();
+        format!("{origin}/.well-known/oauth-protected-resource{path}")
+    }
+
+    /// The metadata document.
+    #[must_use]
+    pub fn document(&self) -> Value {
+        let mut document = serde_json::json!({
+            "resource": self.resource,
+            "authorization_servers": self.authorization_servers,
+            "bearer_methods_supported": ["header"],
+        });
+        if !self.scopes_supported.is_empty() {
+            document["scopes_supported"] = serde_json::json!(self.scopes_supported);
+        }
+        if let Some(name) = &self.resource_name {
+            document["resource_name"] = Value::String(name.clone());
+        }
+        document
+    }
+
+    fn challenge(&self) -> String {
+        let scope = if self.scopes_supported.is_empty() {
+            String::new()
+        } else {
+            format!("scope=\"{}\", ", self.scopes_supported.join(" "))
+        };
+        format!(
+            "Bearer {scope}resource_metadata=\"{}\"",
+            self.metadata_url()
+        )
+    }
+
+    fn paths(&self, endpoint: &str) -> Vec<String> {
+        let mut paths = vec!["/.well-known/oauth-protected-resource".to_owned()];
+        for path in [self.origin_and_path().1, endpoint] {
+            let path = format!("/.well-known/oauth-protected-resource{path}");
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+}
+
 /// Transport options. Route authentication still applies independently to each
 /// tool call. Default Host/Origin checks restrict access to local clients.
 ///
@@ -75,6 +204,8 @@ pub struct McpServerOptions {
     pub authorize: Arc<dyn McpAuthCallback + Send + Sync>,
     /// Asynchronous credential check run after `authorize`, for every request.
     pub authenticate: Option<McpAuthenticate>,
+    /// Protected Resource Metadata to publish and name in 401 challenges.
+    pub protected_resource: Option<McpProtectedResource>,
     pub call_timeout: Duration,
     pub max_response_bytes: usize,
     /// Additional typed tools. Their handlers apply application authorization;
@@ -97,6 +228,7 @@ impl McpServerOptions {
                 .with_max_request_body_bytes(2 * 1024 * 1024),
             authorize: Arc::new(AllowAllAuth),
             authenticate: None,
+            protected_resource: None,
             call_timeout: Duration::from_secs(30),
             max_response_bytes: 2 * 1024 * 1024,
             manual_tools: Vec::new(),
@@ -233,12 +365,50 @@ pub fn http_transport(
         options.transport,
     );
     let requires_credential = !super::mcp_credential_routes(registry).is_empty();
-    Ok(credential_gate(
+    let challenge = options
+        .protected_resource
+        .as_ref()
+        .map_or_else(|| "Bearer".to_owned(), McpProtectedResource::challenge);
+    let mut transport = credential_gate(
         Router::new().route_service(&options.path, service),
         requires_credential,
         options.authorize,
         options.authenticate,
-    ))
+        HeaderValue::try_from(challenge).map_err(|_| "Invalid MCP resource metadata URL")?,
+    );
+    if let Some(resource) = &options.protected_resource {
+        transport = with_resource_metadata(transport, resource, &options.path, registry)?;
+    }
+    Ok(transport)
+}
+
+/// Serves the RFC 9728 metadata on its root and path-inserted URLs.
+fn with_resource_metadata(
+    mut transport: Router,
+    resource: &McpProtectedResource,
+    endpoint: &str,
+    registry: &ContractRegistry,
+) -> Result<Router, String> {
+    let document = resource.document().to_string();
+    for path in resource.paths(endpoint) {
+        if registry.routes().iter().any(|r| r.path == path) {
+            return Err("MCP resource metadata conflicts with an HTTP route".into());
+        }
+        let document = document.clone();
+        transport = transport.route(
+            &path,
+            axum::routing::get(move || async move {
+                (
+                    [
+                        (axum::http::header::CONTENT_TYPE, "application/json"),
+                        (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
+                    ],
+                    document,
+                )
+            }),
+        );
+    }
+    Ok(transport)
 }
 
 /// The MCP endpoint's credential check: `authorize`, then `authenticate`.
@@ -249,6 +419,7 @@ fn credential_gate(
     requires_credential: bool,
     authorize: Arc<dyn McpAuthCallback + Send + Sync>,
     authenticate: Option<McpAuthenticate>,
+    challenge: HeaderValue,
 ) -> Router {
     let refuse_all = requires_credential && authenticate.is_none() && authorize.allows_anonymous();
     if refuse_all {
@@ -263,6 +434,7 @@ fn credential_gate(
         move |request: Request<Body>, next: Next| {
             let authorize = Arc::clone(&authorize);
             let authenticate = authenticate.clone();
+            let challenge = challenge.clone();
             Box::pin(async move {
                 let token = request
                     .headers()
@@ -270,13 +442,13 @@ fn credential_gate(
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.strip_prefix("Bearer "));
                 if refuse_all || !authorize.authorize(token) {
-                    return unauthorized();
+                    return unauthorized(challenge);
                 }
                 let request = match authenticate {
                     Some(authenticate) => {
                         let (parts, body) = request.into_parts();
                         if !authenticate(parts.clone()).await {
-                            return unauthorized();
+                            return unauthorized(challenge);
                         }
                         Request::from_parts(parts, body)
                     }
@@ -287,11 +459,12 @@ fn credential_gate(
         },
     ))
 }
-/// 401 with a Bearer challenge, so MCP clients know to authenticate.
-fn unauthorized() -> Response {
+/// 401 with a Bearer challenge (naming the resource metadata when OAuth is
+/// configured), so MCP clients know how to authenticate.
+fn unauthorized(challenge: HeaderValue) -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+        [(axum::http::header::WWW_AUTHENTICATE, challenge)],
         "MCP authorization required",
     )
         .into_response()
@@ -792,6 +965,50 @@ mod tests {
             post_mcp(app, Some("Bearer good")).await.status(),
             StatusCode::OK
         );
+    }
+
+    #[tokio::test]
+    async fn protected_resource_metadata_is_served_and_named_in_challenges() {
+        let mut resource = McpProtectedResource::new(
+            "HTTPS://API.Example.com/mcp/",
+            vec!["https://iam.example.com/api/auth".into()],
+        )
+        .unwrap();
+        resource.scopes_supported = vec!["mcp:tools".into()];
+        assert_eq!(resource.resource, "https://api.example.com/mcp");
+        let mut options = McpServerOptions::new("oauth", "1");
+        options.protected_resource = Some(resource);
+        let app = http_transport(Router::new(), &protected_registry(), options).unwrap();
+        for path in [
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                serde_json::json!({
+                    "resource": "https://api.example.com/mcp",
+                    "authorization_servers": ["https://iam.example.com/api/auth"],
+                    "bearer_methods_supported": ["header"],
+                    "scopes_supported": ["mcp:tools"],
+                })
+            );
+        }
+        let response = post_mcp(app, None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            "Bearer scope=\"mcp:tools\", resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/mcp\""
+        );
+        assert!(McpProtectedResource::new("api.example.com", vec!["x".into()]).is_err());
+        assert!(McpProtectedResource::new("https://a.example#f", vec!["x".into()]).is_err());
+        assert!(McpProtectedResource::new("https://a.example", vec![]).is_err());
     }
 
     #[test]

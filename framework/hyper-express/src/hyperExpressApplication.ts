@@ -274,6 +274,15 @@ export class Application<
             sessionIdleTimeoutMs,
             workerCount: this.hostingConfiguration?.workerCount
           });
+          // RFC 9728 Protected Resource Metadata, when MCP OAuth is on.
+          for (const metadataPath of mcpHandler.metadataPaths) {
+            this.internal.get(metadataPath, async (_req, res) => {
+              await writeFetchResponse(
+                mcpHandler.protectedResourceMetadata(),
+                res
+              );
+            });
+          }
           this.internal.any(mcpPath ?? '/mcp', async (req, res) => {
             const response = await mcpHandler.handle(
               await toFetchRequest(req, protocol),
