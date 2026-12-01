@@ -745,7 +745,7 @@ the product, `forklaunch managed instance payments-gateway --id <id>
 --fee-percent 1` for one instance. Unset, the platform's `PAYMENTS_APPLICATION_FEES`
 and `PAYMENTS_RPM` apply.
 
-**Test mode, for demos.** The platform operator can mark an app environment,
+**Test mode, for demos (not live yet).** Platform support for test mode is still rolling out, and `PaymentsStatus.testMode` is typed in the `@forklaunch/core` release after 4.2.0 (not yet published). Until both ship, `payments.status()` has no `testMode` field. When it is live: the platform operator can mark an app environment,
 a product or one instance `mode: "test"` (an environment's is
 `settingsOverrides.payments.mode` on its gateway principal; ForkLaunch sets
 it). Its payments then go through a Stripe sandbox: same code, same calls, no

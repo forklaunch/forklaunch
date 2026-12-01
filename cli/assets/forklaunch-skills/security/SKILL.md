@@ -97,6 +97,29 @@ recordSecurityEvent(otelCollector, SecurityEventType.HMAC_AUTH_FAILED, 'platform
 - When adding a new event type: add it to the taxonomy + default-severity
   map, emit it, and decide whether it needs a default alert rule.
 
+## Response Headers
+
+- **Dashboard** (www.forklaunch.com): sends an enforced
+  `Content-Security-Policy` (scripts only from our origin, `object-src 'none'`,
+  `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`, fonts from
+  Google Fonts) plus a `Content-Security-Policy-Report-Only` copy that lists
+  hosts instead of `https:` for `connect-src`, `frame-src`, `img-src` and
+  `media-src`. `'unsafe-eval'` stays in `script-src` because
+  `@forklaunch/universal-sdk` validates responses with Ajv, which compiles
+  schemas with `new Function`; removing it needs an SDK change.
+- **Generated static websites** (CloudFront): `Strict-Transport-Security`
+  `max-age` is two years (63072000), without `includeSubDomains` or
+  `preload`. Existing sites pick it up on their next deploy.
+- **Tests do not evaluate generated code**: read generated programs as data
+  (`JSON.parse`, string literals), never with `new Function` or `eval`; the
+  code scanner flags it.
+
+## Alarm and Threat-Finding Delivery
+
+App alarms and GuardDuty findings are delivered by the platform to org admins
+(email), the org's Slack webhook and ForkLaunch's Slack channel. See the
+`observability` skill, "App Alarms and GuardDuty Findings".
+
 ## HMAC Service-to-Service Auth
 
 Use `generateHmacAuthHeaders` — full path-signing rules (mount-prefix
