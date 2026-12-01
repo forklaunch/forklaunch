@@ -148,9 +148,12 @@ by marking a write tool read-only.
 - Approval failures carry a `code` on `AgentError.code` and on the stream's
   `error` event: `approval_already_used`, `approval_invalid`,
   `approval_store_missing`, `approval_store_unavailable`.
-- Rust agents: `Agent::builder(..).approval_store(RedisApprovalStore::new(redis_url))`
-  (`forklaunch-infrastructure-redis`, feature `agent`) and
-  `.approval_ttl(..)`.
+- Rust agents: `init agent --language rust` adds Redis to the agent service
+  (`REDIS_URL`, `forklaunch-infrastructure-redis` with the `agent` feature) and
+  `AgentRuntime::from_env` adds
+  `.approval_store(RedisApprovalStore::new(redis_infrastructure::config()?.url))`.
+  Set `.approval_ttl(..)` only with a reason. Generated tests use
+  `InMemoryApprovalStore`, so they need no Redis.
 
 ## Credentials
 
