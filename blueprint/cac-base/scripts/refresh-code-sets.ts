@@ -43,6 +43,7 @@ async function main() {
   };
 
   try {
+    // forklaunch-tenancy: allow operator script loading shared code-set reference data; CPT loads pass their organizationId explicitly
     const loader = new CodeSetLoaderService(orm.em, otel);
     const replaceRelease = flagFromEnv(
       'CODE_SET_REPLACE_RELEASE',

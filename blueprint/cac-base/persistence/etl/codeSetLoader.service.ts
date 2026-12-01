@@ -92,6 +92,7 @@ export class CodeSetLoaderService {
     const flushBatch = async () => {
       if (batch.size === 0) return;
 
+      // forklaunch-tenancy: allow code-set reference data: ICD-10/HCPCS rows are shared by every organization; CPT rows carry the organizationId the caller passes
       const em = this.em.fork();
       await em.upsertMany(
         entityClass,
@@ -154,9 +155,11 @@ export class CodeSetLoaderService {
     loaded: Set<string>,
     organizationId: string | undefined
   ): Promise<number> {
+    // forklaunch-tenancy: allow code-set reference data: ICD-10/HCPCS tables are shared by every organization; CPT statements below add organization_id = ? when organizationId is set
     const connection = this.em.fork().getConnection();
     const scope = organizationId != null ? ' and organization_id = ?' : '';
     const scopeParams = organizationId != null ? [organizationId] : [];
+    // forklaunch-tenancy: allow shared ICD-10/HCPCS table, or a CPT table scoped by the organization_id = ? in `scope`
     const [{ count }] = await connection.execute<{ count: string }[]>(
       `select count(*) as count from "${table}" where true${scope}`,
       scopeParams
@@ -171,6 +174,7 @@ export class CodeSetLoaderService {
     // thousands of codes and Postgres allows 65,535 parameters. Each element
     // is quoted, since a licensed CPT feed may use any characters.
     const codes = `{${[...loaded].map((c) => `"${c.replace(/(["\\])/g, '\\$1')}"`).join(',')}}`;
+    // forklaunch-tenancy: allow shared ICD-10/HCPCS table, or a CPT table scoped by the organization_id = ? in `scope`
     const deleted = await connection.execute(
       `delete from "${table}" where not (code = any(?::text[]))${scope}`,
       [codes, ...scopeParams],

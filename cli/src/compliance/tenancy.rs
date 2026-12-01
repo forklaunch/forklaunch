@@ -172,12 +172,18 @@ impl RuleSeverity {
 /// one line to `RuleSeverity::Error` to make them fail by default.
 pub(crate) const DEFAULT_DATA_ACCESS_SEVERITY: RuleSeverity = RuleSeverity::Warn;
 
-/// What `forklaunch init application` writes for those four rules under
-/// `[compliance.tenancy]` in a new application's manifest. `None` writes
-/// nothing, so a new application takes `DEFAULT_DATA_ACCESS_SEVERITY` like any
-/// other. Change this one line to `Some(RuleSeverity::Error)` to have new
-/// applications fail on them while existing ones keep the default.
-pub(crate) const GENERATED_APP_DATA_ACCESS_SEVERITY: Option<RuleSeverity> = None;
+/// What `forklaunch init application` writes under `[compliance.tenancy]` in
+/// a new application's manifest for every data-access rule: those four and
+/// `unbound-orm-handoff`. `None` writes nothing, so a new application takes
+/// the defaults like any other.
+///
+/// `Error`: a new application's CI (which runs `audit-tenancy`, see
+/// `github_configs`) fails on any code that can reach another organization's
+/// rows, unless the line carries `// forklaunch-tenancy: allow <reason>`.
+/// Existing applications keep `DEFAULT_DATA_ACCESS_SEVERITY` because their
+/// manifests carry no such section.
+pub(crate) const GENERATED_APP_DATA_ACCESS_SEVERITY: Option<RuleSeverity> =
+    Some(RuleSeverity::Error);
 
 /// The rules `DEFAULT_DATA_ACCESS_SEVERITY` governs.
 const DATA_ACCESS_RULES: &[&str] = &[
@@ -197,7 +203,7 @@ fn manifest_compliance_for(severity: Option<RuleSeverity>) -> Option<ComplianceM
     Some(ComplianceManifestConfig {
         tenancy: Some(TenancyManifestConfig {
             unbound_orm_access: Some(severity.clone()),
-            unbound_orm_handoff: None,
+            unbound_orm_handoff: Some(severity.clone()),
             tenant_filter_off: Some(severity.clone()),
             raw_sql: Some(severity.clone()),
             blank_tenant_write: Some(severity),
@@ -1359,14 +1365,33 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
         assert!(manifest_compliance_for(None).is_none());
         let written = toml::to_string(&manifest_compliance_for(Some(RuleSeverity::Error))).unwrap();
         let severities = manifest_severities(&written).unwrap();
-        for rule in DATA_ACCESS_RULES {
+        for rule in DATA_ACCESS_RULES
+            .iter()
+            .chain(std::iter::once(&RULE_UNBOUND_ORM_HANDOFF))
+        {
             assert_eq!(severities.0[rule], RuleSeverity::Error, "{written}");
         }
-        assert_eq!(severities.0[RULE_UNBOUND_ORM_HANDOFF], RuleSeverity::Warn);
         assert_eq!(
             generated_manifest_compliance().is_some(),
             GENERATED_APP_DATA_ACCESS_SEVERITY.is_some()
         );
+    }
+
+    #[test]
+    fn new_applications_fail_on_every_data_access_rule_and_existing_ones_warn() {
+        assert_eq!(
+            GENERATED_APP_DATA_ACCESS_SEVERITY,
+            Some(RuleSeverity::Error)
+        );
+        assert_eq!(DEFAULT_DATA_ACCESS_SEVERITY, RuleSeverity::Warn);
+        let generated =
+            TenancySeverities::from_manifest(generated_manifest_compliance().as_ref()).unwrap();
+        assert_eq!(generated, TenancySeverities::all(RuleSeverity::Error));
+        // A manifest written before this (no [compliance.tenancy]) warns.
+        let existing = TenancySeverities::from_manifest(None).unwrap();
+        for rule in DATA_ACCESS_RULES {
+            assert_eq!(existing.0[rule], RuleSeverity::Warn);
+        }
     }
 
     #[test]

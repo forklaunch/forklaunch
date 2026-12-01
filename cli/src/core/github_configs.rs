@@ -46,6 +46,12 @@ struct Shape {
     rust_toolchain: Option<String>,
     js: Option<JsWorkspace>,
     dockerfiles: Vec<String>,
+    /// The manifest sets `[compliance.tenancy]` (every application
+    /// `forklaunch init` creates from this release on), so CI runs
+    /// `forklaunch compliance audit-tenancy` at the pinned CLI version.
+    /// Applications created earlier have no such section and no step: adding
+    /// it would fail their CI on rules they never ran.
+    tenancy_audit: bool,
 }
 
 impl Shape {
@@ -72,6 +78,40 @@ fn has_script(package: &JsonValue, name: &str) -> bool {
     package["scripts"][name].is_string()
 }
 
+/// TypeScript libraries every application starts with. They hold no data
+/// access of their own.
+const SCAFFOLD_LIBRARIES: &[&str] = &["core", "monitoring", "client-sdk"];
+
+/// Whether `audit-tenancy`, which reads TypeScript only, has anything to scan.
+/// An application with Rust projects and no TypeScript beyond the scaffold
+/// libraries has none. A new application with no projects yet does: its
+/// first services are TypeScript unless created with `--language rust`, and
+/// creating a Rust project reconciles these files again.
+fn has_typescript_code(manifest: &toml::Value) -> bool {
+    let projects = manifest
+        .get("projects")
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let is_rust = |project: &toml::Value| {
+        project
+            .get("metadata")
+            .and_then(|metadata| metadata.get("language"))
+            .and_then(toml::Value::as_str)
+            == Some("rust")
+    };
+    let is_scaffold = |project: &toml::Value| {
+        project
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|name| SCAFFOLD_LIBRARIES.contains(&name))
+    };
+    !projects.iter().any(is_rust)
+        || projects
+            .iter()
+            .any(|project| !is_rust(project) && !is_scaffold(project))
+}
+
 fn detect(root: &Path) -> Result<Shape> {
     let manifest: toml::Value = toml::from_str(
         &fs::read_to_string(root.join(".forklaunch/manifest.toml"))
@@ -83,6 +123,11 @@ fn detect(root: &Path) -> Result<Shape> {
         .unwrap_or("src")
         .trim_end_matches('/')
         .to_owned();
+    let tenancy_audit = manifest
+        .get("compliance")
+        .and_then(|compliance| compliance.get("tenancy"))
+        .is_some()
+        && has_typescript_code(&manifest);
     let runtime = match manifest.get("runtime").and_then(toml::Value::as_str) {
         Some("bun") => Runtime::Bun,
         _ => Runtime::Node,
@@ -182,6 +227,7 @@ fn detect(root: &Path) -> Result<Shape> {
         rust_toolchain,
         js,
         dockerfiles,
+        tenancy_audit,
     })
 }
 
@@ -190,6 +236,29 @@ fn rust_setup(toolchain: &str) -> String {
         "      - name: Install Rust {toolchain}\n        run: rustup toolchain install {toolchain} --profile minimal --component rustfmt,clippy && rustup default {toolchain}\n      - uses: Swatinem/rust-cache@v2\n"
     )
 }
+
+/// Installs the CLI release the manifest pins (`cli_version`) and runs the
+/// tenancy audit. The audit is static source analysis: no login, no network
+/// beyond the download, no `node_modules`, so it runs before install and a
+/// finding at error severity fails the job before anything else is spent.
+const TENANCY_AUDIT: &str = r#"      - name: Install the forklaunch CLI this application pins
+        run: |
+          CLI_VERSION=$(sed -n 's/^cli_version = "\(.*\)"$/\1/p' .forklaunch/manifest.toml)
+          if [ -z "$CLI_VERSION" ]; then
+            echo "::error file=.forklaunch/manifest.toml::no cli_version pinned"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/forklaunch"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/forklaunch/forklaunch" \
+            "https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64"
+          chmod +x "$RUNNER_TEMP/forklaunch/forklaunch"
+          echo "$RUNNER_TEMP/forklaunch" >> "$GITHUB_PATH"
+      # Fails on any code that can reach another organization's rows: severities
+      # are [compliance.tenancy] in .forklaunch/manifest.toml. A deliberate
+      # crossing takes `// forklaunch-tenancy: allow <reason>` on the line above.
+      - name: Tenant isolation
+        run: forklaunch compliance audit-tenancy
+"#;
 
 const FRESHNESS: &str = "      - name: Generated sources are committed\n        run: git diff --exit-code && test -z \"$(git status --porcelain)\"\n";
 
@@ -222,6 +291,11 @@ fn render_ci(shape: &Shape) -> String {
     }
     if let Some(js) = &shape.js {
         ci.push_str("  typescript:\n    name: TypeScript\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n");
+        if shape.tenancy_audit {
+            // The audit reads TypeScript only, so it lives in this job; a
+            // Rust-only application has nothing for it to scan.
+            ci.push_str(TENANCY_AUDIT);
+        }
         if let Some(toolchain) = &shape.rust_toolchain {
             // Mixed builds compile Rust contracts before TypeScript packages.
             ci.push_str(&rust_setup(toolchain));
@@ -659,6 +733,100 @@ mod tests {
         assert!(ci.contains("rustup toolchain install 1.99.0"));
         assert!(ci.contains("run: pnpm run sdk:typecheck") && !ci.contains("pnpm run lint"));
         assert!(!ci.contains("docker:") && !root.path().join(SMOKE_SCRIPT).exists());
+    }
+
+    const TENANCY: &str = "\n[compliance.tenancy]\nraw-sql = \"error\"\n";
+    const AUDIT_STEP: &str =
+        "      - name: Tenant isolation\n        run: forklaunch compliance audit-tenancy\n";
+
+    fn ci_for(manifest: &str, extra: &[(&str, &str)]) -> String {
+        let mut files = vec![(".forklaunch/manifest.toml", manifest)];
+        files.extend_from_slice(extra);
+        let root = app(&files);
+        reconcile_github_configs(root.path()).unwrap();
+        fs::read_to_string(root.path().join(".github/workflows/ci.yml")).unwrap()
+    }
+
+    #[test]
+    fn a_manifest_with_tenancy_severities_runs_the_audit_at_the_pinned_cli_before_install() {
+        let manifest = format!("cli_version = \"1.41.0\"\n{MANIFEST}{TENANCY}");
+        let ci = ci_for(&manifest, &[("src/package.json", TS_SCRIPTS)]);
+        let typescript = &ci[ci.find("  typescript:").unwrap()..];
+        let install_cli = typescript
+            .find("      - name: Install the forklaunch CLI this application pins\n")
+            .unwrap();
+        let audit = typescript.find(AUDIT_STEP).unwrap();
+        let install = typescript.find("      - name: Install\n").unwrap();
+        // Static check: it needs no node_modules, so it fails before install.
+        assert!(install_cli < audit && audit < install, "{ci}");
+        assert!(ci.contains(
+            "CLI_VERSION=$(sed -n 's/^cli_version = \"\\(.*\\)\"$/\\1/p' .forklaunch/manifest.toml)"
+        ));
+        assert!(ci.contains("https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64"));
+        assert!(!ci.contains("--strict") && !ci.contains("forklaunch login"));
+        let parsed: serde_yml::Value = serde_yml::from_str(&ci).unwrap();
+        let steps = parsed["jobs"]["typescript"]["steps"].as_sequence().unwrap();
+        let script = steps
+            .iter()
+            .find_map(|step| {
+                step["run"]
+                    .as_str()
+                    .filter(|run| run.contains("CLI_VERSION="))
+            })
+            .unwrap();
+        // The sed expression reads the manifest `init` writes.
+        let checkout = app(&[(".forklaunch/manifest.toml", &manifest)]);
+        let pinned = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script.lines().next().unwrap().to_owned() + "; printf %s \"$CLI_VERSION\"")
+            .current_dir(checkout.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&pinned.stdout), "1.41.0");
+
+        // Bun applications get the same step.
+        let bun = manifest.replace("runtime = 'node'", "runtime = 'bun'");
+        assert!(ci_for(&bun, &[("src/package.json", TS_SCRIPTS)]).contains(AUDIT_STEP));
+    }
+
+    #[test]
+    fn applications_without_tenancy_severities_keep_their_ci_unchanged() {
+        // Created before new applications wrote [compliance.tenancy]: the
+        // rules there default to warn, and the step would be new to them.
+        let ci = ci_for(MANIFEST, &[("src/package.json", TS_SCRIPTS)]);
+        assert!(!ci.contains("audit-tenancy") && !ci.contains("CLI_VERSION"));
+    }
+
+    #[test]
+    fn the_audit_runs_only_where_there_is_typescript_to_scan() {
+        let projects = |extra: &str| {
+            format!(
+                "{MANIFEST}\n[[projects]]\nname = \"core\"\ntype = \"Library\"\n\n[[projects]]\nname = \"monitoring\"\ntype = \"Library\"\n{extra}{TENANCY}"
+            )
+        };
+        let rust_service = "\n[[projects]]\nname = \"accounts\"\ntype = \"Service\"\n[projects.metadata]\nlanguage = \"rust\"\n";
+        let ts_service = "\n[[projects]]\nname = \"billing\"\ntype = \"Service\"\n";
+        let rust_files: &[(&str, &str)] = &[
+            ("Cargo.toml", "[workspace]\nmembers = []\n"),
+            (
+                "package.json",
+                r#"{"scripts":{"sdk:typecheck":"pnpm --filter x build"}}"#,
+            ),
+            ("pnpm-workspace.yaml", "packages: []\n"),
+        ];
+        // Rust services and only the scaffold TypeScript libraries: the audit
+        // reads TypeScript, so it would scan nothing.
+        let rust = ci_for(&projects(rust_service), rust_files);
+        assert!(rust.contains("  typescript:") && !rust.contains("audit-tenancy"));
+        // Mixed: the TypeScript service is scanned.
+        let mixed = ci_for(
+            &format!("{}{ts_service}", projects(rust_service)),
+            rust_files,
+        );
+        assert!(mixed.contains(AUDIT_STEP));
+        // A new TypeScript application with no services yet.
+        let fresh = ci_for(&projects(""), &[("src/package.json", TS_SCRIPTS)]);
+        assert!(fresh.contains(AUDIT_STEP));
     }
 
     #[test]

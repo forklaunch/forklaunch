@@ -91,6 +91,7 @@ export class SavedSearchService {
   async eraseUser(userId: string): Promise<{ entitiesAffected: string[]; recordsDeleted: number }> {
     const saved = await this.em.nativeDelete(SavedSearch, { userId });
     const history = await this.em.nativeDelete(SearchHistory, { userId });
+    // forklaunch-tenancy: allow GDPR erase (platform system roles only) covers the user's answer rows in every organization; nulls columns, no decryption
     const answers: { id: string }[] = await this.em.getConnection().execute(
       `update generated_answer set query = null, user_id = null, updated_at = now()
         where user_id = ? returning id`,
