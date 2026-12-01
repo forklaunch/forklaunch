@@ -379,6 +379,12 @@ pub(super) fn sources(
             vec![
                 ("dependencies", "forklaunch-core", vec!["agent"]),
                 ("dependencies", "forklaunch-axum", vec!["agent"]),
+                // `RedisApprovalStore`, added with the service's Redis.
+                (
+                    "dependencies",
+                    "forklaunch-infrastructure-redis",
+                    vec!["agent"],
+                ),
             ],
         ),
         (

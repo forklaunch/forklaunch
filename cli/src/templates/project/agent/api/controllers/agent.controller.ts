@@ -80,14 +80,27 @@ function toRequest(body: {
 }
 
 function toolContext(
-  req: { session?: { sub?: string }; headers: Record<string, unknown> },
+  req: {
+    session?: {
+      sub?: string;
+      activeOrganizationId?: unknown;
+      organizationId?: unknown;
+    };
+    headers: Record<string, unknown>;
+  },
   signal: AbortSignal
 ): AgentToolContext {
   const userId = req.session?.sub;
   if (!userId) throw new AgentError(401, 'Sign in to use the agent.');
   const authorization = req.headers.authorization;
+  // Approvals are bound to the user and the organization they were issued in.
+  const tenantId = [
+    req.session?.activeOrganizationId,
+    req.session?.organizationId
+  ].find((id): id is string => typeof id === 'string' && id.length > 0);
   return {
     userId,
+    tenantId,
     authorization: typeof authorization === 'string' ? authorization : undefined,
     signal
   };
@@ -130,6 +143,8 @@ export const agentTask = handlers.post(
       200: taskResult,
       400: string,
       401: string,
+      // The approval was already approved or denied; nothing ran again.
+      409: string,
       429: string,
       502: string,
       503: string

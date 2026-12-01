@@ -3,6 +3,9 @@
 #[cfg(feature = "redis-client")]
 pub mod client;
 
+#[cfg(feature = "agent")]
+pub mod approvals;
+
 #[cfg(feature = "encryption")]
 pub mod json;
 

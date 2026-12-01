@@ -3,13 +3,19 @@ use std::{env, sync::Once};
 use tower::ServiceExt;
 
 /// Settings `register` requires at startup that these routes never use, such
-/// as the JWKS URL an added agent reads; the placeholder is never contacted.
+/// as the JWKS and Redis URLs an added agent reads; the placeholders are never
+/// contacted.
 fn test_environment() {
     static SET: Once = Once::new();
     SET.call_once(|| {
-        if env::var_os("JWKS_PUBLIC_KEY_URL").is_none() {
-            // SAFETY: set once, before any test reads the setting.
-            unsafe { env::set_var("JWKS_PUBLIC_KEY_URL", "http://127.0.0.1:9/jwks") };
+        for (key, value) in [
+            ("JWKS_PUBLIC_KEY_URL", "http://127.0.0.1:9/jwks"),
+            ("REDIS_URL", "redis://127.0.0.1:9/0"),
+        ] {
+            if env::var_os(key).is_none() {
+                // SAFETY: set once, before any test reads the setting.
+                unsafe { env::set_var(key, value) };
+            }
         }
     });
 }

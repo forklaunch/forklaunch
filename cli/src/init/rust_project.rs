@@ -487,6 +487,15 @@ pub(crate) fn generate_rust_agent(matches: &ArgMatches) -> Result<()> {
         return Ok(());
     }
     agent::mark_variant(&app_root, &name)?;
+    // Approvals are single-use through a store every copy of the agent
+    // shares: the service's own Redis, the same one TypeScript agents use.
+    crate::infra::native_local::reconcile(
+        matches,
+        &app_root,
+        &name,
+        &[crate::constants::Infrastructure::Redis.to_string()],
+        false,
+    )?;
     agent::compose(&app_root, &name, &services, &servers)?;
     agent::sources(
         &app_root,
