@@ -312,7 +312,7 @@ pub(crate) const BUNRUN_VERSION: &str = "~1.2.25";
 // @forklaunch/common
 pub(crate) const COMMON_VERSION: &str = "~2.0.0";
 // @forklaunch/core
-pub(crate) const CORE_VERSION: &str = "~4.1.1";
+pub(crate) const CORE_VERSION: &str = "~4.2.0";
 // @forklaunch/express
 pub(crate) const EXPRESS_VERSION: &str = "~2.2.1";
 // @forklaunch/hyper-express
