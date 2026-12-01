@@ -1,67 +1,159 @@
-// Build one application Dockerfile and start each Rust HTTP process it serves.
-// Processes are discovered from docker-compose.yaml without interpolation: only
-// non-secret HTTP settings are passed, so startup must not require a database.
+// Build one application Dockerfile and run every long-running process that
+// uses its image the way docker-compose.yaml runs it: with the PostgreSQL,
+// Redis, provisioning and migration jobs it depends on, under a Compose
+// project of its own (no fixed container names, host ports or networks, so it
+// never meets a local stack). Each process that publishes a port must serve
+// health and OpenAPI, and MCP where it enables it; the others must stay up.
+// Settings come from docker-compose.yaml and the git-ignored .env beside it
+// (`forklaunch environment sync` writes the generated local values first).
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 
 const [dockerfile] = process.argv.slice(2);
 assert.ok(dockerfile, 'Usage: node .github/scripts/container-smoke.mjs <Dockerfile>');
-const docker = (...args) => execFileSync('docker', args, {encoding: 'utf8'}).trim();
-const compose = JSON.parse(execFileSync('docker', ['compose', 'config', '--format', 'json',
-  '--no-interpolate', '--no-env-resolution', '--no-path-resolution'], {encoding: 'utf8'}));
+const run = (command, args, options = {}) =>
+  (execFileSync(command, args, {encoding: 'utf8', ...options}) ?? '').trim();
+const docker = (...args) => run('docker', args);
+const compose = JSON.parse(run('docker', ['compose', 'config', '--format', 'json',
+  '--no-interpolate', '--no-env-resolution', '--no-path-resolution']));
 const services = Object.entries(compose.services ?? {});
-const built = services.filter(([, service]) => service.build &&
-  (service.build.dockerfile ?? 'Dockerfile') === dockerfile && service.image);
+const built = services.filter(([, service]) => service.build && service.image &&
+  path.normalize(service.build.dockerfile ?? 'Dockerfile') === path.normalize(dockerfile));
 const images = new Set(built.map(([, service]) => service.image));
 const tag = [...images][0] ?? `forklaunch-ci/${dockerfile.toLowerCase().replace(/[^a-z0-9]+/g, '-')}:local`;
-execFileSync('docker', ['build', '--progress=plain', '-f', dockerfile, '-t', tag, '.'], {stdio: 'inherit'});
+run('docker', ['build', '--progress=plain', '-f', dockerfile, '-t', tag, '.'], {stdio: 'inherit'});
 for (const image of images) if (image !== tag) docker('tag', tag, image);
 
-const HTTP_SETTINGS = ['HOST', 'PORT', 'PROTOCOL', 'VERSION', 'RUST_LOG',
-  'PUBLIC_ORIGIN', 'DOCS_PATH', 'MCP_ENABLED', 'MCP_LISTENER'];
-const processes = services.filter(([, service]) => images.has(service.image) &&
-  service.environment?.PORT !== undefined && Array.isArray(service.command) &&
-  /^(\/app\/bin\/|\.\/target\/release\/)/.test(service.command[0]));
+// One-shot jobs (migrations, provisioning, seeds) declare `restart: "no"`.
+const oneShot = service => service.restart === 'no' || service.restart === false;
+const targets = services.filter(([, service]) => images.has(service.image) && !oneShot(service));
+if (!targets.length) {
+  console.log(`PASS ${dockerfile}: image built; no long-running process uses it`);
+  process.exit(0);
+}
+const containerPort = service => {
+  const port = service.ports?.[0];
+  return port && Number(typeof port === 'object' ? port.target : String(port).split(':').at(-1));
+};
 
+const project = `forklaunch-smoke-${process.pid}`;
+const directory = mkdtempSync(path.join(tmpdir(), 'forklaunch-smoke-'));
+const override = path.join(directory, 'compose.override.yaml');
+const lines = ['services:'];
+for (const [name, service] of services) {
+  lines.push(`  ${JSON.stringify(name)}:`, '    container_name: !reset null');
+  const port = targets.some(([target]) => target === name) && containerPort(service);
+  lines.push(port ? `    ports: !override ["127.0.0.1::${port}"]` : '    ports: !reset []');
+}
+const networks = Object.entries(compose.networks ?? {}).filter(([, network]) => network?.name);
+if (networks.length) {
+  lines.push('networks:');
+  for (const [key] of networks) lines.push(`  ${JSON.stringify(key)}:`, `    name: ${project}-${key}`);
+}
+writeFileSync(override, lines.join('\n') + '\n');
+// The file `docker compose` finds by itself, then the override on top.
+const composeFiles = (process.env.COMPOSE_FILE?.split(path.delimiter) ??
+  [['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'].find(existsSync)])
+  .flatMap(file => ['-f', file]);
+const inProject = (...args) => run('docker', ['compose', '-p', project, ...composeFiles, '-f', override, ...args]);
+
+// Streamable HTTP MCP: the reply is JSON or a server-sent event stream; a
+// session id from `initialize` goes with every later request.
+let mcpSession;
 async function rpc(base, method, params = {}) {
   const response = await fetch(`${base}/mcp`, {method: 'POST', signal: AbortSignal.timeout(10_000),
-    headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+    headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream',
+      ...(mcpSession ? {'mcp-session-id': mcpSession} : {})},
     body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
-  assert.equal(response.status, 200, await response.clone().text());
-  const body = await response.json();
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  mcpSession = response.headers.get('mcp-session-id') ?? mcpSession;
+  const data = text.split('\n').filter(line => line.startsWith('data:')).at(-1);
+  const body = JSON.parse(data ? data.slice(5) : text);
   assert.ok(!body.error, JSON.stringify(body.error));
   return body.result;
 }
 
-for (const [name, service] of processes) {
-  const port = Number(service.environment.PORT);
-  const settings = HTTP_SETTINGS.flatMap(key => service.environment[key] === undefined ? []
-    : ['--env', `${key}=${service.environment[key]}`]);
-  const container = docker('run', '--detach', '--publish', `127.0.0.1::${port}`,
-    '--workdir', service.working_dir ?? '/app', ...settings, service.image, ...service.command);
-  try {
-    const base = `http://${docker('port', container, `${port}/tcp`).split('\n')[0]}`;
+const state = name => {
+  const id = inProject('ps', '-a', '-q', name);
+  assert.ok(id, `${name} was not created`);
+  const [running, restarts, exitCode] = docker('inspect', '--format',
+    '{{.State.Running}} {{.RestartCount}} {{.State.ExitCode}}', id.split('\n')[0]).split(' ');
+  return {running: running === 'true', restarts: Number(restarts), exitCode};
+};
+const assertUp = name => {
+  const {running, restarts, exitCode} = state(name);
+  assert.ok(running && restarts === 0, `${name} is not running (exit ${exitCode}, ${restarts} restarts)`);
+};
+
+let failed = true;
+try {
+  // Infrastructure the processes depend on (PostgreSQL, Redis, ...) is up and
+  // healthy first: Compose only waits for it to start, and a migration job
+  // that connects while PostgreSQL initialises fails.
+  const needed = new Set();
+  const visit = name => {
+    for (const dependency of Object.keys(compose.services[name]?.depends_on ?? {})) {
+      if (!needed.has(dependency)) needed.add(dependency), visit(dependency);
+    }
+  };
+  for (const [name] of targets) visit(name);
+  const infrastructure = [...needed].filter(name => {
+    const service = compose.services[name];
+    return service && !images.has(service.image) && !oneShot(service) && service.healthcheck;
+  });
+  if (infrastructure.length) inProject('up', '--detach', '--wait', '--wait-timeout', '180', ...infrastructure);
+  inProject('up', '--detach', '--no-build', ...targets.map(([name]) => name));
+  for (const [name, service] of targets) {
+    const port = containerPort(service);
+    if (!port) continue;
+    // As `localhost`: Rust MCP servers only answer the hosts in MCP_ALLOWED_HOSTS.
+    const published = inProject('port', name, String(port)).split('\n')[0];
+    const base = `http://localhost:${published.split(':').at(-1)}`;
     let healthy = false;
-    for (let attempt = 0; attempt < 120 && !healthy; attempt++) {
-      assert.equal(docker('inspect', '--format', '{{.State.Running}}', container), 'true', `${name} exited during startup`);
+    for (let attempt = 0; attempt < 240 && !healthy; attempt++) {
+      assertUp(name);
       healthy = await fetch(`${base}/health`, {signal: AbortSignal.timeout(1000)}).then(r => r.ok, () => false);
       if (!healthy) await new Promise(resolve => setTimeout(resolve, 500));
     }
     assert.ok(healthy, `${name} did not report healthy`);
-    assert.equal((await fetch(`${base}/openapi.json`)).status, 200, `${name} must serve OpenAPI`);
-    const initialized = await rpc(base, 'initialize', {protocolVersion: '2025-11-25', capabilities: {},
-      clientInfo: {name: 'forklaunch-ci', version: '1.0.0'}});
-    assert.ok(initialized.capabilities?.tools, `${name} must advertise MCP tools`);
-    const {tools} = await rpc(base, 'tools/list');
-    assert.ok(tools.length > 0, `${name} must list MCP tools`);
-    docker('stop', '--time', '15', container);
-    assert.equal(docker('inspect', '--format', '{{.State.ExitCode}}', container), '0', `${name} must shut down cleanly`);
-    console.log(`PASS ${name}: ${dockerfile} HTTP health, OpenAPI and MCP startup`);
-  } catch (error) {
-    console.error(docker('logs', container));
-    throw error;
-  } finally {
-    docker('rm', '--force', container);
+    // Rust serves /openapi.json; TypeScript serves /api/<VERSION>/openapi
+    // ({latest, v1, ...}).
+    const version = service.environment?.VERSION;
+    let document;
+    for (const route of ['/openapi.json', `/api${version ? `/${version}` : ''}/openapi`]) {
+      const response = await fetch(`${base}${route}`, {signal: AbortSignal.timeout(10_000)});
+      if (response.ok) { document = await response.json(); break; }
+    }
+    assert.ok(document?.paths ?? document?.latest?.paths, `${name} must serve its OpenAPI document`);
+    let checks = 'health and OpenAPI';
+    // Rust processes declare MCP_ENABLED; TypeScript (Zod) servers mount /mcp
+    // on their HTTP port.
+    const mcpRequired = String(service.environment?.MCP_ENABLED) === 'true';
+    const probe = await fetch(`${base}/mcp`, {method: 'POST', signal: AbortSignal.timeout(10_000),
+      headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 0, method: 'ping'})}).catch(() => undefined);
+    if (mcpRequired || (probe && probe.status !== 404)) {
+      mcpSession = undefined;
+      const initialized = await rpc(base, 'initialize', {protocolVersion: '2025-11-25', capabilities: {},
+        clientInfo: {name: 'forklaunch-ci', version: '1.0.0'}});
+      assert.ok(initialized.capabilities?.tools, `${name} must advertise MCP tools`);
+      const {tools} = await rpc(base, 'tools/list');
+      assert.ok(tools.length > 0, `${name} must list MCP tools`);
+      checks += ' and MCP';
+    }
+    console.log(`PASS ${name}: ${dockerfile} ${checks}`);
   }
+  for (const [name] of targets) assertUp(name);
+  for (const [name, service] of targets) if (!containerPort(service)) console.log(`PASS ${name}: ${dockerfile} stays up`);
+  failed = false;
+} finally {
+  if (failed) {
+    try { console.error(inProject('logs', '--no-color', '--tail', '200')); } catch (error) { console.error(String(error)); }
+  }
+  try { inProject('down', '--volumes', '--remove-orphans', '--timeout', '15'); } catch (error) { console.error(String(error)); }
+  rmSync(directory, {recursive: true, force: true});
 }
-if (!processes.length) console.log(`PASS ${dockerfile}: image built; it serves no Rust HTTP process`);

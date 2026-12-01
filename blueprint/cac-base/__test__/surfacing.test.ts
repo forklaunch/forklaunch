@@ -1,4 +1,5 @@
 import type { AuthCacheService } from '@forklaunch/blueprint-core';
+import type { Mock } from 'vitest';
 import { createSurfacePermissions, createSurfaceRoles } from '../surfacing';
 
 // universalSdk resolves the IAM SDK from a live OpenAPI spec over the
@@ -12,10 +13,12 @@ vi.mock('@forklaunch/universal-sdk', () => ({
   }))
 }));
 
+// The spies come back on their own: asserting on `authCacheService.<method>`
+// would reference an unbound method.
 function fakeAuthCacheService(
-  overrides: Partial<AuthCacheService> = {}
-): AuthCacheService {
-  return {
+  overrides: Partial<Record<keyof AuthCacheService, Mock>> = {}
+) {
+  const spies = {
     getCachedRoles: vi.fn(async () => null),
     setCachedRoles: vi.fn(async () => {}),
     getCachedPermissions: vi.fn(async () => null),
@@ -29,6 +32,7 @@ function fakeAuthCacheService(
     deleteCachedOrganizationRoles: vi.fn(async () => {}),
     ...overrides
   };
+  return { authCacheService: spies as unknown as AuthCacheService, spies };
 }
 
 const params = { iamUrl: 'http://iam.local', hmacSecretKey: 'secret' };
@@ -40,18 +44,18 @@ describe('createSurfacePermissions', () => {
   });
 
   it('returns an empty set and never touches the cache when sub is missing', async () => {
-    const authCacheService = fakeAuthCacheService();
+    const { authCacheService, spies } = fakeAuthCacheService();
     const surface = createSurfacePermissions({ authCacheService, ...params });
 
     const result = await surface({});
 
     expect(result).toEqual(new Set());
-    expect(authCacheService.getCachedPermissions).not.toHaveBeenCalled();
+    expect(spies.getCachedPermissions).not.toHaveBeenCalled();
   });
 
   it('returns cached permissions without calling IAM on a cache hit', async () => {
     const cached = new Set(['biller:view_denials']);
-    const authCacheService = fakeAuthCacheService({
+    const { authCacheService } = fakeAuthCacheService({
       getCachedPermissions: vi.fn(async () => cached)
     });
     const surface = createSurfacePermissions({ authCacheService, ...params });
@@ -67,14 +71,14 @@ describe('createSurfacePermissions', () => {
       code: 200,
       response: [{ slug: 'biller:view_denials' }]
     });
-    const authCacheService = fakeAuthCacheService();
+    const { authCacheService, spies } = fakeAuthCacheService();
     const surface = createSurfacePermissions({ authCacheService, ...params });
 
     const result = await surface({ sub: 'user-1' });
 
     expect(result).toEqual(new Set(['biller:view_denials']));
     expect(surfacePermissions).toHaveBeenCalledTimes(1);
-    expect(authCacheService.setCachedPermissions).toHaveBeenCalledWith(
+    expect(spies.setCachedPermissions).toHaveBeenCalledWith(
       'user-1',
       new Set(['biller:view_denials'])
     );
@@ -82,13 +86,13 @@ describe('createSurfacePermissions', () => {
 
   it('does not write to the cache when the IAM call fails', async () => {
     surfacePermissions.mockRejectedValue(new Error('iam unavailable'));
-    const authCacheService = fakeAuthCacheService();
+    const { authCacheService, spies } = fakeAuthCacheService();
     const surface = createSurfacePermissions({ authCacheService, ...params });
 
     const result = await surface({ sub: 'user-1' });
 
     expect(result).toEqual(new Set());
-    expect(authCacheService.setCachedPermissions).not.toHaveBeenCalled();
+    expect(spies.setCachedPermissions).not.toHaveBeenCalled();
   });
 });
 
@@ -100,7 +104,7 @@ describe('createSurfaceRoles', () => {
 
   it('returns cached roles without calling IAM on a cache hit', async () => {
     const cached = new Set(['coder']);
-    const authCacheService = fakeAuthCacheService({
+    const { authCacheService } = fakeAuthCacheService({
       getCachedRoles: vi.fn(async () => cached)
     });
     const surface = createSurfaceRoles({ authCacheService, ...params });
@@ -116,13 +120,13 @@ describe('createSurfaceRoles', () => {
       code: 200,
       response: [{ name: 'coder' }]
     });
-    const authCacheService = fakeAuthCacheService();
+    const { authCacheService, spies } = fakeAuthCacheService();
     const surface = createSurfaceRoles({ authCacheService, ...params });
 
     const result = await surface({ sub: 'user-1' });
 
     expect(result).toEqual(new Set(['coder']));
-    expect(authCacheService.setCachedRoles).toHaveBeenCalledWith(
+    expect(spies.setCachedRoles).toHaveBeenCalledWith(
       'user-1',
       new Set(['coder'])
     );
