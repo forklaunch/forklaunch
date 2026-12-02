@@ -1588,6 +1588,7 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
                 (3, RULE_UNBOUND_ORM_ACCESS, data),
                 (4, RULE_TENANT_FILTER_OFF, data),
                 (5, RULE_RAW_SQL, data),
+                (6, RULE_TENANT_FILTER_OFF, data),
                 (7, RULE_UNBOUND_ORM_ACCESS, data),
                 (7, RULE_BLANK_TENANT_WRITE, data),
                 (8, RULE_UNBOUND_FORK, TenancySeverity::Warning),
@@ -1612,7 +1613,7 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
         );
 
         let default = audit_tenancy(modules.path(), &TenancySeverities::default()).unwrap();
-        assert_eq!(default.findings.len(), 6);
+        assert_eq!(default.findings.len(), 7);
     }
 
     #[test]

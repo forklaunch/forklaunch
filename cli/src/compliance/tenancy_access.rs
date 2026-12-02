@@ -1703,11 +1703,6 @@ impl<'s> AccessVisitor<'s> {
             };
             match state {
                 Filters::Kept => {}
-                // The tenant filter is off but the query names the tenant
-                // itself, with a value: `{ organizationId: org }` fences it to
-                // that organization's rows. (`filters: false` also drops the
-                // other filters, so it stays a finding.)
-                Filters::TenantOff if self.names_bound_tenant(c, options_from) => {}
                 Filters::Off | Filters::TenantOff => self.report(
                     RULE_TENANT_FILTER_OFF,
                     TenancySeverity::Error,
@@ -1722,43 +1717,6 @@ impl<'s> AccessVisitor<'s> {
                 ),
             }
         }
-    }
-
-    /// Does a query's `where` (an object literal argument, or its `where`
-    /// key) name the tenant column with a value: not null, undefined, blank,
-    /// or an operator other than equality?
-    fn names_bound_tenant(&self, c: &CallExpression, from: usize) -> bool {
-        let bound = |value: &Expression| match peel(value) {
-            Expression::ObjectExpression(operators) => {
-                !operators.properties.is_empty()
-                    && operators.properties.iter().all(|p| match p {
-                        ObjectPropertyKind::ObjectProperty(p) => p
-                            .key
-                            .static_name()
-                            .is_some_and(|key| key == "$eq" || key == "$in"),
-                        ObjectPropertyKind::SpreadProperty(_) => false,
-                    })
-            }
-            other => !is_nullish(other) && !is_blank_string(other),
-        };
-        let names = |obj: &ObjectExpression| {
-            property(obj, &self.ctx.column)
-                .or_else(|| property(obj, &self.ctx.relation))
-                .is_some_and(bound)
-        };
-        c.arguments
-            .iter()
-            .skip(from)
-            .any(|argument| match argument.as_expression().map(peel) {
-                Some(Expression::ObjectExpression(obj)) => {
-                    names(obj)
-                        || matches!(
-                            property(obj, "where").map(peel),
-                            Some(Expression::ObjectExpression(inner)) if names(inner)
-                        )
-                }
-                _ => false,
-            })
     }
 
     /// The row an insert writes: a blank tenant, or (for an object written
@@ -1920,7 +1878,12 @@ impl<'s> AccessVisitor<'s> {
             return;
         }
         // A parameter or local of the same name is not the project's helper.
-        if self.scopes.iter().skip(1).any(|scope| scope.vars.contains_key(name)) {
+        if self
+            .scopes
+            .iter()
+            .skip(1)
+            .any(|scope| scope.vars.contains_key(name))
+        {
             return;
         }
         if self.is_sanctioned_helper(name) {
@@ -2555,10 +2518,7 @@ mod tests {
             .collect()
     }
 
-    /// The five probes that CLI 1.38 passed in silence, verbatim. Probe `d`
-    /// (line 6) names `organizationId` with a value while the tenant filter is
-    /// off: it reads one organization's rows by an explicit predicate, which
-    /// is no longer reported (see `a_tenant_filter_off_with_the_tenant_named`).
+    /// The five probes that CLI 1.38 passed in silence, verbatim.
     const PROBES: &str = r#"import { EntityManager, MikroORM } from '@mikro-orm/core';
 import { Patient } from '../../persistence/entities';
 export async function a_unboundFork(orm: MikroORM) { const em = orm.em.fork(); return em.find(Patient, {}); }
@@ -2576,6 +2536,7 @@ export async function e_write(orm: MikroORM) { const em = orm.em.fork(); const p
                 (3, RULE_UNBOUND_ORM_ACCESS),
                 (4, RULE_TENANT_FILTER_OFF),
                 (5, RULE_RAW_SQL),
+                (6, RULE_TENANT_FILTER_OFF),
                 (7, RULE_UNBOUND_ORM_ACCESS),
                 (7, RULE_BLANK_TENANT_WRITE),
             ]
@@ -3035,7 +2996,10 @@ async function f(em: EntityManager, tenantId: string, all: boolean) {
   await em.execute(bad, [tenantId]);
 }
 "#;
-        assert_eq!(lines(&scan_project(&[], &[], source)), vec![(6, RULE_RAW_SQL)]);
+        assert_eq!(
+            lines(&scan_project(&[], &[], source)),
+            vec![(6, RULE_RAW_SQL)]
+        );
     }
 
     #[test]
@@ -3196,28 +3160,29 @@ async function f(em: EntityManager, tenantId: string, extra: string | undefined)
     }
 
     #[test]
-    fn a_tenant_filter_off_with_the_tenant_named_is_not_a_crossing() {
+    fn a_tenant_filter_off_is_reported_even_when_the_where_names_the_tenant() {
         let source = r#"
 async function f(em: EntityManager, organizationId: string) {
   await em.find(Patient, { organizationId }, { filters: { tenant: false } });
-  await em.find(Patient, { organizationId: org.id, name: 'x' }, { filters: { tenant: false } });
-  await em.count(Patient, { organizationId: { $in: ids } }, { filters: { tenant: false } });
-  await em.find(Patient, { name: 'x' }, { filters: { tenant: false } });
-  await em.find(Patient, { organizationId: undefined }, { filters: { tenant: false } });
-  await em.find(Patient, { organizationId: { $ne: organizationId } }, { filters: { tenant: false } });
   await em.find(Patient, { organizationId }, { filters: false });
   await em.getRepository(Patient).find({ organizationId }, { filters: { tenant: false } });
+  // forklaunch-tenancy: allow reads one organization named by the verified caller
+  await em.find(Patient, { organizationId }, { filters: { tenant: false } });
+  await crossTenantEm(em, 'support').find(Patient, { organizationId }, { filters: false });
 }
 "#;
+        let found = scan_project(&[], &["crossTenantEm"], source);
         assert_eq!(
-            lines(&scan_project(&[], &[], source)),
+            lines(&found),
             vec![
-                (6, RULE_TENANT_FILTER_OFF),
-                (7, RULE_TENANT_FILTER_OFF),
-                (8, RULE_TENANT_FILTER_OFF),
-                (9, RULE_TENANT_FILTER_OFF),
+                (3, RULE_TENANT_FILTER_OFF),
+                (4, RULE_TENANT_FILTER_OFF),
+                (5, RULE_TENANT_FILTER_OFF),
             ]
         );
+        assert_eq!(found.1.len(), 1);
+        // Unlisted, the helper's result is not exempt.
+        assert_eq!(lines(&scan_project(&[], &[], source)).len(), 4);
     }
 
     #[test]
