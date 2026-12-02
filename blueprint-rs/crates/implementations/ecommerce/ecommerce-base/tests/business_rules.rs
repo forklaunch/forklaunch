@@ -516,6 +516,11 @@ async fn postgres_business_rules_tenants_encryption_and_audit() {
     assert_eq!(visible, 0);
     business_rules(Arc::clone(&a)).await;
     compliance::exercise(Arc::clone(&a)).await;
+    // customerId is pii: sealed at rest next to a blind index, never plaintext.
+    let (plaintext, indexed): (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE data->>'customerId' LIKE '%-owner'), count(*) FILTER (WHERE data ? 'customerIdIndex') FROM fl_ecommerce.records WHERE tenant_id=$1 AND kind='order'")
+        .bind(tenant_a.id()).fetch_one(&owner).await.unwrap();
+    assert_eq!(plaintext, 0);
+    assert!(indexed > 0);
     retention::exercise(Arc::clone(&a), tenant_a.clone()).await;
     let compliance_a = forklaunch_ecommerce_base::compliance::EcommerceComplianceService::new(
         Arc::clone(&a),

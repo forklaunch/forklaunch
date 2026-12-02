@@ -3,9 +3,9 @@
 use forklaunch_core::persistence::compliance::{
     ComplianceEntity, ComplianceField, ComplianceLevel, ComplianceMetadata,
 };
-/// The configured shipping address is classified PII but non-nullable. Therefore
-/// anonymization records its completion without clearing that required address,
-/// matching TypeScript. A delete policy removes the entire Order instead.
+/// The customer id and shipping address are classified PII. Anonymization clears
+/// the nullable customer id and records its completion without clearing the
+/// required address, matching TypeScript. A delete policy removes the Order.
 pub struct OrderCompliance;
 impl ComplianceMetadata for OrderCompliance {
     const ENTITY: &'static str = "Order";
@@ -16,10 +16,13 @@ impl ComplianceMetadata for OrderCompliance {
             level: ComplianceLevel::None,
             nullable: false,
         },
+        // Identifies a person: pii, sealed at rest with a blind index for
+        // lookups (TS: `compliance('pii', { queryable: true })`). Nullable, so
+        // retention anonymization clears it.
         ComplianceField {
             rust_name: "customer_id",
             storage_name: "customerId",
-            level: ComplianceLevel::None,
+            level: ComplianceLevel::Pii,
             nullable: true,
         },
         ComplianceField {

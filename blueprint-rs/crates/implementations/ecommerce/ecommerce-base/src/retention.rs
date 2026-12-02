@@ -7,13 +7,15 @@ use forklaunch_core::{
 };
 
 pub use crate::storage_compliance::OrderCompliance;
+/// The Order fields anonymization clears (classified and nullable).
+pub(crate) const ANONYMIZED_FIELDS: &[&str] = &["customerId"];
 pub(crate) fn validate(
     request: RetentionRequest<'_>,
     tenant: Option<&TenantContext>,
 ) -> FrameworkResult<()> {
     if tenant.is_none_or(|tenant| tenant.id() != request.tenant.id())
         || request.policy.entity() != "Order"
-        || !request.policy.anonymize_fields().is_empty()
+        || request.policy.anonymize_fields() != ANONYMIZED_FIELDS
         || !(1..=10_000).contains(&request.batch_size)
         || request.policy.cutoff() > request.now
     {
