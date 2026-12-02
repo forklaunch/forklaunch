@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/core",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "description": "forklaunch-js core package. Contains useful building blocks.",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -124,7 +124,7 @@
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "fastmcp": "^4.30.2",
-    "jose": "6.2.18",
+    "jose": "6.2.19",
     "openapi3-ts": "^4.6.2",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
@@ -138,7 +138,7 @@
     "@mikro-orm/libsql": "7.2.13",
     "@mikro-orm/migrations": "7.2.13",
     "@mikro-orm/postgresql": "7.2.13",
-    "@scalar/express-api-reference": "^0.10.43",
+    "@scalar/express-api-reference": "^0.10.44",
     "@types/cors": "^2.8.19",
     "@types/qs": "^6.15.1",
     "@types/uuid": "^11.0.0",

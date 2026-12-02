@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "ioredis": "^6.1.0",
-    "jose": "6.2.18",
+    "jose": "6.2.19",
     "testcontainers": "^12.2.2"
   },
   "devDependencies": {
