@@ -191,7 +191,8 @@ impl<S: BillingStore> StripeBillingService<S> {
     }
 }
 // Stripe uses Unix seconds. Match TS's four-digit RFC3339 application expiry
-// range; the provider URL's validity and configured cache TTL remain separate.
+// range, ending where Timestamp does (9999-12-30T22:00:00Z); the provider
+// URL's validity and configured cache TTL remain separate.
 #[allow(clippy::cast_possible_truncation)] // Integral/range checks precede the exact conversion.
 fn portal_expiry(created: &Value) -> BlueprintResult<Timestamp> {
     // JSON numbers with whole-valued decimal/exponent spellings have the same
@@ -264,7 +265,7 @@ mod tests {
         for (created, expires) in [
             (0_i64, "1970-01-01T00:05:00Z"),
             (1_700_000_000, "2023-11-14T22:18:20Z"),
-            (253_402_300_499, "9999-12-31T23:59:59Z"),
+            (253_402_206_900, "9999-12-30T22:00:00Z"),
         ] {
             assert_eq!(
                 crate::rfc3339(portal_expiry(&json!(created)).unwrap()),
@@ -286,6 +287,9 @@ mod tests {
             json!("1700000000"),
             json!(-1),
             json!(1.5),
+            // Past Timestamp::MAX, though still a four-digit year.
+            json!(253_402_206_901_i64),
+            json!(253_402_300_499_i64),
             json!(253_402_300_500_i64),
             json!(i64::MAX),
             json!(u64::MAX),

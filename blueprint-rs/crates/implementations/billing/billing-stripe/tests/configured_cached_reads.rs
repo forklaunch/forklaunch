@@ -393,11 +393,12 @@ async fn configured_cached_dates_match_actual_source_subset() {
                     "accepted" => {
                         let result = result.unwrap();
                         assert_eq!(
-                            result[field].as_str().unwrap(),
-                            forklaunch_core::common::utc::format_epoch_millis(
-                                case["epochMillis"].as_i64().unwrap()
+                            forklaunch_core::common::utc::parse_rfc3339(
+                                result[field].as_str().unwrap()
                             )
-                            .unwrap(),
+                            .unwrap()
+                            .epoch_millis(),
+                            case["epochMillis"].as_i64().unwrap(),
                             "{} {field}",
                             case["name"]
                         );

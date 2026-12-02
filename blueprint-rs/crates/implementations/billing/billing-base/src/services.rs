@@ -74,7 +74,7 @@ pub trait BillingStore: Send + Sync {
     ) -> impl Future<Output = BlueprintResult<Option<Value>>> + Send;
     /// Read the configured Checkout/`PaymentLink` cache DTO date subset without
     /// rewriting stored data. Generic reads remain unchanged. ISO/epoch values
-    /// use JS millisecond truncation within years -262143..=262142;
+    /// use JS millisecond truncation within years 0000..=9999;
     /// locale/offsetless date strings are explicitly unsupported.
     fn get_configured_cached(
         &self,

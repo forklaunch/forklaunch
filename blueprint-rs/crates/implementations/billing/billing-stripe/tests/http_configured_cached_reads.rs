@@ -198,8 +198,10 @@ async fn matrix(f: &Fixture) {
                     assert_eq!(response.status(), 200, "{field}/{input}");
                     let body: Value = response.json().await.unwrap();
                     assert_eq!(
-                        body[field].as_str().unwrap(),
-                        forklaunch_core::common::utc::format_epoch_millis(expected).unwrap()
+                        forklaunch_core::common::utc::parse_rfc3339(body[field].as_str().unwrap())
+                            .unwrap()
+                            .epoch_millis(),
+                        expected
                     );
                     assert_eq!(state.calls.lock().await.len(), 1);
                 } else {
