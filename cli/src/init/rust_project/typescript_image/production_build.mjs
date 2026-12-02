@@ -104,7 +104,7 @@ for (const process of config.processes) {
     const configFile = await existingFile(path.join(member.directory, 'dist/mikro-orm.config.js'));
     const imports = files.map((file, index) => `import { ${path.basename(file, '.js')} as Migration${index} } from ${JSON.stringify(path.join(migrationsDirectory, file))};`).join('\n');
     const migrations = files.map((file, index) => `{name:${JSON.stringify(path.basename(file, '.js'))},class:Migration${index}}`).join(',');
-    contents = `${imports}\nimport { MikroORM } from '@mikro-orm/core';\nimport config from ${JSON.stringify(configFile)};\nconst orm = await MikroORM.init({...config, migrations:{...config.migrations,migrationsList:[${migrations}]}});\ntry { await (orm.migrator ?? orm.getMigrator()).up(); } finally { await orm.close(true); }\n`;
+    contents = `${imports}\nimport { MikroORM } from '@mikro-orm/core';\nimport * as persistence from '@forklaunch/core/persistence';\nimport config from ${JSON.stringify(configFile)};\nconst orm = await MikroORM.init({...config, migrations:{...config.migrations,migrationsList:[${migrations}]}});\ntry { await (persistence.runMigrationsWithLock ?? (o => (o.migrator ?? o.getMigrator()).up()))(orm); } finally { await orm.close(true); }\n`;
   }
   await bundle({ stdin: { contents, resolveDir: member.directory, sourcefile: 'production-migrations.mjs', loader: 'js' } }, path.join(output, 'migrate.mjs'));
 }

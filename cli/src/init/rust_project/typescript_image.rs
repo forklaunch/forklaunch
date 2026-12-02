@@ -1965,6 +1965,9 @@ mod tests {
                 .contains(&json!("retention"))
         );
         assert!(PRODUCTION_BUILD_SOURCE.contains("retention: 'scripts/enforce-retention.js'"));
+        // Every component migrates at start; concurrent starters on a fresh
+        // database must serialise on the framework's advisory lock.
+        assert!(PRODUCTION_BUILD_SOURCE.contains("persistence.runMigrationsWithLock"));
 
         // The schedule runs `cd api && pnpm run retention:enforce`: inside the
         // image that script must start the bundle, not `pnpm tsx`.
