@@ -5,8 +5,8 @@
 //! reproduced here exactly, with no date library: four-digit years for
 //! 0..=9999 and a signed, at-least-four-digit year outside it (`+10000`,
 //! `-0001`), `T` and `Z`, and either exactly three fractional digits
-//! ([`Precision::Millis`]) or the shortest of none, three, six or nine
-//! ([`Precision::Auto`], what `chrono`'s serde implementation wrote).
+//! ([`Precision::Millis`](crate::utc::Precision::Millis)) or the shortest of none, three, six or nine
+//! ([`Precision::Auto`](crate::utc::Precision::Auto), what `chrono`'s serde implementation wrote).
 //!
 //! The representable range is the one those strings could always express:
 //! `-262143-01-01T00:00:00Z` through `+262142-12-31T23:59:59.999999999Z`.
