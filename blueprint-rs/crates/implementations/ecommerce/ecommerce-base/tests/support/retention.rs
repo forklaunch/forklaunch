@@ -138,6 +138,18 @@ pub async fn exercise<S: EcommerceStore + RetentionStore>(store: Arc<S>, tenant:
         1,
         "deleted order IDs must not retain stale markers"
     );
+    // The ecommerce stores count from createdAt only: a policy counting from
+    // another column is refused (reported as an error), never misapplied.
+    let counting_from = RetentionPolicy::counting_from::<OrderCompliance>(
+        cutoff,
+        RetentionAction::Delete,
+        "deletedAt",
+    )
+    .unwrap();
+    let refused = retention::enforce(store.as_ref(), &scope, &[counting_from], now, &options)
+        .await
+        .unwrap();
+    assert_eq!((refused.processed, refused.errors), (0, 1));
 }
 #[tokio::test]
 async fn memory_explicit_policy_required_address_markers_replay_and_tenant_binding() {
