@@ -50,7 +50,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "jest": "^30.5.2",
     "lint-staged": "^17.6.3",
     "oxlint": "^1.96.0",
@@ -66,7 +66,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.3.0",
+    "@forklaunch/core": "^4.4.0",
     "@forklaunch/express": "^2.2.2",
     "@forklaunch/hyper-express": "^2.2.2",
     "@forklaunch/universal-sdk": "^1.4.2",
