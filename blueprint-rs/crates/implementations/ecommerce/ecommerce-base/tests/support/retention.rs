@@ -29,9 +29,10 @@ pub async fn exercise<S: EcommerceStore + RetentionStore>(store: Arc<S>, tenant:
     let now = date("2028-01-01T00:00:00Z");
     let anon =
         RetentionPolicy::for_entity::<OrderCompliance>(cutoff, RetentionAction::Anonymize).unwrap();
-    assert!(
-        anon.anonymize_fields().is_empty(),
-        "required address must not be nulled"
+    assert_eq!(
+        anon.anonymize_fields(),
+        ["customerId"],
+        "the nullable pii customer id is cleared; the required address is not"
     );
     let options = EnforcementOptions {
         batch_size: 1,
@@ -92,6 +93,10 @@ pub async fn exercise<S: EcommerceStore + RetentionStore>(store: Arc<S>, tenant:
         unreachable!()
     };
     assert_eq!(order.shipping_address.name, "Compliance Person");
+    assert_eq!(
+        order.customer_id, None,
+        "anonymization clears the customer id"
+    );
     assert_eq!(
         order.updated_at.as_deref(),
         Some("2028-01-01T00:00:00.000Z")

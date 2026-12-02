@@ -195,15 +195,21 @@ queries use the corresponding indexed lookup paths.
 
 `forklaunch_ecommerce_base::compliance` provides tenant-scoped classified Order
 export and erasure. `OrderSubjectField::Id` preserves the configured TS default;
-select `CustomerId` explicitly for customer-scoped application policy. Exported
-shipping addresses remain opaque `ProtectedAddress` values (ordinary serialization
-emits `{}`). Explicit `deanon` requires an audit callback before disclosure.
+select `CustomerId` explicitly for customer-scoped application policy. Order and
+cart `customerId` is pii (TS `compliance('pii', { queryable: true })`): the
+PostgreSQL store seals it, bound to its record, next to a `customerIdIndex` blind
+index that customer lookups and `CustomerId` erasure compare; rows written before
+it was classified keep plaintext until their next write. Exported customer ids
+and shipping addresses remain opaque `ProtectedCustomerId` / `ProtectedAddress`
+values (ordinary serialization emits `{}`). Explicit `deanon` requires an audit
+callback before disclosure.
 PostgreSQL erasure audits and deletes matching orders atomically; unrelated carts,
 payments, provider receipts and other tenants are not removed.
 
 `retention::OrderCompliance` supplies metadata to the framework retention hooks.
-There is no default retention period. Required shipping addresses are non-nullable:
-anonymization keeps their value and records completion, matching the TS metadata.
+There is no default retention period. Anonymization clears the nullable customer
+id; required shipping addresses are non-nullable, so it keeps their value and
+records completion, matching the TS metadata.
 Deletion removes the order. The PostgreSQL adapter uses a tenant-scoped operation
 lease, bounded oldest-first batches and RLS-protected completion markers; dry runs
 count without mutation. Cutoffs are exclusive and cannot be in the future.

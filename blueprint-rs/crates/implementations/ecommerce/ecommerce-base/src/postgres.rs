@@ -1,14 +1,15 @@
 //! Tenant-bound `PostgreSQL` records. Order addresses are encrypted with the
 //! tenant key; plaintext address reads and their audit inserts commit together.
 use crate::store::{
-    EcommerceStore, Mutation, MutationResult, ProductPage, Query, Record, RecordKind, Selector,
-    apply_mutation, not_found, storage_error,
+    EcommerceStore, Field, Mutation, MutationResult, ProductPage, Query, Record, RecordKind,
+    Selector, apply_mutation, not_found, storage_error,
 };
 use forklaunch_core::domain::AuditContext;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_core::persistence::{
-    TenantContext, begin_tenant_transaction, encryption::FieldEncryptor,
+    TenantContext, begin_tenant_transaction,
+    encryption::{FieldEncryptor, is_encrypted_ciphertext},
 };
 use forklaunch_ecommerce_interface::events::OrderEvent;
 use serde_json::{Value, json};
@@ -28,6 +29,9 @@ pub use provider_bindings::{
 mod reconciliation;
 mod retention;
 mod webhook;
+
+/// JSON member holding the blind index of a sealed `customerId`.
+pub(crate) const CUSTOMER_ID_INDEX: &str = "customerIdIndex";
 
 #[derive(Clone)]
 pub struct PostgresEcommerceStore {
@@ -240,7 +244,72 @@ impl PostgresEcommerceStore {
                 .map_err(storage_error)?;
             data["shippingAddress"] = Value::String(ciphertext);
         }
+        if matches!(record.kind(), RecordKind::Order | RecordKind::Cart) {
+            self.seal_customer_id(record.id(), &mut data)?;
+        }
         Ok(data)
+    }
+    /// `customerId` is pii (TS: `compliance('pii', { queryable: true })`): it is
+    /// stored sealed, bound to its record like the address, next to a blind
+    /// index that equality lookups compare instead of the value.
+    fn seal_customer_id(&self, id: &str, data: &mut Value) -> BlueprintResult<()> {
+        let Some(customer) = data["customerId"].as_str().map(str::to_owned) else {
+            return Ok(());
+        };
+        let index = self.customer_index(&customer)?;
+        let envelope = json!({"recordId":id,"customerId":customer});
+        let ciphertext = self
+            .encryptor
+            .seal(&envelope.to_string(), self.tenant.id(), "[Customer id]")
+            .map_err(storage_error)?;
+        data["customerId"] = Value::String(ciphertext);
+        data[CUSTOMER_ID_INDEX] = Value::String(index);
+        Ok(())
+    }
+    /// Reverses [`Self::seal_customer_id`]. Rows written before `customerId`
+    /// was classified hold plaintext, which reads as is and is sealed on the
+    /// next write.
+    fn open_customer_id(&self, id: &str, data: &mut Value) -> BlueprintResult<()> {
+        if let Some(map) = data.as_object_mut() {
+            map.remove(CUSTOMER_ID_INDEX);
+        }
+        let Some(stored) = data["customerId"].as_str() else {
+            return Ok(());
+        };
+        if !is_encrypted_ciphertext(stored) {
+            return Ok(());
+        }
+        let plaintext = self
+            .encryptor
+            .decrypt(stored, self.tenant.id())
+            .map_err(storage_error)?;
+        let envelope: Value = serde_json::from_str(&plaintext).map_err(storage_error)?;
+        if envelope["recordId"].as_str() != Some(id) {
+            return Err(storage_error("customer identity mismatch"));
+        }
+        data["customerId"] = envelope["customerId"].clone();
+        Ok(())
+    }
+    fn customer_index(&self, customer: &str) -> BlueprintResult<String> {
+        self.encryptor
+            .blind_index(customer, self.tenant.id())
+            .map_err(storage_error)
+    }
+    /// Every blind index `customer` may be stored under (current and previous
+    /// keys), so a lookup still finds rows indexed before a key rotation.
+    pub(crate) fn customer_indexes(&self, customer: &str) -> BlueprintResult<Vec<String>> {
+        self.encryptor
+            .blind_indexes(customer, self.tenant.id())
+            .map_err(storage_error)
+    }
+    /// The JSON member and value an equality lookup compares: `customerId`
+    /// compares its blind index, every other field its stored value.
+    fn lookup(&self, field: Field, value: String) -> BlueprintResult<(&'static str, String)> {
+        if field == Field::CustomerId {
+            Ok((CUSTOMER_ID_INDEX, self.customer_index(&value)?))
+        } else {
+            Ok((field.as_str(), value))
+        }
     }
     async fn decode(
         &self,
@@ -269,6 +338,9 @@ impl PostgresEcommerceStore {
             sqlx::query("INSERT INTO fl_ecommerce.pii_read_audit(id,tenant_id,record_id,actor_id,correlation_id,operation) VALUES($1::uuid,$2,$3,$4,$5,$6)")
                 .bind(uuid::Uuid::new_v4().to_string()).bind(self.tenant.id()).bind(id).bind(&self.audit.actor_id)
                 .bind(&self.audit.correlation_id).bind(operation).execute(&mut **tx).await.map_err(storage_error)?;
+        }
+        if matches!(kind, RecordKind::Order | RecordKind::Cart) {
+            self.open_customer_id(id, &mut data)?;
         }
         Record::from_data(kind, data)
     }
@@ -309,13 +381,26 @@ impl EcommerceStore for PostgresEcommerceStore {
     }
     async fn find(&self, query: Query) -> BlueprintResult<Vec<Record>> {
         let mut tx = self.transaction().await?;
-        let (field, value) = query.equals.map_or((None, None), |(field, value)| {
-            (Some(field.as_str()), Some(value))
-        });
-        let (many_field, many_values) =
-            query.equals_many.map_or((None, None), |(field, values)| {
-                (Some(field.as_str()), Some(values))
-            });
+        let (field, value) = match query.equals {
+            Some((field, value)) => {
+                let (field, value) = self.lookup(field, value)?;
+                (Some(field), Some(value))
+            }
+            None => (None, None),
+        };
+        let (many_field, many_values) = match query.equals_many {
+            Some((field, values)) => {
+                let mut name = field.as_str();
+                let mut compared = Vec::with_capacity(values.len());
+                for value in values {
+                    let (field, value) = self.lookup(field, value)?;
+                    name = field;
+                    compared.push(value);
+                }
+                (Some(name), Some(compared))
+            }
+            None => (None, None),
+        };
         let rows:Vec<(String,sqlx::types::Json<Value>)>=sqlx::query_as(
             "SELECT id,data FROM fl_ecommerce.records WHERE tenant_id=$1 AND kind=$2 AND ($3::text[] IS NULL OR cardinality($3)=0 OR id=ANY($3)) AND ($4::text IS NULL OR data->>$4::text=$5::text) AND ($6::text IS NULL OR $6='' OR data->>'title' ILIKE '%'||$6||'%') AND ($7::text IS NULL OR data->>$7::text=ANY($8::text[])) ORDER BY id")
             .bind(self.tenant.id()).bind(query.kind.as_str()).bind(query.ids).bind(field).bind(value).bind(query.title).bind(many_field).bind(many_values)
@@ -409,10 +494,11 @@ impl EcommerceStore for PostgresEcommerceStore {
         mutation: Mutation,
     ) -> BlueprintResult<MutationResult> {
         selector.validate_unique()?;
+        let (field, value) = self.lookup(selector.field, selector.value)?;
         let mut tx = self.transaction().await?;
         let row:Option<(String,sqlx::types::Json<Value>)>=sqlx::query_as(
             "SELECT id,data FROM fl_ecommerce.records WHERE tenant_id=$1 AND kind=$2 AND data->>$3::text=$4 LIMIT 1 FOR UPDATE")
-            .bind(self.tenant.id()).bind(selector.kind.as_str()).bind(selector.field.as_str()).bind(selector.value)
+            .bind(self.tenant.id()).bind(selector.kind.as_str()).bind(field).bind(value)
             .fetch_optional(&mut *tx).await.map_err(storage_error)?;
         let (id, data) = row.ok_or_else(|| not_found(selector.kind))?;
         let record = self
@@ -458,9 +544,10 @@ impl EcommerceStore for PostgresEcommerceStore {
         Ok(result)
     }
     async fn delete(&self, selector: Selector) -> BlueprintResult<()> {
+        let (field, value) = self.lookup(selector.field, selector.value)?;
         let mut tx = self.transaction().await?;
         sqlx::query("DELETE FROM fl_ecommerce.records WHERE tenant_id=$1 AND kind=$2 AND data->>$3::text=$4")
-            .bind(self.tenant.id()).bind(selector.kind.as_str()).bind(selector.field.as_str()).bind(selector.value)
+            .bind(self.tenant.id()).bind(selector.kind.as_str()).bind(field).bind(value)
             .execute(&mut *tx).await.map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)
     }

@@ -11,7 +11,9 @@ function expectOk<T extends { code: number; response: unknown }>(
   result: T
 ): Extract<T, { code: 200 }> {
   if (result.code !== 200) {
-    throw new Error(`expected 200, got ${result.code}: ${JSON.stringify(result.response)}`);
+    throw new Error(
+      `expected 200, got ${result.code}: ${JSON.stringify(result.response)}`
+    );
   }
   return result as Extract<T, { code: 200 }>;
 }
@@ -46,23 +48,16 @@ afterAll(async () => {
 
 describe('Purchase Loop E2E Test with PostgreSQL Container', () => {
   it('completes the full purchase loop and rejects an illegal transition', async () => {
-    const { importCatalogRoute } = await import(
-      '../api/routes/catalogImport.routes'
-    );
-    const { getProductByHandleRoute } = await import(
-      '../api/routes/product.routes'
-    );
-    const { listVariantsByProductRoute } = await import(
-      '../api/routes/variant.routes'
-    );
-    const { createCartRoute, addCartItemRoute } = await import(
-      '../api/routes/cart.routes'
-    );
-    const {
-      createOrderRoute,
-      transitionOrderRoute,
-      getOrderRoute
-    } = await import('../api/routes/order.routes');
+    const { importCatalogRoute } =
+      await import('../api/routes/catalogImport.routes');
+    const { getProductByHandleRoute } =
+      await import('../api/routes/product.routes');
+    const { listVariantsByProductRoute } =
+      await import('../api/routes/variant.routes');
+    const { createCartRoute, addCartItemRoute } =
+      await import('../api/routes/cart.routes');
+    const { createOrderRoute, transitionOrderRoute, getOrderRoute } =
+      await import('../api/routes/order.routes');
 
     const externalId = `e2e-${randomUUID()}`;
     const handle = `e2e-product-${externalId}`;
@@ -127,6 +122,26 @@ describe('Purchase Loop E2E Test with PostgreSQL Container', () => {
       })
     );
     const cartId = cartResponse.response.id;
+    // customerId is pii (encrypted at rest); the DTO still carries the plaintext.
+    expect(cartResponse.response.customerId).toBe('e2e-customer-1');
+    const [storedCart] = await setup
+      .orm!.em.getConnection()
+      .execute<{ customer_id: string }[]>(
+        'select customer_id from cart where id = ?',
+        [cartId]
+      );
+    expect(storedCart.customer_id).not.toContain('e2e-customer-1');
+    // Queryable: a customer's carts are still found by plain value.
+    const { withEncryptionContext } =
+      await import('@forklaunch/core/persistence');
+    const { Cart } = await import('../persistence/entities/cart.entity');
+    const { STORE_ENCRYPTION_TENANT } =
+      await import('../domain/utils/storeEncryptionTenant.util');
+    const customerCarts = await withEncryptionContext(
+      STORE_ENCRYPTION_TENANT,
+      () => setup.orm!.em.fork().find(Cart, { customerId: 'e2e-customer-1' })
+    );
+    expect(customerCarts.map((cart) => cart.id)).toEqual([cartId]);
 
     const addItemBody = { cartId, variantId, quantity: 2 };
     const addItemResponse = await addCartItemRoute.sdk.addCartItem({
@@ -158,7 +173,9 @@ describe('Purchase Loop E2E Test with PostgreSQL Container', () => {
     const orderResponse = expectOk(
       await createOrderRoute.sdk.createOrder({
         body: createOrderBody,
-        headers: { authorization: signTestRequest('POST', '/', createOrderBody) }
+        headers: {
+          authorization: signTestRequest('POST', '/', createOrderBody)
+        }
       })
     );
     expect(orderResponse.response.status).toBe('pending');
