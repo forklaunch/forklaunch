@@ -89,9 +89,39 @@ export const RetentionAction = {
 export type RetentionAction =
   (typeof RetentionAction)[keyof typeof RetentionAction];
 
-export interface RetentionPolicy {
+/**
+ * How long a row is kept, and what happens to it after that.
+ *
+ * The duration counts from `createdAt` unless `from` names another date
+ * property. Counting from a lifecycle date expresses "keep while active":
+ *
+ * ```ts
+ * retention: {
+ *   duration: RetentionDuration.days(30),
+ *   action: 'delete',
+ *   from: 'deletedAt' // due 30 days after the account is closed
+ * }
+ * ```
+ *
+ * A row whose `from` property is null is never due, so an open account (one
+ * with no `deletedAt`) is never deleted or anonymized by retention.
+ */
+export interface RetentionPolicy<TField extends string = string> {
+  /** ISO 8601 duration, e.g. `P30D`, `P7Y` (see {@link RetentionDuration}). */
   duration: string;
   action: RetentionAction;
+  /**
+   * Date property the duration counts from. Defaults to `createdAt`.
+   * Rows where this property is null are never due.
+   */
+  from?: TField;
+}
+
+/** The property a retention policy counts from (`createdAt` by default). */
+export const DEFAULT_RETENTION_FROM = 'createdAt';
+
+export function retentionFrom(policy: RetentionPolicy): string {
+  return policy.from ?? DEFAULT_RETENTION_FROM;
 }
 
 export const RetentionDuration = {

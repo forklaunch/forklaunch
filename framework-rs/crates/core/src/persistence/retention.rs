@@ -21,12 +21,19 @@ pub enum RetentionAction {
 }
 
 /// An application-resolved policy. The cutoff is exclusive, matching TS `$lt`.
+///
+/// The cutoff applies to the row's creation time unless the policy counts
+/// from another column ([`RetentionPolicy::counting_from`], TS `from`): for
+/// example `deleted_at`, so an account is kept while it is open and is due
+/// only once it has been closed for the retention period. A row whose
+/// counted-from column is NULL is never due.
 #[derive(Debug, Clone)]
 pub struct RetentionPolicy {
     entity: &'static str,
     cutoff: SystemTime,
     action: RetentionAction,
     fields: Vec<&'static str>,
+    counts_from: Option<&'static str>,
 }
 
 impl RetentionPolicy {
@@ -56,7 +63,40 @@ impl RetentionPolicy {
                 .filter(|field| field.can_anonymize())
                 .map(|field| field.storage_name)
                 .collect(),
+            counts_from: None,
         })
+    }
+
+    /// Like [`RetentionPolicy::for_entity`], but the cutoff applies to the
+    /// storage column `counts_from` (for example `deleted_at` or `closed_at`)
+    /// instead of the creation time. Rows where that column is NULL are never
+    /// due, so "keep while active, remove N days after closing" is expressible
+    /// without touching active rows. Mirrors TS `retention.from`.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata (as `for_entity`), an empty or unsafe column
+    /// name, and a column the entity classifies as pii/phi/pci: those hold
+    /// ciphertext, which cannot be compared with a cutoff.
+    pub fn counting_from<T: ComplianceMetadata>(
+        cutoff: SystemTime,
+        action: RetentionAction,
+        counts_from: &'static str,
+    ) -> FrameworkResult<Self> {
+        let mut policy = Self::for_entity::<T>(cutoff, action)?;
+        let safe = !counts_from.is_empty()
+            && counts_from.len() <= 63
+            && counts_from.bytes().enumerate().all(|(i, b)| {
+                b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
+            });
+        let classified = T::FIELDS.iter().any(|field| {
+            field.storage_name == counts_from
+                && !matches!(field.level, super::compliance::ComplianceLevel::None)
+        });
+        if !safe || classified {
+            return Err(invalid("Invalid retention counts-from column"));
+        }
+        policy.counts_from = Some(counts_from);
+        Ok(policy)
     }
 
     #[must_use]
@@ -77,11 +117,30 @@ impl RetentionPolicy {
     pub fn anonymize_fields(&self) -> &[&'static str] {
         &self.fields
     }
+    /// The storage column the cutoff applies to when it is not the creation
+    /// time; `None` counts from creation.
+    #[must_use]
+    pub const fn counts_from(&self) -> Option<&'static str> {
+        self.counts_from
+    }
     /// Adapters apply this predicate in storage and recheck it atomically when
     /// writing. Anonymized records remain eligible for a later delete policy.
+    /// For a policy built with [`RetentionPolicy::counting_from`], pass the
+    /// counted-from column's value to [`RetentionPolicy::eligible_from`].
     #[must_use]
     pub fn eligible(&self, created_at: SystemTime, already_anonymized: bool) -> bool {
         created_at < self.cutoff && (self.action == RetentionAction::Delete || !already_anonymized)
+    }
+    /// The predicate for the date the policy counts from (creation time, or
+    /// the [`counts_from`](RetentionPolicy::counts_from) column). `None` (a
+    /// NULL column, e.g. an account that is still open) is never due.
+    #[must_use]
+    pub fn eligible_from(
+        &self,
+        counted_from: Option<SystemTime>,
+        already_anonymized: bool,
+    ) -> bool {
+        counted_from.is_some_and(|at| self.eligible(at, already_anonymized))
     }
 }
 

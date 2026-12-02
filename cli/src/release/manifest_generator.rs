@@ -234,6 +234,10 @@ pub(crate) struct ReleaseEntityCompliance {
 pub(crate) struct ReleaseRetentionConfig {
     pub duration: String,
     pub action: String,
+    /// Date property the duration counts from when it is not `createdAt`.
+    /// Additive: omitted for the default, and older manifests still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1258,6 +1262,7 @@ fn release_compliance_entities(
                 .map(|r| ReleaseRetentionConfig {
                     duration: r.duration.clone(),
                     action: r.action.clone(),
+                    from: r.from.clone(),
                 });
             ReleaseEntityCompliance {
                 name: key.entity,
@@ -1495,6 +1500,7 @@ mod tests {
             RetentionInfo {
                 duration: "P7Y".to_string(),
                 action: "anonymize".to_string(),
+                from: None,
             },
         );
 
