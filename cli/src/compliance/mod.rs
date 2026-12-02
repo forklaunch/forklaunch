@@ -4,6 +4,7 @@ use clap::{ArgMatches, Command};
 use crate::{CliCommand, core::command::command};
 
 pub(crate) mod audit;
+mod better_auth_context;
 pub(crate) mod checks;
 mod config;
 pub(crate) mod deps;
