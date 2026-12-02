@@ -257,22 +257,41 @@ export class StripeWebhookService<
         break;
       }
 
-      case 'checkout.session.expired': {
-        await this.checkoutSessionService.handleCheckoutFailure({
-          id: event.data.object.id
-        });
-        break;
-      }
-
+      case 'checkout.session.expired':
       case 'checkout.session.completed': {
-        await this.checkoutSessionService.handleCheckoutSuccess({
-          id: event.data.object.id
-        });
+        // Stripe names the session by its cs_ id; ours is keyed by a local id.
+        // A session this service did not create (a payment link's, the
+        // Dashboard's, the app's own) is not ours to settle.
+        const localId = await this.checkoutSessionService.localIdFor(
+          event.data.object.id
+        );
+        if (!localId) {
+          this.openTelemetryCollector.info(
+            `${event.type}: checkout session ${event.data.object.id} was not created by this service; skipped`
+          );
+          break;
+        }
+        if (event.type === 'checkout.session.completed') {
+          await this.checkoutSessionService.handleCheckoutSuccess({
+            id: localId
+          });
+        } else {
+          await this.checkoutSessionService.handleCheckoutFailure({
+            id: localId
+          });
+        }
         break;
       }
 
       case 'payment_link.created':
         {
+          // links made through this service are already stored: this event
+          // is Stripe echoing our own create, and storing it again duplicates it
+          if (
+            await this.paymentLinkService.localIdFor(event.data.object.id)
+          ) {
+            break;
+          }
           await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
             {
               id: event.data.object.id,
@@ -291,8 +310,17 @@ export class StripeWebhookService<
         break;
 
       case 'payment_link.updated': {
+        const localId = await this.paymentLinkService.localIdFor(
+          event.data.object.id
+        );
+        if (!localId) {
+          this.openTelemetryCollector.info(
+            `payment_link.updated: payment link ${event.data.object.id} was not created by this service; skipped`
+          );
+          break;
+        }
         await this.paymentLinkService.basePaymentLinkService.updatePaymentLink({
-          id: event.data.object.id,
+          id: localId,
           amount:
             event.data.object.line_items?.data.reduce<number>(
               (total, item) => total + item.amount_total,

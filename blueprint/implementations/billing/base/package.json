@@ -68,6 +68,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@mikro-orm/sqlite": "7.2.13",
     "depcheck": "^1.4.7",
     "prettier": "^3.10.1",
     "typedoc": "^0.28.20",
