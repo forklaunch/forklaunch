@@ -383,3 +383,51 @@ fn dry_run_counter_overflow_is_an_error() {
         .is_err()
     );
 }
+#[test]
+fn counting_from_a_lifecycle_column_never_selects_null_rows() {
+    let policy =
+        RetentionPolicy::counting_from::<Contact>(at(10), RetentionAction::Delete, "deleted_at")
+            .unwrap();
+    assert_eq!(policy.counts_from(), Some("deleted_at"));
+    // Open (NULL) rows are never due, whatever their age.
+    assert!(!policy.eligible_from(None, false));
+    // Closed before the cutoff: due. Closed at or after it: not yet.
+    assert!(policy.eligible_from(Some(at(9)), false));
+    assert!(!policy.eligible_from(Some(at(10)), false));
+    // Anonymize keeps its marker rule.
+    let anonymize =
+        RetentionPolicy::counting_from::<Contact>(at(10), RetentionAction::Anonymize, "deleted_at")
+            .unwrap();
+    assert!(anonymize.eligible_from(Some(at(1)), false));
+    assert!(!anonymize.eligible_from(Some(at(1)), true));
+}
+#[test]
+fn default_policy_still_counts_from_creation() {
+    let policy = policy(RetentionAction::Delete);
+    assert_eq!(policy.counts_from(), None);
+    assert!(policy.eligible(at(9), false));
+    assert!(policy.eligible_from(Some(at(9)), false));
+    assert!(!policy.eligible(at(10), false));
+}
+#[test]
+fn counting_from_rejects_encrypted_or_unsafe_columns() {
+    for column in [
+        "email_address",
+        "required_diagnosis",
+        "",
+        "deleted at",
+        "1x",
+        "a\"b",
+    ] {
+        assert!(
+            RetentionPolicy::counting_from::<Contact>(at(10), RetentionAction::Delete, column)
+                .is_err(),
+            "{column:?} must be rejected"
+        );
+    }
+    // Unclassified columns are plaintext and can be compared.
+    assert!(
+        RetentionPolicy::counting_from::<Contact>(at(10), RetentionAction::Delete, "public_note")
+            .is_ok()
+    );
+}

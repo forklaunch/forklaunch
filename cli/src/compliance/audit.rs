@@ -1049,6 +1049,7 @@ fn build_entity_reports(
             let retention = retention_policies.get(&key).map(|r| RetentionReport {
                 duration: r.duration.clone(),
                 action: r.action.clone(),
+                from: r.from.clone(),
             });
             EntityReport {
                 module: Some(key.module),
@@ -1274,6 +1275,11 @@ pub(crate) struct EntityReport {
 pub(crate) struct RetentionReport {
     duration: String,
     action: String,
+    /// The date the duration counts from, when it is not `createdAt` (e.g.
+    /// `deletedAt`: kept while active, removed after closing). Omitted for the
+    /// default, so reports for createdAt policies are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1542,5 +1548,65 @@ mod dimension_score_tests {
         assert_eq!(js_round(-0.5), 0.0);
         assert_eq!(js_round(2.5), 3.0);
         assert_eq!(js_round(-2.5), -2.0);
+    }
+}
+
+#[cfg(test)]
+mod retention_from_tests {
+    use std::fs::{create_dir_all, write};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// An entity that keeps rows while active and removes them after closing
+    /// (`retention.from`) declares retention: the field inventory carries the
+    /// policy, which is what the report card's `audit-entity-without-retention`
+    /// check reads, so the entity no longer counts as having none.
+    #[test]
+    fn inventory_reports_retention_counted_from_another_field() {
+        let temp = TempDir::new().unwrap();
+        let entities = temp.path().join("iam").join("persistence").join("entities");
+        create_dir_all(&entities).unwrap();
+        write(
+            entities.join("user.entity.ts"),
+            r#"
+            export const User = defineComplianceEntity({
+                name: 'User',
+                retention: { duration: RetentionDuration.days(30), action: 'delete', from: 'deletedAt' },
+                properties: {
+                    ...sqlBaseProperties,
+                    email: fp.string().unique().compliance('pii'),
+                    deletedAt: fp.datetime().nullable().compliance('none')
+                }
+            });
+            export const Session = defineComplianceEntity({
+                name: 'Session',
+                retention: { duration: 'P90D', action: 'delete' },
+                properties: { ...sqlBaseProperties, ip: fp.string().compliance('pii') }
+            });
+            "#,
+        )
+        .unwrap();
+
+        let inventory = scan_field_inventory(temp.path()).unwrap();
+        let json = serde_json::to_value(&inventory).unwrap();
+        let by_name = |name: &str| {
+            json.as_array()
+                .unwrap()
+                .iter()
+                .find(|entity| entity["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            by_name("User")["retention"],
+            serde_json::json!({ "duration": "P30D", "action": "delete", "from": "deletedAt" })
+        );
+        // The default (createdAt) policy serializes exactly as before.
+        assert_eq!(
+            by_name("Session")["retention"],
+            serde_json::json!({ "duration": "P90D", "action": "delete" })
+        );
     }
 }

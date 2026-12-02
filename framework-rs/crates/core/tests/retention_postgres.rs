@@ -66,3 +66,54 @@ fn postgres_retention_is_bounded_audited_tenant_scoped_and_retryable() {
  let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM contacts").fetch_one(&owner).await.unwrap();assert_eq!(remaining,2);pool.close().await;owner.close().await;
  });
 }
+#[test]
+#[ignore = "requires owned disposable retention_proof PostgreSQL database"]
+fn postgres_retention_counting_from_a_lifecycle_column_skips_open_rows() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let url = std::env::var("RETENTION_TEST_DATABASE_URL").unwrap();
+        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        assert_eq!(options.get_database(), Some("retention_proof"));
+        assert_eq!(options.get_host(), "127.0.0.1");
+        let owner = sqlx::PgPool::connect(&url).await.unwrap();
+        // Rows 1-2 are open (deleted_at NULL) and as old as can be; 3 was closed
+        // long ago; 4 was closed at the cutoff; 5 recently; tenant b is out of scope.
+        sqlx::raw_sql("CREATE TABLE accounts(tenant text,id int,created_at timestamptz NOT NULL,deleted_at timestamptz,anonymized_at timestamptz,email text,required text NOT NULL,public text,PRIMARY KEY(tenant,id));INSERT INTO accounts VALUES('a',1,to_timestamp(1),NULL,NULL,'open-1','retain','public'),('a',2,to_timestamp(2),NULL,NULL,'open-2','retain','public'),('a',3,to_timestamp(15),to_timestamp(5),NULL,'closed-long-ago','retain','public'),('a',4,to_timestamp(1),to_timestamp(10),NULL,'closed-at-cutoff','retain','public'),('a',5,to_timestamp(1),to_timestamp(18),NULL,'closed-recently','retain','public'),('b',1,to_timestamp(1),to_timestamp(1),NULL,'other-tenant','retain','public');").execute(&owner).await.unwrap();
+        let store = PostgresRetentionStore::new::<Contact>(
+            owner.clone(),
+            RetentionColumns {
+                table: "accounts".into(),
+                tenant: "tenant".into(),
+                id: "id".into(),
+                created_at: "created_at".into(),
+                anonymized_at: "anonymized_at".into(),
+            },
+            Arc::new(Audit::default()),
+        )
+        .unwrap();
+        let tenant = TenantContext::new("a").unwrap();
+        let cutoff = UNIX_EPOCH + Duration::from_secs(10);
+        let now = UNIX_EPOCH + Duration::from_secs(20);
+        // Counting from creation would take the open accounts too.
+        let by_created = RetentionPolicy::for_entity::<Contact>(cutoff, RetentionAction::Delete).unwrap();
+        let request = RetentionRequest { tenant: &tenant, policy: &by_created, now, batch_size: 10 };
+        assert_eq!(store.count(request).await.unwrap(), 4);
+        // Counting from deleted_at takes only the account closed before the cutoff.
+        let anonymize = RetentionPolicy::counting_from::<Contact>(cutoff, RetentionAction::Anonymize, "deleted_at").unwrap();
+        let request = RetentionRequest { policy: &anonymize, ..request };
+        assert_eq!(store.count(request).await.unwrap(), 1);
+        assert_eq!(store.apply_batch(request).await.unwrap(), 1);
+        assert_eq!(store.apply_batch(request).await.unwrap(), 0);
+        let cleared: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE tenant='a' AND id=3").fetch_one(&owner).await.unwrap();
+        assert_eq!(cleared, None);
+        let delete = RetentionPolicy::counting_from::<Contact>(cutoff, RetentionAction::Delete, "deleted_at").unwrap();
+        let request = RetentionRequest { policy: &delete, ..request };
+        assert_eq!(store.apply_batch(request).await.unwrap(), 1);
+        assert_eq!(store.apply_batch(request).await.unwrap(), 0);
+        let left: Vec<String> = sqlx::query_scalar("SELECT email FROM accounts ORDER BY tenant,id").fetch_all(&owner).await.unwrap();
+        assert_eq!(left, ["open-1", "open-2", "closed-at-cutoff", "closed-recently", "other-tenant"]);
+        // A counts-from column the store nulls or controls is refused.
+        let bad = RetentionPolicy::counting_from::<Contact>(cutoff, RetentionAction::Delete, "anonymized_at").unwrap();
+        assert!(store.count(RetentionRequest { policy: &bad, ..request }).await.is_err());
+        owner.close().await;
+    });
+}

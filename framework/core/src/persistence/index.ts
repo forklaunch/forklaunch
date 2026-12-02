@@ -10,6 +10,8 @@ export {
   type RetentionAction as RetentionActionType,
   type RetentionPolicy,
   RetentionDuration,
+  DEFAULT_RETENTION_FROM,
+  retentionFrom,
   parseDuration,
   subtractDuration,
   type ParsedDuration,

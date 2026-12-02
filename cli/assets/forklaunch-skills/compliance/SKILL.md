@@ -928,6 +928,43 @@ export const Account = defineComplianceEntity({
 });
 ```
 
+### Counting from another date (`from`)
+
+By default the duration counts from `createdAt`. For data that must be kept
+while it is in use (accounts, second factors, memberships), count from a
+lifecycle date instead with `from`:
+
+```typescript
+export const User = defineComplianceEntity({
+  name: 'User',
+  // Kept while the account is open; deleted 30 days after it is closed.
+  retention: {
+    duration: RetentionDuration.days(30),
+    action: 'delete',
+    from: 'deletedAt'
+  },
+  properties: {
+    ...sqlBaseProperties,
+    email: fp.string().unique().compliance('pii'),
+    deletedAt: fp.datetime().nullable().compliance('none')
+  }
+});
+```
+
+- A row whose `from` date is **null is never due**: open accounts are never
+  deleted or anonymized, however old they are.
+- `from` must name a date property of the entity (a typo is a type error),
+  classified `compliance('none')` (encrypted values can't be compared with a
+  cutoff), and not a relation. These are checked at boot.
+- Close an account by setting `deletedAt` (or your own `closedAt` /
+  `lastActiveAt`); the scheduled retention job removes it once the duration
+  has passed. Deleting the row immediately still works too.
+- `RetentionService` filters on `from IS NOT NULL AND from < now - duration`
+  and processes oldest-`from` first. `createdAt` policies are unchanged.
+- Rust (`framework-rs`): `RetentionPolicy::counting_from::<T>(cutoff, action,
+  "deleted_at")`, same NULL-is-never-due rule; the Postgres adapter selects on
+  that column.
+
 ### Duration Helpers
 
 - `RetentionDuration.years(3)` → `'P3Y'`
@@ -955,7 +992,7 @@ Minimum duration is 1 day. Invalid or sub-day durations are rejected at boot.
 
 ### Audit
 
-Entities with PII but no retention policy are flagged as medium-severity findings in the CLI audit and platform risk scoring.
+Entities with PII but no retention policy are flagged as medium-severity findings in the CLI audit and platform risk scoring. A policy with `from` counts as a declared policy (the audit's JSON reports it as `retention: { duration, action, from }`).
 
 ## CLI Audit Command
 

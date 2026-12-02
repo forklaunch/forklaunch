@@ -6,6 +6,7 @@ import {
   getAllRetentionPolicies,
   getEntityComplianceFields,
   parseDuration,
+  retentionFrom,
   subtractDuration,
   type RetentionPolicy
 } from '../persistence/complianceTypes';
@@ -22,8 +23,8 @@ export interface EnforcementOptions {
    *
    * Retention reads and rewrites PII columns, and every one of those is
    * encrypted under its row's tenant. An unbound pass anonymises with a key
-   * nothing was written with: the `$lt` cutoff on `createdAt` still matches
-   * (that column is plaintext), but hydrating the row's encrypted fields
+   * nothing was written with: the `$lt` cutoff on `createdAt` (or the
+   * policy's `from` date) still matches (that column is plaintext), but hydrating the row's encrypted fields
    * fails, the entity is counted as an error and skipped — so retention
    * quietly stops enforcing on exactly the data it exists to age out.
    *
@@ -215,8 +216,14 @@ export class RetentionService<
       }
     }
 
+    // The duration counts from `policy.from` (createdAt by default). A row
+    // whose `from` is null is not due: with `from: 'deletedAt'` an open
+    // account is never touched, however old it is. `$lt` alone already
+    // excludes NULL in SQL; `$ne: null` states it, and keeps it true for
+    // stores where null compares below a date.
+    const from = retentionFrom(policy);
     const filter: Record<string, unknown> = {
-      createdAt: { $lt: cutoff }
+      [from]: { $ne: null, $lt: cutoff }
     };
     if (policy.action === 'anonymize') {
       filter['retentionAnonymizedAt'] = null;
@@ -230,6 +237,7 @@ export class RetentionService<
         this.otel.info('[RetentionService] Dry run — would process', {
           entityName,
           action: policy.action,
+          from,
           count
         });
         if (policy.action === 'delete') stats.deleted += count;
@@ -253,7 +261,7 @@ export class RetentionService<
       try {
         const records = await em.find(entityClass, filter, {
           limit: batchSize,
-          orderBy: { createdAt: 'ASC' }
+          orderBy: { [from]: 'ASC' }
         });
 
         if (records.length === 0) break;
