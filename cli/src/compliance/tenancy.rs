@@ -761,6 +761,12 @@ fn allow_comments(source: &str) -> Vec<(usize, &str)> {
 pub(crate) struct Version(u64, u64, u64);
 
 impl Version {
+    /// A real pin: `0.0.0` is what a CLI built without a release version
+    /// writes into a new manifest, and it must not phase anything.
+    pub(crate) fn is_pin(&self) -> bool {
+        *self != Self(0, 0, 0)
+    }
+
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let core = text.trim().trim_start_matches('v');
         let core = core.split(['-', '+']).next()?;
@@ -1116,7 +1122,8 @@ impl CliCommand for AuditTenancyCommand {
         let modules_path = app_root.join(&manifest.modules_path);
         let severities = TenancySeverities::from_manifest(manifest.compliance.as_ref())?;
         let mut severities = severities;
-        severities.pinned_version = Version::parse(&manifest.cli_version);
+        // `0.0.0` is what an unstamped (development) CLI writes: not a pin.
+        severities.pinned_version = Version::parse(&manifest.cli_version).filter(Version::is_pin);
         let mut report = audit_tenancy(&modules_path, &severities)?;
         let blocking = blocks(manifest.compliance.as_ref());
         if !blocking {
@@ -1839,6 +1846,9 @@ const emFactory = ci.scopedResolver(tokens.EntityMgr);
         assert!(Version::parse("v1.9.0") < Version::parse("1.10.0"));
         assert_eq!(Version::parse("1.2.3-beta.1"), Version::parse("1.2.3"));
         assert_eq!(Version::parse("nonsense"), None);
+        // A development CLI stamps 0.0.0 into new manifests: not a pin.
+        assert!(!Version::parse("0.0.0").unwrap().is_pin());
+        assert!(Version::parse("1.0.0").unwrap().is_pin());
     }
 
     fn finding(rule: &'static str, severity: TenancySeverity) -> TenancyFinding {
