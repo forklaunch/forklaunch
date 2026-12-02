@@ -45,8 +45,10 @@ mod replay {
         HmacJwksAuth::new(SECRET.to_vec(), jwks(), Validation::new(Algorithm::RS256)).unwrap()
     }
     fn timestamp(offset_seconds: i64) -> String {
-        (chrono::Utc::now() + chrono::Duration::seconds(offset_seconds))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        forklaunch_common::utc::format_epoch_millis(
+            forklaunch_common::utc::now_epoch_millis() + offset_seconds * 1000,
+        )
+        .unwrap()
     }
     fn sign(secret: &[u8], timestamp: &str, nonce: &str) -> String {
         generate_hmac_auth_header(
@@ -117,7 +119,7 @@ mod replay {
         };
         let (one, two) = (copy(), copy());
         let request = sign(SECRET, &timestamp(0), "nonce-d");
-        let before = chrono::Utc::now().timestamp_millis();
+        let before = forklaunch_common::utc::now_epoch_millis();
         assert!(send(&one, &request, BODY).await);
         assert!(!send(&two, &request, BODY).await);
         let claimed = claimed.lock().unwrap();

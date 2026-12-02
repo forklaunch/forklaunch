@@ -534,7 +534,7 @@ pub(crate) fn build_rust_type(
         }
         Some("integer") => integer_rust_type(schema).to_string(),
         Some("number") => "f64".to_string(),
-        Some("string") if schema.get("x-forklaunch-date-codec").is_some() => "::forklaunch_universal_sdk::datetime::DateTime<::forklaunch_universal_sdk::datetime::Utc>".to_string(),
+        Some("string") if schema.get("x-forklaunch-date-codec").is_some() => "::forklaunch_universal_sdk::datetime::Timestamp".to_string(),
         Some("string") => "::std::string::String".to_string(),
         Some("boolean") => "bool".to_string(),
         Some("null") => "()".to_string(),

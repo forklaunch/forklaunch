@@ -119,7 +119,7 @@ impl PlatformEventVerifier {
             path,
             authorization,
             body,
-            chrono::Utc::now().timestamp_millis(),
+            forklaunch_common::utc::now_epoch_millis(),
         )
         .await
     }

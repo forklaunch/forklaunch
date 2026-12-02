@@ -86,7 +86,7 @@ impl HmacSigner {
     /// # Errors
     /// Rejects empty secrets, invalid key IDs and newline-injected methods or paths.
     pub fn sign(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<String, SdkError> {
-        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let timestamp = forklaunch_common::utc::now_millis();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         self.sign_at(method, path, body, &timestamp, &nonce)
     }

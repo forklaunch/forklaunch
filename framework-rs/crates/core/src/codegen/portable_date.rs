@@ -11,7 +11,7 @@ fn visit(schema: &Value, required_member: bool) -> Result<()> {
     };
     if object.contains_key("x-forklaunch-unbound-native-date") {
         bail!(
-            "native chrono date alias requires #[field(codec = DateCodec::UtcMilliseconds)]; implicit date-to-string export is unsupported"
+            "native date alias requires #[field(codec = DateCodec::UtcMilliseconds)]; implicit date-to-string export is unsupported"
         );
     }
     if let Some(codec) = object.get("x-forklaunch-date-codec")

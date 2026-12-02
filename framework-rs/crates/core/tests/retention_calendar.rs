@@ -1,5 +1,5 @@
 #![cfg(feature = "retention-calendar")]
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use forklaunch_core::persistence::retention::RetentionDuration;
 #[test]
 fn duration_grammar_and_actual_js_overflow_order() {
@@ -39,14 +39,31 @@ fn duration_grammar_and_actual_js_overflow_order() {
             "P13M",
             "2022-12-01T00:00:00.000Z",
         ),
+        // April has no 31st: JS rolls forward to May 1 rather than clamping.
+        (
+            "2024-05-31T08:00:00.000Z",
+            "P1M",
+            "2024-05-01T08:00:00.000Z",
+        ),
+        // 1900 is not a leap year.
+        (
+            "2000-02-29T00:00:00.000Z",
+            "P100Y",
+            "1900-03-01T00:00:00.000Z",
+        ),
+        (
+            "1970-01-01T00:00:00.250Z",
+            "P1D",
+            "1969-12-31T00:00:00.250Z",
+        ),
     ];
     for (now, policy, expected) in fixtures {
         let actual = policy
             .parse::<RetentionDuration>()
             .unwrap()
-            .subtract_utc(now.parse::<DateTime<Utc>>().unwrap())
+            .subtract_utc(now.parse::<Timestamp>().unwrap())
             .unwrap();
-        assert_eq!(actual, expected.parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(actual, expected.parse::<Timestamp>().unwrap());
     }
     assert!(
         "P1D"
@@ -102,7 +119,7 @@ process.stdout.write(JSON.stringify(JSON.parse(process.argv[3]).map(([now,p])=>m
             .unwrap()
             .subtract_utc(case[0].as_str().unwrap().parse().unwrap())
             .unwrap();
-        assert_eq!(actual, expected.parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(actual, expected.parse::<Timestamp>().unwrap());
     }
 }
 
@@ -115,7 +132,7 @@ struct Contact {
 #[test]
 fn declared_policy_preserves_classification_and_exclusive_cutoff() {
     use forklaunch_core::persistence::retention::{RetentionAction, RetentionPolicy};
-    let now: DateTime<Utc> = "2024-03-31T00:00:00Z".parse().unwrap();
+    let now: Timestamp = "2024-03-31T00:00:00Z".parse().unwrap();
     let policy = RetentionPolicy::for_duration_utc::<Contact>(
         now,
         "P1M".parse().unwrap(),

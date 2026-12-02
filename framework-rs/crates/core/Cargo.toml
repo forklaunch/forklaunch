@@ -17,7 +17,7 @@ openapi = ["json-schema", "typescript"]
 default = []
 schema-validation = ["json-schema", "dep:jsonschema", "dep:regex"]
 http = ["schema-validation", "dep:serde", "dep:serde_json", "dep:multer", "dep:mime", "dep:encoding_rs", "dep:percent-encoding", "dep:flate2", "dep:brotli", "dep:futures-util"]
-auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "dep:hmac", "dep:sha2", "dep:subtle", "dep:chrono", "dep:base64"]
+auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "dep:hmac", "dep:sha2", "dep:subtle", "dep:base64"]
 session-client = ["auth", "dep:reqwest", "dep:zeroize"]
 remote-jwks = ["auth", "dep:reqwest", "dep:tokio"]
 oidc = ["auth", "dep:oauth2", "dep:openidconnect", "dep:reqwest"]
@@ -31,9 +31,9 @@ postgres09 = ["postgres"]
 compliance-artifact = ["dep:serde_json"]
 encryption = ["compliance-artifact", "dep:uuid", "dep:aes-gcm", "dep:hkdf", "dep:hmac", "dep:sha2", "dep:base64", "dep:getrandom", "dep:zeroize", "dep:serde", "dep:serde_json"]
 json-schema = ["dep:serde_json", "dep:serde", "dep:percent-encoding"]
-retention-calendar = ["dep:chrono"]
+retention-calendar = ["dep:jiff"]
 mappers = ["typed-schema", "schema-validation"]
-date-codec = ["dep:chrono", "dep:serde", "dep:serde_json"]
+date-codec = ["dep:jiff", "dep:serde", "dep:serde_json"]
 typed-schema = ["date-codec", "json-schema", "dep:schemars", "serde/derive"]
 codegen = ["ws", "schema-validation", "dep:url", "dep:anyhow", "dep:convert_case", "dep:ramhorns"]
 typescript = ["codegen"]
@@ -48,7 +48,7 @@ typescript-source = ["build", "dep:oxc_allocator", "dep:oxc_parser", "dep:oxc_as
 domain = ["dep:serde", "serde/derive", "dep:schemars", "dep:serde_json"]
 provider-http = ["http", "domain", "dep:reqwest", "dep:url"]
 stripe-webhook = ["domain", "dep:hmac", "dep:sha2", "dep:zeroize"]
-instance-gateway = ["provider-http", "auth", "dep:chrono", "chrono/clock", "dep:uuid", "dep:zeroize"]
+instance-gateway = ["provider-http", "auth", "dep:uuid", "dep:zeroize"]
 # Agent route shapes and contracts, host-compilable for contract crates.
 agent-contract = ["typed-schema", "dep:serde", "serde/derive", "dep:serde_json"]
 # Streamable HTTP MCP client (no stdio).
@@ -106,7 +106,7 @@ brotli = { version = "9", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
 subtle = { version = "2", optional = true }
-chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
+jiff = { version = "1.0.3", default-features = false, features = ["std"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query"], optional = true }
 oauth2 = { version = "5.0.0", default-features = false, optional = true }
 openidconnect = { version = "4.1.0", default-features = false, optional = true }
@@ -120,8 +120,7 @@ convert_case = {version = "0.12", optional = true}
 ramhorns = {version = "1.0.1", optional = true}
 
 [dev-dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
-schemars = { version = "1.2", features = ["chrono04"] }
+schemars = "1.2"
 axum = { version = "0.8", features = ["multipart"] }
 garde = { version = "0.23", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "test-util"] }

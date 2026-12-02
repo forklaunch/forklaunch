@@ -109,10 +109,10 @@ async fn omitted_members_reach_handler_as_validated_defaults() {
     }
 }
 
-use forklaunch_core::contract::datetime::{DateTime, Utc};
+use forklaunch_core::contract::datetime::Timestamp;
 #[forklaunch_core::contract::schema(unknown_fields = "deny")]
 struct DateInput {
-    date: DateTime<Utc>,
+    date: Timestamp,
 }
 #[tokio::test]
 async fn dates_reach_handler_as_native_values_and_emit_canonical_milliseconds() {
@@ -128,7 +128,7 @@ async fn dates_reach_handler_as_native_values_and_emit_canonical_milliseconds() 
     registry.register(endpoint.contract());
     let app = ContractRouter::<()>::new(registry)
         .bind(endpoint, |_, input| async {
-            assert_eq!(input.date.timestamp(), 1_709_210_096);
+            assert_eq!(input.date.as_second(), 1_709_210_096);
             Ok(input)
         })
         .unwrap()

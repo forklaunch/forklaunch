@@ -20,7 +20,7 @@ struct Stored {
     expires_at: i64,
 }
 pub(super) fn valid_expiry(expiry: i64) -> bool {
-    let now = chrono::Utc::now().timestamp();
+    let now = forklaunch_common::utc::now_epoch_seconds();
     expiry
         .checked_sub(now)
         .is_some_and(|remaining| (1..=600).contains(&remaining))

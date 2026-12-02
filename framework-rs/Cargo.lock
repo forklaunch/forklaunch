@@ -1553,7 +1553,6 @@ version = "0.5.0"
 dependencies = [
  "axum",
  "bytes",
- "chrono",
  "forklaunch-common",
  "forklaunch-core",
  "forklaunch-validator",
@@ -1602,7 +1601,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "brotli",
- "chrono",
  "convert_case 0.12.0",
  "encoding_rs",
  "flate2",
@@ -1617,6 +1615,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "indexmap 2.14.2",
+ "jiff 1.1.0",
  "jsonwebtoken",
  "mime",
  "multer",
@@ -1689,7 +1688,7 @@ dependencies = [
  "aws-smithy-types",
  "base64 0.23.1",
  "bytes",
- "chrono",
+ "forklaunch-common",
  "forklaunch-core",
  "hmac 0.13.0",
  "http-body",
@@ -1778,7 +1777,7 @@ name = "forklaunch-universal-sdk"
 version = "0.5.0"
 dependencies = [
  "axum",
- "chrono",
+ "forklaunch-common",
  "forklaunch-core",
  "futures-util",
  "http-body-util",
@@ -1795,9 +1794,9 @@ name = "forklaunch-validator"
 version = "0.5.0"
 dependencies = [
  "ada-url",
- "chrono",
  "forklaunch-common",
  "garde",
+ "jiff 1.1.0",
  "ryu-js",
  "schemars 1.2.3",
  "serde",
@@ -2497,14 +2496,28 @@ version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
- "jiff-core",
- "jiff-static",
+ "jiff-core 0.1.8",
+ "jiff-static 0.2.46",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "windows-link",
+]
+
+[[package]]
+name = "jiff"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+dependencies = [
+ "jiff-core 1.1.0",
+ "jiff-static 1.1.0",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
 ]
 
 [[package]]
@@ -2517,15 +2530,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.8",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+dependencies = [
+ "jiff-core 1.1.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4473,7 +4507,7 @@ dependencies = [
  "hex",
  "indexmap 1.9.3",
  "indexmap 2.14.2",
- "jiff",
+ "jiff 0.2.46",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",

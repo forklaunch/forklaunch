@@ -21,6 +21,9 @@ pub mod zod_regex;
 use std::{error::Error, fmt};
 
 mod naming;
+
+/// RFC 3339 UTC text without a date library (formats and parses exactly as before).
+pub mod utc;
 pub use naming::{
     TransformationInfo, capitalize, get_transformation_info, hash_string, is_valid_identifier,
     remove_leading_numbers, remove_leading_separators, remove_non_alphanumeric,

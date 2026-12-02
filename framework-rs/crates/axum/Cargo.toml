@@ -65,7 +65,6 @@ forklaunch-validator = { version = "0.5.0", path = "../validator" }
 garde = { version = "0.23", features = ["derive"] }
 schemars = "1.2"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 opentelemetry_sdk = { version = "0.33", features = ["testing"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 tower = { version = "0.5", features = ["util"] }

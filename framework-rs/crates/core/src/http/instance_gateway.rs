@@ -230,7 +230,7 @@ impl InstanceGatewayClient {
         } else {
             SignedBody::Bytes(bytes)
         };
-        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let timestamp = forklaunch_common::utc::now_millis();
         let authorization = generate_hmac_auth_header(
             self.secret.as_bytes(),
             &self.instance_id,

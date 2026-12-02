@@ -215,7 +215,10 @@ pub mod coerce {
             .map_err(|_| error(location, field, format!("`{field}` must be a valid UUID")))
     }
 
-    /// Coerces an `RFC 3339` timestamp into a UTC datetime.
+    /// Coerces an `RFC 3339` timestamp into a UTC instant.
+    ///
+    /// Any offset is accepted and converted; a leap second reads as the last
+    /// instant of its `:59` second.
     ///
     /// # Errors
     ///
@@ -224,10 +227,17 @@ pub mod coerce {
         location: ContractValidationLocation,
         field: &str,
         raw: &str,
-    ) -> Result<chrono::DateTime<chrono::Utc>, ContractValidationError> {
-        raw.trim()
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .map_err(|_| {
+    ) -> Result<jiff::Timestamp, ContractValidationError> {
+        forklaunch_common::utc::parse_rfc3339(raw.trim())
+            .and_then(|parsed| {
+                let nanos = if parsed.leap_second {
+                    999_999_999
+                } else {
+                    parsed.nanos
+                };
+                jiff::Timestamp::new(parsed.unix_seconds, i32::try_from(nanos).ok()?).ok()
+            })
+            .ok_or_else(|| {
                 error(
                     location,
                     field,
@@ -355,7 +365,12 @@ mod tests {
 
         assert!(coerce::uuid(Query, "id", "550e8400-e29b-41d4-a716-446655440000").is_ok());
         assert!(coerce::uuid(Query, "id", "nope").is_err());
-        assert!(coerce::datetime(Query, "since", "2026-06-16T00:00:00Z").is_ok());
+        assert_eq!(
+            coerce::datetime(Query, "since", " 2026-06-16T02:00:00.5+02:00 ")
+                .unwrap()
+                .as_millisecond(),
+            1_781_568_000_500
+        );
         assert!(coerce::datetime(Query, "since", "yesterday").is_err());
     }
 }

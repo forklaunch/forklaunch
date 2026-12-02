@@ -199,9 +199,7 @@ impl<T: JsonSchema + ?Sized> JsonSchema for NativeMember<T> {
     }
 }
 fn unbound_date<T: ?Sized>() -> bool {
-    std::any::type_name::<T>().contains(std::any::type_name::<
-        super::datetime::DateTime<super::datetime::Utc>,
-    >())
+    std::any::type_name::<T>().contains(std::any::type_name::<super::datetime::Timestamp>())
 }
 fn rejected_date_alias() -> Schema {
     schemars::json_schema!({ "not": true, "x-forklaunch-unbound-native-date": true })

@@ -17,8 +17,7 @@ fn route() -> RouteContract {
         .with_response(200, None)
 }
 fn sign(method: &str) -> String {
-    let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let now = forklaunch_common::utc::now_millis();
     generate_hmac_auth_header(
         SECRET,
         "default",

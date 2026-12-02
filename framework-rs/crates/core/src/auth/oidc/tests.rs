@@ -149,7 +149,7 @@ impl ProviderFixture {
         );
     }
     fn respond_with_key(&self, nonce: &str, changes: &Value, kid: &str, key: &[u8]) {
-        let now = chrono::Utc::now().timestamp();
+        let now = forklaunch_common::utc::now_epoch_seconds();
         let digest = Sha256::digest(b"private-access-token");
         let mut claims = json!({"sub":"subject", "iss":self.issuer,"aud":"client", "exp":now+300,"iat":now,"nonce":nonce,"at_hash":URL_SAFE_NO_PAD.encode(&digest[..16]),"email":"person@example.test","email_verified":true});
         claims
@@ -281,7 +281,7 @@ async fn invalid_id_tokens_and_access_token_substitution_fail_closed() {
         json!({"aud":"other"}),
         json!({"aud":["client","other"]}),
         json!({"exp":1}),
-        json!({"iat":chrono::Utc::now().timestamp()+3600}),
+        json!({"iat":forklaunch_common::utc::now_epoch_seconds()+3600}),
         json!({"nonce":"wrong"}),
         json!({"nonce":null}),
         json!({"at_hash":"wrong"}),
@@ -409,7 +409,7 @@ async fn initial_login(fixture: &ProviderFixture, client: &OidcProvider) -> Oidc
     let pending = client.begin(&[]).unwrap();
     fixture.respond(
         &pending,
-        &json!({"auth_time":chrono::Utc::now().timestamp()-90}),
+        &json!({"auth_time":forklaunch_common::utc::now_epoch_seconds()-90}),
     );
     let state = pending.state().to_owned();
     client
@@ -426,7 +426,16 @@ async fn refresh_preserves_original_identity_and_handles_optional_tokens_and_rot
     let original = login
         .claims
         .clone()
-        .set_expiration(chrono::Utc::now() - chrono::Duration::seconds(1));
+        .set_expiration(
+            // openidconnect's own date type, built from its serde form.
+            serde_json::from_value(json!(
+                forklaunch_common::utc::format_epoch_millis(
+                    forklaunch_common::utc::now_epoch_millis() - 1000
+                )
+                .unwrap()
+            ))
+            .unwrap(),
+        );
     let refresh_token = login.tokens.refresh_token().unwrap();
     for rotated in [None, Some("rotated-refresh-token")] {
         let mut response = json!({"access_token":"fresh-access", "token_type":"Bearer"});
@@ -633,8 +642,8 @@ async fn durable_pending_preserves_nonce_pkce_binding_and_absolute_expiry() {
     assert!(client.exchange(restored, &state, "code").await.is_ok());
     for expiry in [
         0,
-        chrono::Utc::now().timestamp(),
-        chrono::Utc::now().timestamp() + 601,
+        forklaunch_common::utc::now_epoch_seconds(),
+        forklaunch_common::utc::now_epoch_seconds() + 601,
         i64::MAX,
         i64::MIN,
     ] {

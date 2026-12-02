@@ -889,14 +889,23 @@ mod tests {
     fn utc_date_fields_own_their_codec() {
         let expanded = expand_schema(
             proc_macro2::TokenStream::new(),
-            syn::parse_str("struct Input { date: DateTime<Utc> }").unwrap(),
+            syn::parse_str("struct Input { date: Timestamp }").unwrap(),
         )
         .unwrap()
         .to_string();
         assert!(expanded.contains("datetime :: deserialize"), "{expanded}");
+        // A member still on chrono's type is claimed too, so it fails to compile
+        // (no `DateShape` impl) rather than serialize some other way.
+        let legacy = expand_schema(
+            proc_macro2::TokenStream::new(),
+            syn::parse_str("struct Input { date: DateTime<Utc> }").unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(legacy.contains("datetime :: deserialize"), "{legacy}");
         for source in [
-            "struct Input { date: Optional<DateTime<Utc>> }",
-            "struct Input(DateTime<Utc>);",
+            "struct Input { date: Optional<Timestamp> }",
+            "struct Input(Timestamp);",
         ] {
             assert!(
                 expand_schema(

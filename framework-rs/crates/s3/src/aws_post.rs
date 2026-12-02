@@ -3,7 +3,6 @@ use super::{AwsS3ObjectStore, error};
 use aws_sdk_s3::{config::Credentials, presigning::PresigningConfig};
 use aws_smithy_runtime_api::client::auth::AuthScheme as _;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, SecondsFormat, Utc};
 use forklaunch_core::common::FrameworkResult;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
@@ -131,7 +130,7 @@ impl AwsS3ObjectStore {
             .collect();
         conditions.push(json!(["content-length-range", 1, options.max_bytes]));
         let policy = STANDARD.encode(serde_json::to_vec(&json!({
-                "expiration":DateTime::<Utc>::from(expires_at).to_rfc3339_opts(SecondsFormat::Millis,true),
+                "expiration":forklaunch_common::utc::format_system_time(expires_at,forklaunch_common::utc::Precision::Millis).ok_or_else(signing_error)?,
                 "conditions":conditions,
             })).map_err(|_| signing_error())?);
         let signature = sign_policy(credentials.secret_access_key(), parts[1], parts[2], &policy)?;
