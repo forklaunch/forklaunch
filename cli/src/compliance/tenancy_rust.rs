@@ -47,7 +47,7 @@ use syn::{
 };
 
 use super::{
-    tenancy::{TenancyExemption, TenancyFinding, TenancySeverity, previous_line_allows},
+    tenancy::{TenancyExemption, TenancyFinding, TenancySeverity, allow_in, reason_text},
     tenancy_access::{
         RULE_BLANK_TENANT_WRITE, RULE_RAW_SQL, RULE_TENANT_FILTER_OFF, RULE_UNBOUND_ORM_ACCESS,
         RULE_UNBOUND_ORM_HANDOFF,
@@ -193,21 +193,19 @@ fn resolve(
         if site.line == 0 || site.line > lines.len() || !seen.insert((site.rule, site.line)) {
             continue;
         }
-        let allowed = previous_line_allows(&lines, site.line - 1).or_else(|| {
-            (site.statement_line > 0 && site.statement_line < site.line)
-                .then(|| previous_line_allows(&lines, site.statement_line - 1))
-                .flatten()
-        });
-        if let Some(reason) = allowed {
+        // Any line of the statement, or the comments above its first line.
+        let first = if site.statement_line > 0 && site.statement_line < site.line {
+            site.statement_line - 1
+        } else {
+            site.line - 1
+        };
+        if let Some((allow, reason)) = allow_in(&lines, first, site.line - 1) {
             exemptions.push(TenancyExemption {
                 rule: site.rule,
                 file: display_path.to_string(),
                 line: site.line,
-                reason: if reason.is_empty() {
-                    "(no reason given)".to_string()
-                } else {
-                    reason.to_string()
-                },
+                allow_line: allow + 1,
+                reason: reason_text(reason),
             });
             continue;
         }
@@ -218,6 +216,7 @@ fn resolve(
             line: site.line,
             snippet: lines[site.line - 1].trim().chars().take(140).collect(),
             message: site.message,
+            pending_since: None,
         });
     }
     (findings, exemptions)

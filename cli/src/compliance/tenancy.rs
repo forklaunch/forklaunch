@@ -12,9 +12,18 @@
 //!
 //! The check runs offline over a project's production TypeScript and reports
 //! each occurrence with file and line. Errors fail the command (exit 1) so it
-//! can gate CI; warnings do not unless `--strict`. A line can be exempted
-//! with `// forklaunch-tenancy: allow <reason>` on the line above it — the
-//! reason is required and is reported alongside the exemption.
+//! can gate CI; warnings do not unless `--strict`. A finding can be exempted
+//! with `// forklaunch-tenancy: allow <reason>`: on any line of the flagged
+//! statement, or on the comment lines directly above it (blank lines and other
+//! comments between are skipped, so a formatter moving the comment does not
+//! lose it), or above the declaration of the entity manager or helper the
+//! statement uses. The reason is reported alongside the exemption, and an
+//! allow that exempts nothing is reported as unused.
+//!
+//! Rules carry a `since` version (`rule_since`). When the application's
+//! `cli_version` pin in `.forklaunch/manifest.toml` is older than a rule, that
+//! rule's findings are reported as warnings that `--strict` does not fail on,
+//! until the pin is bumped: a CLI upgrade never turns CI red on its own.
 //!
 //! The data-access rules (`unbound-orm-access`, `tenant-filter-off`,
 //! `raw-sql`, `blank-tenant-write`, `unbound-orm-handoff`) each take a
@@ -66,12 +75,29 @@ pub(crate) struct TenancyFinding {
     pub(crate) line: usize,
     pub(crate) snippet: String,
     pub(crate) message: &'static str,
+    /// Set when the rule is newer than the application's `cli_version` pin:
+    /// the finding is a warning that `--strict` does not fail on until the pin
+    /// reaches this version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_since: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TenancyExemption {
     pub(crate) rule: &'static str,
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    /// The line (1-based) of the allow comment that exempted it.
+    pub(crate) allow_line: usize,
+    pub(crate) reason: String,
+}
+
+/// An allow comment that exempts nothing: the finding it was written for no
+/// longer fires, so the comment can go.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnusedAllow {
     pub(crate) file: String,
     pub(crate) line: usize,
     pub(crate) reason: String,
@@ -89,6 +115,8 @@ pub(crate) struct TenancyReport {
     /// failing the run. New findings are the ones that fail it.
     pub(crate) baselined: Vec<TenancyFinding>,
     pub(crate) exemptions: Vec<TenancyExemption>,
+    /// Allow comments in scanned TypeScript that exempted no finding.
+    pub(crate) unused_allows: Vec<UnusedAllow>,
 }
 
 /// One accepted-for-now finding. Keyed on file, rule and snippet rather than
@@ -245,14 +273,22 @@ fn manifest_compliance_for(severity: Option<RuleSeverity>) -> Option<ComplianceM
             tenant_filter_off: Some(severity.clone()),
             raw_sql: Some(severity.clone()),
             blank_tenant_write: Some(severity),
+            sanctioned_helpers: None,
         }),
         ..ComplianceManifestConfig::default()
     })
 }
 
-/// The severity of each configurable rule for one application.
+/// The settings of one application's audit: the severity of each configurable
+/// rule, the helpers it declares sanctioned, and the CLI version it pins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TenancySeverities(BTreeMap<&'static str, RuleSeverity>);
+pub(crate) struct TenancySeverities {
+    rules: BTreeMap<&'static str, RuleSeverity>,
+    /// `[compliance.tenancy] sanctioned-helpers`.
+    pub(crate) sanctioned_helpers: BTreeSet<String>,
+    /// `cli_version` in the manifest: rules newer than this are not strict.
+    pub(crate) pinned_version: Option<Version>,
+}
 
 impl Default for TenancySeverities {
     fn default() -> Self {
@@ -263,7 +299,11 @@ impl Default for TenancySeverities {
         // A handoff is a place this check stops following, not a proven
         // crossing: a warning unless the application says otherwise.
         rules.insert(RULE_UNBOUND_ORM_HANDOFF, RuleSeverity::Warn);
-        Self(rules)
+        Self {
+            rules,
+            sanctioned_helpers: BTreeSet::new(),
+            pinned_version: None,
+        }
     }
 }
 
@@ -274,6 +314,13 @@ impl TenancySeverities {
         let Some(config) = compliance.and_then(|c| c.tenancy.as_ref()) else {
             return Ok(severities);
         };
+        severities.sanctioned_helpers = config
+            .sanctioned_helpers
+            .iter()
+            .flatten()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
         for (rule, value) in [
             (RULE_UNBOUND_ORM_ACCESS, &config.unbound_orm_access),
             (RULE_UNBOUND_ORM_HANDOFF, &config.unbound_orm_handoff),
@@ -282,7 +329,9 @@ impl TenancySeverities {
             (RULE_BLANK_TENANT_WRITE, &config.blank_tenant_write),
         ] {
             if let Some(value) = value {
-                severities.0.insert(rule, RuleSeverity::parse(rule, value)?);
+                severities
+                    .rules
+                    .insert(rule, RuleSeverity::parse(rule, value)?);
             }
         }
         Ok(severities)
@@ -291,7 +340,7 @@ impl TenancySeverities {
     #[cfg(test)]
     pub(crate) fn all(severity: RuleSeverity) -> Self {
         let mut severities = Self::default();
-        for value in severities.0.values_mut() {
+        for value in severities.rules.values_mut() {
             *value = severity;
         }
         severities
@@ -302,7 +351,7 @@ impl TenancySeverities {
     fn apply(&self, findings: Vec<TenancyFinding>) -> Vec<TenancyFinding> {
         findings
             .into_iter()
-            .filter_map(|mut finding| match self.0.get(finding.rule) {
+            .filter_map(|mut finding| match self.rules.get(finding.rule) {
                 Some(RuleSeverity::Off) => None,
                 Some(RuleSeverity::Error) => {
                     finding.severity = TenancySeverity::Error;
@@ -318,7 +367,7 @@ impl TenancySeverities {
     }
 
     fn is_off(&self, rule: &str) -> bool {
-        self.0.get(rule) == Some(&RuleSeverity::Off)
+        self.rules.get(rule) == Some(&RuleSeverity::Off)
     }
 }
 
@@ -500,7 +549,7 @@ pub(crate) fn em_dependent_tokens(registrations: &str) -> BTreeSet<String> {
 fn em_resolver_names(
     source: &str,
     em_tokens: &BTreeSet<String>,
-) -> (Vec<String>, Vec<(String, String)>) {
+) -> (Vec<String>, Vec<(String, String, usize)>) {
     let mut names = Vec::new();
     let mut exempt = Vec::new();
     let lines: Vec<&str> = source.lines().collect();
@@ -528,15 +577,8 @@ fn em_resolver_names(
             continue;
         }
         let name = name.trim().to_string();
-        match previous_line_allows(&lines, index) {
-            Some(reason) => exempt.push((
-                name,
-                if reason.is_empty() {
-                    "(no reason given)".to_string()
-                } else {
-                    reason.to_string()
-                },
-            )),
+        match allow_in(&lines, index, index) {
+            Some((allow, reason)) => exempt.push((name, reason_text(reason), allow + 1)),
             None => names.push(name),
         }
     }
@@ -627,14 +669,157 @@ fn has_call_without_tenant(window: &str, name: &str) -> bool {
     false
 }
 
-pub(crate) fn previous_line_allows<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
-    if index == 0 {
+/// The reason of the allow comment on `line`, when the marker sits inside a
+/// comment (a marker in a string literal is not an allow).
+fn marker_reason(line: &str) -> Option<&str> {
+    let idx = line.find(ALLOW_MARKER)?;
+    let before = line[..idx].trim_start();
+    let in_comment = before.contains("//")
+        || before.contains("--")
+        || before.starts_with('#')
+        || before.starts_with("/*")
+        || before.starts_with('*')
+        || before.contains("/*");
+    in_comment.then(|| {
+        line[idx + ALLOW_MARKER.len()..]
+            .trim()
+            .trim_end_matches("*/")
+            .trim()
+    })
+}
+
+fn is_comment_line(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("//") || t.starts_with("--") || t.starts_with("/*") || t.starts_with('*')
+}
+
+/// An allow comment that applies to a statement spanning `first..=last`
+/// (0-based lines): one on any of those lines, or one on the comment lines
+/// directly above `first`. Blank lines and other comment lines between the
+/// allow and the statement are skipped, so a formatter that moves the comment
+/// (or an explanation written beneath it) does not lose it; the first line of
+/// code ends the search. Returns the allow's line and its reason.
+pub(crate) fn allow_in<'a>(
+    lines: &[&'a str],
+    first: usize,
+    last: usize,
+) -> Option<(usize, &'a str)> {
+    if lines.is_empty() {
         return None;
     }
-    let previous = lines[index - 1].trim();
-    let idx = previous.find(ALLOW_MARKER)?;
-    let reason = previous[idx + ALLOW_MARKER.len()..].trim();
-    Some(reason)
+    let first = first.min(lines.len() - 1);
+    let last = last.clamp(first, lines.len() - 1);
+    if let Some(found) = (first..=last).find_map(|i| marker_reason(lines[i]).map(|r| (i, r))) {
+        return Some(found);
+    }
+    let mut index = first;
+    while index > 0 {
+        index -= 1;
+        let line = lines[index];
+        if line.trim().is_empty() {
+            continue;
+        }
+        // The line directly above may carry the allow after code
+        // (`: // forklaunch-tenancy: allow …` in a ternary); further up only
+        // comment lines can.
+        if (index + 1 == first || is_comment_line(line))
+            && let Some(reason) = marker_reason(line)
+        {
+            return Some((index, reason));
+        }
+        if !is_comment_line(line) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The text shown for an exemption's reason.
+pub(crate) fn reason_text(reason: &str) -> String {
+    if reason.is_empty() {
+        "(no reason given)".to_string()
+    } else {
+        reason.to_string()
+    }
+}
+
+/// Every allow comment in a file: its 0-based line and reason.
+fn allow_comments(source: &str) -> Vec<(usize, &str)> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| marker_reason(line).map(|reason| (index, reason)))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Rule versions
+// ---------------------------------------------------------------------------
+
+/// A `major.minor.patch` version, as `cli_version` in the manifest writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Version(u64, u64, u64);
+
+impl Version {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let core = text.trim().trim_start_matches('v');
+        let core = core.split(['-', '+']).next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().unwrap_or("0").parse().ok()?;
+        let patch = parts.next().unwrap_or("0").parse().ok()?;
+        parts.next().is_none().then_some(Self(major, minor, patch))
+    }
+}
+
+/// The CLI version that introduced each rule. A repository whose `cli_version`
+/// pin is older sees the rule's findings as warnings that `--strict` does not
+/// fail on (see `phase_in`). **Give every new rule an entry here**, set to the
+/// version that will first ship it; a rule with no entry is always strict.
+const RULE_SINCE: &[(&str, &str)] = &[
+    (RULE_EMPTY_TENANT, "1.19.0"),
+    (RULE_UNBOUND_RESOLVE, "1.19.0"),
+    (RULE_SUPER_ADMIN_READ, "1.19.0"),
+    (RULE_UNBOUND_FORK, "1.19.0"),
+    (RULE_UNBOUND_ORM_ACCESS, "1.41.0"),
+    (RULE_UNBOUND_ORM_HANDOFF, "1.41.0"),
+    (RULE_TENANT_FILTER_OFF, "1.41.0"),
+    (RULE_RAW_SQL, "1.41.0"),
+    (RULE_BLANK_TENANT_WRITE, "1.41.0"),
+];
+
+fn rule_since(rule: &str) -> Option<&'static str> {
+    RULE_SINCE
+        .iter()
+        .find(|(name, _)| *name == rule)
+        .map(|(_, since)| *since)
+}
+
+/// Findings of rules newer than `pin` become warnings marked `pending_since`:
+/// printed, but not failing even under `--strict` until the repository bumps
+/// its `cli_version` to the rule's version. No pin (or an unreadable one)
+/// phases nothing: every rule is strict.
+pub(crate) fn phase_in(findings: &mut [TenancyFinding], pin: Option<Version>) {
+    phase_in_with(findings, pin, rule_since);
+}
+
+fn phase_in_with(
+    findings: &mut [TenancyFinding],
+    pin: Option<Version>,
+    since: impl Fn(&str) -> Option<&'static str>,
+) {
+    let Some(pin) = pin else {
+        return;
+    };
+    for finding in findings {
+        let Some(introduced) = since(finding.rule) else {
+            continue;
+        };
+        if Version::parse(introduced).is_some_and(|version| version > pin) {
+            finding.severity = TenancySeverity::Warning;
+            finding.pending_since = Some(introduced);
+        }
+    }
 }
 
 /// Scan one file. `em_tokens` are the registration tokens that carry an
@@ -648,7 +833,7 @@ pub(crate) fn scan_source(
     let mut exemptions = Vec::new();
     let (resolver_names, exempt_resolvers) = em_resolver_names(source, em_tokens);
     let lines: Vec<&str> = source.lines().collect();
-    for (name, reason) in exempt_resolvers {
+    for (name, reason, allow_line) in exempt_resolvers {
         let line = lines
             .iter()
             .position(|l| l.contains(&format!("const {name} =")))
@@ -658,6 +843,7 @@ pub(crate) fn scan_source(
             rule: RULE_UNBOUND_RESOLVE,
             file: display_path.to_string(),
             line,
+            allow_line,
             reason: format!("{name}: {reason}"),
         });
     }
@@ -668,16 +854,13 @@ pub(crate) fn scan_source(
                   message: &'static str,
                   findings: &mut Vec<TenancyFinding>,
                   exemptions: &mut Vec<TenancyExemption>| {
-        if let Some(reason) = previous_line_allows(&lines, index) {
+        if let Some((allow, reason)) = allow_in(&lines, index, index) {
             exemptions.push(TenancyExemption {
                 rule,
                 file: display_path.to_string(),
                 line: index + 1,
-                reason: if reason.is_empty() {
-                    "(no reason given)".to_string()
-                } else {
-                    reason.to_string()
-                },
+                allow_line: allow + 1,
+                reason: reason_text(reason),
             });
             return;
         }
@@ -688,6 +871,7 @@ pub(crate) fn scan_source(
             line: index + 1,
             snippet: lines[index].trim().chars().take(140).collect(),
             message,
+            pending_since: None,
         });
     };
 
@@ -814,7 +998,7 @@ pub(crate) fn audit_tenancy(
             project.push((display, source));
         }
     }
-    let contexts = tenancy_access::build_contexts(&sources);
+    let contexts = tenancy_access::build_contexts(&sources, &severities.sanctioned_helpers);
     for project_path in projects {
         let registrations =
             fs::read_to_string(project_path.join("registrations.ts")).unwrap_or_default();
@@ -823,17 +1007,33 @@ pub(crate) fn audit_tenancy(
         let context = contexts.get(&key);
         for (display, source) in sources.get(&key).map(Vec::as_slice).unwrap_or_default() {
             report.files_scanned += 1;
+            let mut used: BTreeSet<usize> = BTreeSet::new();
             let (findings, exemptions) = scan_source(display, source, &em_tokens);
+            used.extend(exemptions.iter().map(|e| e.allow_line));
             report.findings.extend(findings);
             report.exemptions.extend(exemptions);
             if let Some(context) = context {
                 let (findings, exemptions) = tenancy_access::scan_access(display, source, context);
+                // An allow for a rule that is switched off is not unused.
+                used.extend(exemptions.iter().map(|e| e.allow_line));
                 report.findings.extend(severities.apply(findings));
                 report.exemptions.extend(
                     exemptions
                         .into_iter()
                         .filter(|exemption| !severities.is_off(exemption.rule)),
                 );
+            }
+            // Allows in files the data-access rules skip (migrations, seeders)
+            // or in projects with no tenant entities exempt nothing there, and
+            // are reported as unused like any other.
+            for (index, reason) in allow_comments(source) {
+                if !used.contains(&(index + 1)) {
+                    report.unused_allows.push(UnusedAllow {
+                        file: display.clone(),
+                        line: index + 1,
+                        reason: reason_text(reason),
+                    });
+                }
             }
         }
         // A Rust crate: its sqlx queries and the migrations that fence its
@@ -915,6 +1115,8 @@ impl CliCommand for AuditTenancyCommand {
         let (app_root, manifest) = require_manifest(matches)?;
         let modules_path = app_root.join(&manifest.modules_path);
         let severities = TenancySeverities::from_manifest(manifest.compliance.as_ref())?;
+        let mut severities = severities;
+        severities.pinned_version = Version::parse(&manifest.cli_version);
         let mut report = audit_tenancy(&modules_path, &severities)?;
         let blocking = blocks(manifest.compliance.as_ref());
         if !blocking {
@@ -952,12 +1154,19 @@ impl CliCommand for AuditTenancyCommand {
             report.baselined = known;
         }
 
+        // Rules newer than the pinned `cli_version` are reported, not failing.
+        phase_in(&mut report.findings, severities.pinned_version);
         let errors = report
             .findings
             .iter()
             .filter(|f| f.severity == TenancySeverity::Error)
             .count();
-        let warnings = report.findings.len() - errors;
+        let pending = report
+            .findings
+            .iter()
+            .filter(|f| f.pending_since.is_some())
+            .count();
+        let warnings = report.findings.len() - errors - pending;
         let failing = errors > 0 || (strict && warnings > 0);
 
         if matches.get_flag("json") {
@@ -990,12 +1199,18 @@ impl CliCommand for AuditTenancyCommand {
                     ),
                     TenancySeverity::Warning => log_warn!(
                         stdout,
-                        "{}:{} [{}] {}\n    {}",
+                        "{}:{} [{}] {}\n    {}{}",
                         finding.file,
                         finding.line,
                         finding.rule,
                         finding.snippet,
-                        finding.message
+                        finding.message,
+                        match finding.pending_since {
+                            Some(since) => format!(
+                                "\n    New in CLI {since}, after this application's cli_version pin: not failing, even with --strict, until the pin is bumped to {since} or later."
+                            ),
+                            None => String::new(),
+                        }
                     ),
                 }
             }
@@ -1017,6 +1232,15 @@ impl CliCommand for AuditTenancyCommand {
                     exemption.reason
                 );
             }
+            for unused in &report.unused_allows {
+                log_info!(
+                    stdout,
+                    "{}:{} unused allow (it exempts no finding; remove it): {}",
+                    unused.file,
+                    unused.line,
+                    unused.reason
+                );
+            }
             if report.findings.is_empty() {
                 log_ok!(
                     stdout,
@@ -1028,10 +1252,12 @@ impl CliCommand for AuditTenancyCommand {
                 writeln!(stdout)?;
                 log_warn!(
                     stdout,
-                    "{} error(s), {} warning(s), {} exemption(s)",
+                    "{} error(s), {} warning(s), {} not yet strict (rules newer than cli_version), {} exemption(s), {} unused allow(s)",
                     errors,
                     warnings,
-                    report.exemptions.len()
+                    pending,
+                    report.exemptions.len(),
+                    report.unused_allows.len()
                 );
             }
         }
@@ -1172,6 +1398,7 @@ const deps = base.chain({
             line: 10,
             snippet: "const em = emFactory();".to_string(),
             message: "",
+            pending_since: None,
         };
         let moved = TenancyFinding {
             line: 42,
@@ -1318,9 +1545,12 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
     fn the_data_access_rules_take_the_default_when_the_manifest_is_silent() {
         let severities = TenancySeverities::from_manifest(None).unwrap();
         for rule in DATA_ACCESS_RULES {
-            assert_eq!(severities.0[rule], DEFAULT_DATA_ACCESS_SEVERITY);
+            assert_eq!(severities.rules[rule], DEFAULT_DATA_ACCESS_SEVERITY);
         }
-        assert_eq!(severities.0[RULE_UNBOUND_ORM_HANDOFF], RuleSeverity::Warn);
+        assert_eq!(
+            severities.rules[RULE_UNBOUND_ORM_HANDOFF],
+            RuleSeverity::Warn
+        );
         assert_eq!(severities, manifest_severities("").unwrap());
         assert_eq!(severities, manifest_severities("[tenancy]\n").unwrap());
     }
@@ -1331,11 +1561,17 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
             "[tenancy]\nraw-sql = \"off\"\ntenant-filter-off = \"error\"\nunbound-orm-handoff = \"Warning\"\n",
         )
         .unwrap();
-        assert_eq!(severities.0[RULE_RAW_SQL], RuleSeverity::Off);
-        assert_eq!(severities.0[RULE_TENANT_FILTER_OFF], RuleSeverity::Error);
-        assert_eq!(severities.0[RULE_UNBOUND_ORM_HANDOFF], RuleSeverity::Warn);
+        assert_eq!(severities.rules[RULE_RAW_SQL], RuleSeverity::Off);
         assert_eq!(
-            severities.0[RULE_UNBOUND_ORM_ACCESS],
+            severities.rules[RULE_TENANT_FILTER_OFF],
+            RuleSeverity::Error
+        );
+        assert_eq!(
+            severities.rules[RULE_UNBOUND_ORM_HANDOFF],
+            RuleSeverity::Warn
+        );
+        assert_eq!(
+            severities.rules[RULE_UNBOUND_ORM_ACCESS],
             DEFAULT_DATA_ACCESS_SEVERITY
         );
         let bad = manifest_severities("[tenancy]\nraw-sql = \"fatal\"\n").unwrap_err();
@@ -1352,7 +1588,6 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
                 (3, RULE_UNBOUND_ORM_ACCESS, data),
                 (4, RULE_TENANT_FILTER_OFF, data),
                 (5, RULE_RAW_SQL, data),
-                (6, RULE_TENANT_FILTER_OFF, data),
                 (7, RULE_UNBOUND_ORM_ACCESS, data),
                 (7, RULE_BLANK_TENANT_WRITE, data),
                 (8, RULE_UNBOUND_FORK, TenancySeverity::Warning),
@@ -1377,7 +1612,7 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
         );
 
         let default = audit_tenancy(modules.path(), &TenancySeverities::default()).unwrap();
-        assert_eq!(default.findings.len(), 7);
+        assert_eq!(default.findings.len(), 6);
     }
 
     #[test]
@@ -1436,7 +1671,7 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
             .iter()
             .chain(std::iter::once(&RULE_UNBOUND_ORM_HANDOFF))
         {
-            assert_eq!(severities.0[rule], RuleSeverity::Error, "{written}");
+            assert_eq!(severities.rules[rule], RuleSeverity::Error, "{written}");
         }
         assert_eq!(
             generated_manifest_compliance().is_some(),
@@ -1457,7 +1692,7 @@ export function f_fork(em: EntityManager) { const fork = em.fork(); return fork;
         // A manifest written before this (no [compliance.tenancy]) warns.
         let existing = TenancySeverities::from_manifest(None).unwrap();
         for rule in DATA_ACCESS_RULES {
-            assert_eq!(existing.0[rule], RuleSeverity::Warn);
+            assert_eq!(existing.rules[rule], RuleSeverity::Warn);
         }
     }
 
@@ -1570,5 +1805,153 @@ const emFactory = ci.scopedResolver(tokens.EntityMgr);
 "#;
         let (findings, _) = scan_source("x.ts", source, &tokens());
         assert!(findings.is_empty());
+    }
+
+    // -- allow placement, unused allows, rule versions ---------------------
+
+    #[test]
+    fn allow_in_reads_the_statement_and_the_comments_above_it() {
+        let lines: Vec<&str> = vec![
+            "const a = 1;",                                         // 0
+            "// forklaunch-tenancy: allow reason",                  // 1
+            "",                                                     // 2
+            "// another note",                                      // 3
+            "const b = go(",                                        // 4
+            "  x, // forklaunch-tenancy: allow in the call",        // 5
+            ");",                                                   // 6
+            "const c = 'forklaunch-tenancy: allow not a comment';", // 7
+            "const d = 2;",                                         // 8
+        ];
+        assert_eq!(allow_in(&lines, 4, 4), Some((1, "reason")));
+        // An allow inside the statement is found before the one above it.
+        assert_eq!(allow_in(&lines, 4, 6), Some((5, "in the call")));
+        assert_eq!(allow_in(&lines, 5, 5), Some((5, "in the call")));
+        // The first line of code above stops the search.
+        assert_eq!(allow_in(&lines, 8, 8), None);
+        assert_eq!(allow_in(&lines, 7, 7), None);
+        assert_eq!(allow_in(&lines, 0, 0), None);
+    }
+
+    #[test]
+    fn versions_parse_and_compare() {
+        assert!(Version::parse("1.42.0") < Version::parse("1.43.0"));
+        assert!(Version::parse("v1.9.0") < Version::parse("1.10.0"));
+        assert_eq!(Version::parse("1.2.3-beta.1"), Version::parse("1.2.3"));
+        assert_eq!(Version::parse("nonsense"), None);
+    }
+
+    fn finding(rule: &'static str, severity: TenancySeverity) -> TenancyFinding {
+        TenancyFinding {
+            severity,
+            rule,
+            file: "a.ts".to_string(),
+            line: 1,
+            snippet: String::new(),
+            message: "",
+            pending_since: None,
+        }
+    }
+
+    #[test]
+    fn rules_newer_than_the_pin_are_warnings_that_strict_does_not_fail_on() {
+        let since = |rule: &str| match rule {
+            "new-rule" => Some("1.50.0"),
+            "old-rule" => Some("1.40.0"),
+            _ => None,
+        };
+        let pin = Version::parse("1.45.0");
+        let mut findings = vec![
+            finding("new-rule", TenancySeverity::Error),
+            finding("old-rule", TenancySeverity::Error),
+            finding("unversioned", TenancySeverity::Error),
+        ];
+        phase_in_with(&mut findings, pin, since);
+        assert_eq!(findings[0].severity, TenancySeverity::Warning);
+        assert_eq!(findings[0].pending_since, Some("1.50.0"));
+        assert_eq!(findings[1].severity, TenancySeverity::Error);
+        assert_eq!(findings[1].pending_since, None);
+        assert_eq!(findings[2].severity, TenancySeverity::Error);
+
+        // Bumping the pin to the rule's version makes it strict again.
+        let mut bumped = vec![finding("new-rule", TenancySeverity::Error)];
+        phase_in_with(&mut bumped, Version::parse("1.50.0"), since);
+        assert_eq!(bumped[0].severity, TenancySeverity::Error);
+        assert_eq!(bumped[0].pending_since, None);
+
+        // No readable pin: nothing is phased.
+        let mut unpinned = vec![finding("new-rule", TenancySeverity::Error)];
+        phase_in_with(&mut unpinned, None, since);
+        assert_eq!(unpinned[0].severity, TenancySeverity::Error);
+    }
+
+    #[test]
+    fn every_rule_has_a_since_version() {
+        for rule in [
+            RULE_EMPTY_TENANT,
+            RULE_UNBOUND_RESOLVE,
+            RULE_SUPER_ADMIN_READ,
+            RULE_UNBOUND_FORK,
+            RULE_UNBOUND_ORM_ACCESS,
+            RULE_UNBOUND_ORM_HANDOFF,
+            RULE_TENANT_FILTER_OFF,
+            RULE_RAW_SQL,
+            RULE_BLANK_TENANT_WRITE,
+        ] {
+            let since = rule_since(rule).unwrap_or_else(|| panic!("{rule} has no since version"));
+            assert!(Version::parse(since).is_some(), "{rule}");
+        }
+        // A repository pinned before the data-access rules sees them as
+        // warnings; one pinned at or after them sees them as written.
+        let mut old = vec![finding(RULE_RAW_SQL, TenancySeverity::Error)];
+        phase_in(&mut old, Version::parse("1.40.0"));
+        assert_eq!(old[0].pending_since, Some("1.41.0"));
+        let mut current = vec![finding(RULE_RAW_SQL, TenancySeverity::Error)];
+        phase_in(&mut current, Version::parse("1.41.0"));
+        assert_eq!(current[0].pending_since, None);
+    }
+
+    #[test]
+    fn sanctioned_helpers_are_read_from_the_manifest_in_either_spelling() {
+        for key in ["sanctioned-helpers", "sanctioned_helpers"] {
+            let severities = manifest_severities(&format!(
+                "[tenancy]\n{key} = [\"tenantSql\", \" crossTenantEm \", \"\"]\n"
+            ))
+            .unwrap();
+            assert_eq!(
+                severities.sanctioned_helpers,
+                ["crossTenantEm", "tenantSql"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_allow_that_exempts_nothing_is_reported_as_unused() {
+        let modules = probe_modules();
+        let services = modules.path().join("cac/services");
+        fs::write(
+            services.join("allowed.service.ts"),
+            r#"
+export async function f(em: EntityManager, id: string) {
+  // forklaunch-tenancy: allow still needed: ids are global
+  await em.find(Patient, { id }, { filters: false });
+  // forklaunch-tenancy: allow the code below was fixed long ago
+  await em.find(Patient, { id });
+}
+"#,
+        )
+        .unwrap();
+        let report =
+            audit_tenancy(modules.path(), &TenancySeverities::all(RuleSeverity::Error)).unwrap();
+        let unused: Vec<(&str, usize)> = report
+            .unused_allows
+            .iter()
+            .map(|u| (u.file.as_str(), u.line))
+            .collect();
+        assert_eq!(unused, vec![("cac/services/allowed.service.ts", 5)]);
+        assert!(report.exemptions.iter().any(|e| e.allow_line == 3));
     }
 }
