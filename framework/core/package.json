@@ -136,6 +136,8 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@mikro-orm/libsql": "7.2.13",
+    "@mikro-orm/migrations": "7.2.13",
+    "@mikro-orm/postgresql": "7.2.13",
     "@scalar/express-api-reference": "^0.10.43",
     "@types/cors": "^2.8.19",
     "@types/qs": "^6.15.1",

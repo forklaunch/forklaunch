@@ -149,3 +149,8 @@ export type {
 // Tenant-scoped EM proxy (wraps every operation in withEncryptionContext to
 // survive AsyncLocalStorage propagation through pg connection pool callbacks)
 export { wrapEmWithTenantContext } from './tenantEm';
+export {
+  runMigrationsWithLock,
+  type MigrationLockOrm,
+  type RunMigrationsWithLockOptions
+} from './migrationLock';
