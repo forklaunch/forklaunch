@@ -312,11 +312,11 @@ pub(crate) const BUNRUN_VERSION: &str = "~1.2.25";
 // @forklaunch/common
 pub(crate) const COMMON_VERSION: &str = "~2.0.0";
 // @forklaunch/core
-pub(crate) const CORE_VERSION: &str = "~4.2.0";
+pub(crate) const CORE_VERSION: &str = "~4.3.0";
 // @forklaunch/express
-pub(crate) const EXPRESS_VERSION: &str = "~2.2.1";
+pub(crate) const EXPRESS_VERSION: &str = "~2.2.2";
 // @forklaunch/hyper-express
-pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.1";
+pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.2";
 // uWebSockets.js — a peer of @forklaunch/hyper-express rather than one of its
 // dependencies, so generated projects must declare it themselves. pnpm 11
 // blocks git-resolved SUBdependencies (ERR_PNPM_EXOTIC_SUBDEP); a direct one is
@@ -399,7 +399,7 @@ pub(crate) const BETTER_SQLITE3_VERSION: &str = "^13.2.0";
 // dotenv
 pub(crate) const DOTENV_VERSION: &str = "^18.0.10";
 // jose
-pub(crate) const JOSE_VERSION: &str = "^6.2.18";
+pub(crate) const JOSE_VERSION: &str = "^6.2.19";
 // sqlite3
 pub(crate) const SQLITE3_VERSION: &str = "^6.0.1";
 // @anthropic-ai/sdk
