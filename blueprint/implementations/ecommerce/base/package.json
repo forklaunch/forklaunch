@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-ecommerce-base",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Ecommerce basic implementation for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -58,7 +58,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.3.0",
+    "@forklaunch/core": "^4.4.0",
     "@forklaunch/interfaces-ecommerce": "workspace:^",
     "@forklaunch/internal": "^1.2.38",
     "@forklaunch/validator": "^1.3.1",

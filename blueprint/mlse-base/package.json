@@ -43,11 +43,11 @@
     "topic:refresh": "DOTENV_FILE_PATH=.env.local pnpm tsx scripts/refresh-topics.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.15.0",
+    "@anthropic-ai/sdk": "^1.16.0",
     "@forklaunch/blueprint-core": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.3.0",
+    "@forklaunch/core": "^4.4.0",
     "@forklaunch/express": "^2.2.2",
     "@forklaunch/hyper-express": "^2.2.2",
     "@forklaunch/implementation-mlse-base": "workspace:^",

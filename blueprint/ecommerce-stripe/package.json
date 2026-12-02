@@ -39,7 +39,7 @@
     "@forklaunch/blueprint-iam-base": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.3.0",
+    "@forklaunch/core": "^4.4.0",
     "@forklaunch/express": "^2.2.2",
     "@forklaunch/hyper-express": "^2.2.2",
     "@forklaunch/implementation-ecommerce-base": "workspace:^",
