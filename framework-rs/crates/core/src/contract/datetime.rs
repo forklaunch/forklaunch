@@ -54,7 +54,8 @@
 //! #[schema]
 //! struct Invalid { time: Stamp }
 //! ```
-use forklaunch_common::utc::{self, Precision};
+use forklaunch_common::utc;
+pub use forklaunch_common::utc::Precision;
 pub use jiff::Timestamp;
 
 /// Seconds and a non-negative nanosecond fraction (the fraction of a
@@ -447,7 +448,10 @@ pub mod rfc3339 {
                 ("2024-02-29T12:34:56Z", "2024-02-29T12:34:56Z"),
                 ("2024-02-29T12:34:56.5Z", "2024-02-29T12:34:56.500Z"),
                 ("2024-02-29T12:34:56.12345Z", "2024-02-29T12:34:56.123450Z"),
-                ("2024-02-29T12:34:56.1234567Z", "2024-02-29T12:34:56.123456700Z"),
+                (
+                    "2024-02-29T12:34:56.1234567Z",
+                    "2024-02-29T12:34:56.123456700Z",
+                ),
                 ("2024-02-29T17:34:56+05:00", "2024-02-29T12:34:56Z"),
                 ("1969-12-31T23:59:59.5Z", "1969-12-31T23:59:59.500Z"),
             ] {
@@ -460,9 +464,7 @@ pub mod rfc3339 {
                     "{input}"
                 );
             }
-            assert!(
-                serde_json::from_value::<Dto>(serde_json::json!({"at": "yesterday"})).is_err()
-            );
+            assert!(serde_json::from_value::<Dto>(serde_json::json!({"at": "yesterday"})).is_err());
         }
     }
 }

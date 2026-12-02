@@ -1,6 +1,6 @@
 #![cfg(feature = "retention-calendar")]
-use jiff::Timestamp;
 use forklaunch_core::persistence::retention::RetentionDuration;
+use jiff::Timestamp;
 #[test]
 fn duration_grammar_and_actual_js_overflow_order() {
     for invalid in [

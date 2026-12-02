@@ -423,19 +423,16 @@ async fn refresh_preserves_original_identity_and_handles_optional_tokens_and_rot
     let fixture = ProviderFixture::new().await;
     let client = fixture.client().await;
     let login = initial_login(&fixture, &client).await;
-    let original = login
-        .claims
-        .clone()
-        .set_expiration(
-            // openidconnect's own date type, built from its serde form.
-            serde_json::from_value(json!(
-                forklaunch_common::utc::format_epoch_millis(
-                    forklaunch_common::utc::now_epoch_millis() - 1000
-                )
-                .unwrap()
-            ))
-            .unwrap(),
-        );
+    let original = login.claims.clone().set_expiration(
+        // openidconnect's own date type, built from its serde form.
+        serde_json::from_value(json!(
+            forklaunch_common::utc::format_epoch_millis(
+                forklaunch_common::utc::now_epoch_millis() - 1000
+            )
+            .unwrap()
+        ))
+        .unwrap(),
+    );
     let refresh_token = login.tokens.refresh_token().unwrap();
     for rotated in [None, Some("rotated-refresh-token")] {
         let mut response = json!({"access_token":"fresh-access", "token_type":"Bearer"});

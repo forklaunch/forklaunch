@@ -213,7 +213,7 @@ impl StripeBillingService<PostgresBillingStore> {
         else {
             return Ok(unresolved(operation));
         };
-        let now = chrono::Utc::now();
+        let now = crate::rfc3339(forklaunch_core::contract::datetime::Timestamp::now());
         let mut record = json!({"id":ticket.public_id().to_string(),"name":request.name,"description":request.description,"features":request.features,"active":request.active,"price":request.unit_amount,"currency":request.currency,"cadence":request.cadence,"externalId":provider["id"],"billingProvider":"stripe","providerFields":provider["product"],"createdAt":now,"updatedAt":now});
         for field in ["description", "features"] {
             if record[field].is_null() {

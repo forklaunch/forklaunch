@@ -2,7 +2,7 @@
 //! Authentication/session identities remain in the parent module. Stores are
 //! bound to a trusted tenant; caller-owned transaction adapters may implement
 //! these interfaces without changing the DTO or HTTP contracts.
-use chrono::{DateTime, Utc};
+use forklaunch_core::contract::datetime::{Timestamp, rfc3339};
 use forklaunch_core::domain::BlueprintResult;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,14 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+/// A present date member must be a timestamp; `null` is rejected as before.
+fn optional_timestamp<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    rfc3339::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -100,17 +108,19 @@ pub struct PermissionDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -183,17 +193,19 @@ pub struct RoleDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -342,17 +354,19 @@ pub struct UserDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -451,17 +465,19 @@ pub struct OrganizationDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 pub trait PermissionService: Send + Sync {

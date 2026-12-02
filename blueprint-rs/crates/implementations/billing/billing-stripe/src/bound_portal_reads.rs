@@ -12,7 +12,7 @@ pub struct StoredBoundPortalSession {
     pub record: BillingPortalDto,
     /// Final completion-clock TTL check, not the time at which all data is current.
     /// The data snapshot linearizes at the last matching SELECT before audit COMMIT.
-    pub observed_at: chrono::DateTime<chrono::Utc>,
+    pub observed_at: forklaunch_core::contract::datetime::Timestamp,
 }
 impl StripeBillingService<PostgresBillingStore> {
     /// No provider GET/POST. Requires current local provenance and same server policy.

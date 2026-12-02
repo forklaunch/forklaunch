@@ -153,7 +153,7 @@ async fn execute(
             stripe_names(&mut record);
             Ok((
                 StatusCode::OK,
-                json!({"state":"stored","observedAt":observed.observed_at,"record":record}),
+                json!({"state":"stored","observedAt":crate::rfc3339(observed.observed_at),"record":record}),
             ))
         }
         "inspectBoundPortalOperation" => match service

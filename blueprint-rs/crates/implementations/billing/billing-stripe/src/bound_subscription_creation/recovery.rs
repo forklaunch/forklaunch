@@ -152,7 +152,12 @@ impl StripeBillingService<PostgresBillingStore> {
                 &json!({}),
             )
             .await?;
-        event_identity(&event, event_id, &recovery, chrono::Utc::now().timestamp())?;
+        event_identity(
+            &event,
+            event_id,
+            &recovery,
+            forklaunch_core::contract::datetime::Timestamp::now().as_second(),
+        )?;
         let dependency = recovery.dependencies();
         let customer_id = dependency.provider_customer_id();
         let receipt = dependency.plan_receipt();
@@ -212,8 +217,8 @@ impl StripeBillingService<PostgresBillingStore> {
         {
             return Err(invalid());
         }
-        let now = chrono::Utc::now();
-        let mut record = json!({"id":recovery.public_id().to_string(),"partyId":dependency.party_id(),"partyType":dependency.party_type(),"productId":request.local_plan_id.to_string(),"active":current["status"]=="active","externalId":current["id"],"billingProvider":"stripe","startDate":start,"status":current["status"],"providerFields":current,"createdAt":now,"updatedAt":now});
+        let now = crate::rfc3339(forklaunch_core::contract::datetime::Timestamp::now());
+        let mut record = json!({"id":recovery.public_id().to_string(),"partyId":dependency.party_id(),"partyType":dependency.party_type(),"productId":request.local_plan_id.to_string(),"active":current["status"]=="active","externalId":current["id"],"billingProvider":"stripe","startDate":crate::rfc3339(start),"status":current["status"],"providerFields":current,"createdAt":now,"updatedAt":now});
         if let Some(description) = request.description {
             record["description"] = json!(description);
         }

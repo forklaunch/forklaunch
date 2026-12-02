@@ -62,7 +62,7 @@ fn plan() -> Value {
     json!({"id":"custom-plan","object":"plan","livemode":false,"active":true,"amount":1200,"currency":"usd","interval":"month","interval_count":1,"billing_scheme":"per_unit","usage_type":"licensed","product":{"id":"custom-product","object":"product","livemode":false,"active":true}})
 }
 fn session(n: usize) -> Value {
-    let now = chrono::Utc::now().timestamp();
+    let now = forklaunch_core::contract::datetime::Timestamp::now().as_second();
     json!({"id":format!("cs_owned_{n}"),"object":"checkout.session","livemode":false,"customer":"cus_owned","mode":"subscription","ui_mode":"hosted_page","status":"open","payment_status":"unpaid","payment_method_types":["card"],"success_url":"https://example.test/success","cancel_url":"https://example.test/cancel","currency":"usd","amount_subtotal":2400,"amount_total":2400,"automatic_tax":{"enabled":false},"allow_promotion_codes":false,"subscription":null,"payment_intent":null,"setup_intent":null,"payment_link":null,"invoice":null,"recovered_from":null,"total_details":{"amount_discount":0,"amount_shipping":0,"amount_tax":0},"created":now,"expires_at":now+3600,"url":"https://checkout.stripe.com/c/pay/owned-private"})
 }
 fn items(id: &str) -> Value {
@@ -277,7 +277,11 @@ async fn matrix(f: &Fixture) {
     };
     assert!(Uuid::parse_str(&record.id).is_ok());
     assert_eq!(record.customer_id, f.customer.to_string());
-    assert!(record.expires_at > chrono::Utc::now() + chrono::Duration::minutes(50));
+    assert!(
+        record.expires_at
+            > forklaunch_core::contract::datetime::Timestamp::now()
+                + jiff::SignedDuration::from_mins(50)
+    );
     assert!(matches!(
         service
             .create_bound_checkout_session(&profile, &publisher, op, request(f))

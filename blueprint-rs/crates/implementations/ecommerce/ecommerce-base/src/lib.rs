@@ -17,6 +17,7 @@ pub mod shipping;
 pub mod storage_compliance;
 pub mod store;
 pub mod webhook;
+use forklaunch_core::contract::datetime;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_ecommerce_interface::{
@@ -32,7 +33,7 @@ use store::{EcommerceStore, Field, Mutation, Query, Record, RecordKind, Selector
 
 #[must_use]
 pub fn timestamp() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    datetime::format_millis(&datetime::Timestamp::now())
 }
 fn id(value: Option<String>) -> String {
     value.unwrap_or_else(|| uuid::Uuid::new_v4().to_string())

@@ -1,5 +1,4 @@
 //! Explicit deterministic subset of configured TypeScript date preprocessing.
-use chrono::{DateTime, SecondsFormat, Utc};
 use forklaunch_core::contract::RouteContract;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
@@ -101,11 +100,9 @@ impl BillingRequestDateProfile {
             if !(MIN..=MAX).contains(&millis) {
                 return Err(unsupported());
             }
-            let date = DateTime::<Utc>::from_timestamp_millis(millis).ok_or_else(unsupported)?;
-            normalized.push((
-                name,
-                Value::String(date.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            ));
+            let date = forklaunch_core::common::utc::format_epoch_millis(millis)
+                .ok_or_else(unsupported)?;
+            normalized.push((name, Value::String(date)));
         }
         for (name, value) in normalized {
             object.insert(name.into(), value);

@@ -70,7 +70,7 @@ impl Fixture {
         }
     }
     fn token(&self, nonce: &str, subject: &str) {
-        let now = chrono::Utc::now().timestamp();
+        let now = forklaunch_core::contract::datetime::Timestamp::now().as_second();
         let claims = json!({"iss":self.issuer,"aud":"local-client","sub":subject,"iat":now,"exp":now+300,"nonce":nonce,"email":"one@example.com","email_verified":true,"roles":["admin"]});
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         header.kid = Some("fixture".into());

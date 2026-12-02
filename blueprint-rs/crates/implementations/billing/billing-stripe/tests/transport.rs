@@ -158,7 +158,7 @@ async fn managed_json_capabilities_bind_raw_body_path_and_fresh_nonce() {
                     "POST",
                     "/payments/onboarding-link",
                     SignedBody::Bytes(&body),
-                    chrono::Utc::now().timestamp_millis(),
+                    forklaunch_core::contract::datetime::Timestamp::now().as_millisecond(),
                     Duration::from_secs(5)
                 ));
                 assert!(observed.lock().unwrap().insert(auth.nonce().to_owned()));

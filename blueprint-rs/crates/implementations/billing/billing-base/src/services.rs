@@ -74,7 +74,7 @@ pub trait BillingStore: Send + Sync {
     ) -> impl Future<Output = BlueprintResult<Option<Value>>> + Send;
     /// Read the configured Checkout/`PaymentLink` cache DTO date subset without
     /// rewriting stored data. Generic reads remain unchanged. ISO/epoch values
-    /// use JS millisecond truncation within chrono's representable range;
+    /// use JS millisecond truncation within years -262143..=262142;
     /// locale/offsetless date strings are explicitly unsupported.
     fn get_configured_cached(
         &self,
@@ -565,7 +565,9 @@ impl<S: BillingStore> BillingPortalService for BaseBillingService<S> {
     }
 }
 fn timestamp() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    forklaunch_core::contract::datetime::format_millis(
+        &forklaunch_core::contract::datetime::Timestamp::now(),
+    )
 }
 fn decode<T: DeserializeOwned>(data: Value) -> BlueprintResult<T> {
     serde_json::from_value(data).map_err(|_| invalid())

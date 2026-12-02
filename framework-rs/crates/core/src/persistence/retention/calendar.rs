@@ -53,8 +53,9 @@ impl RetentionDuration {
         let time_of_day = millis.rem_euclid(86_400_000);
         let (year, month, day_of_month) = civil_from_days(day);
         // JS `setFullYear`: keep month and day, let the day overflow.
-        let after_year = overflow_days(year - i64::from(self.years), i64::from(month), day_of_month)
-            .ok_or_else(fail)?;
+        let after_year =
+            overflow_days(year - i64::from(self.years), i64::from(month), day_of_month)
+                .ok_or_else(fail)?;
         // JS `setMonth`: from the date the year setter produced.
         let (year, month, day_of_month) = civil_from_days(after_year);
         let after_month = overflow_days(

@@ -1,6 +1,6 @@
 use super::{BoundSubscriptionCreateRequest, invalid};
 use crate::bound_plan_creation::safe_reference;
-use chrono::{DateTime, Utc};
+use forklaunch_core::contract::datetime::Timestamp;
 use forklaunch_core::domain::BlueprintResult;
 use serde_json::Value;
 
@@ -136,7 +136,7 @@ fn integral(value: &Value) -> Option<u64> {
     })?;
     format!("{number:.0}").parse().ok()
 }
-fn timestamp(value: &Value) -> BlueprintResult<DateTime<Utc>> {
+fn timestamp(value: &Value) -> BlueprintResult<Timestamp> {
     let number = value
         .as_f64()
         .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 253_402_300_799.0 && v.fract() == 0.0)
@@ -144,7 +144,7 @@ fn timestamp(value: &Value) -> BlueprintResult<DateTime<Utc>> {
     let seconds = format!("{number:.0}")
         .parse::<i64>()
         .map_err(|_| invalid())?;
-    DateTime::from_timestamp(seconds, 0).ok_or_else(invalid)
+    Timestamp::new(seconds, 0).map_err(|_| invalid())
 }
 pub(super) fn subscription(
     value: &Value,
@@ -153,7 +153,7 @@ pub(super) fn subscription(
     receipt: &Value,
     request: &BoundSubscriptionCreateRequest,
     mode: bool,
-) -> BlueprintResult<(String, DateTime<Utc>)> {
+) -> BlueprintResult<(String, Timestamp)> {
     let id = value["id"]
         .as_str()
         .filter(|id| safe_reference(id) && id.starts_with("sub_"))

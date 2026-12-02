@@ -33,7 +33,9 @@ fn sign(method: &str, path: &str, body: Option<&str>) -> String {
         method,
         path,
         body.map_or(SignedBody::Absent, SignedBody::Text),
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        &forklaunch_core::contract::datetime::format_millis(
+            &forklaunch_core::contract::datetime::Timestamp::now(),
+        ),
         &uuid::Uuid::new_v4().to_string(),
     )
     .unwrap()

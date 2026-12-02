@@ -32,9 +32,8 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let era = year.div_euclid(400);
     let year_of_era = year - era * 400;
     let month = i64::from(month);
-    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5
-        + i64::from(day)
-        - 1;
+    let day_of_year =
+        (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(day) - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
@@ -118,7 +117,11 @@ pub fn format_epoch_millis(millis: i64) -> Option<String> {
 #[must_use]
 pub fn format_system_time(time: std::time::SystemTime, precision: Precision) -> Option<String> {
     match time.duration_since(std::time::UNIX_EPOCH) {
-        Ok(after) => format(i64::try_from(after.as_secs()).ok()?, after.subsec_nanos(), precision),
+        Ok(after) => format(
+            i64::try_from(after.as_secs()).ok()?,
+            after.subsec_nanos(),
+            precision,
+        ),
         Err(before) => {
             let before = before.duration();
             let seconds = i64::try_from(before.as_secs()).ok()?;
@@ -220,7 +223,12 @@ pub fn parse_rfc3339(text: &str) -> Option<Rfc3339> {
         if digits == 0 {
             return None;
         }
-        for (index, digit) in fraction.bytes().take(9).take_while(u8::is_ascii_digit).enumerate() {
+        for (index, digit) in fraction
+            .bytes()
+            .take(9)
+            .take_while(u8::is_ascii_digit)
+            .enumerate()
+        {
             nanos += u32::from(digit - b'0') * 10_u32.pow(8 - u32::try_from(index).ok()?);
         }
         rest = &fraction[digits..];
@@ -307,8 +315,11 @@ mod tests {
         assert!(format_epoch_millis(8_640_000_000_000_000).is_none());
         let epoch = std::time::UNIX_EPOCH;
         assert_eq!(
-            format_system_time(epoch - std::time::Duration::from_millis(1), Precision::Millis)
-                .unwrap(),
+            format_system_time(
+                epoch - std::time::Duration::from_millis(1),
+                Precision::Millis
+            )
+            .unwrap(),
             "1969-12-31T23:59:59.999Z"
         );
         assert_eq!(
@@ -345,7 +356,11 @@ mod tests {
             ("2024-02-29T07:34:56\u{2212}05:00", base, 0),
         ] {
             let parsed = parse_rfc3339(text).unwrap();
-            assert_eq!((parsed.unix_seconds, parsed.nanos), (seconds, nanos), "{text}");
+            assert_eq!(
+                (parsed.unix_seconds, parsed.nanos),
+                (seconds, nanos),
+                "{text}"
+            );
             assert!(!parsed.leap_second);
         }
         assert!(parse_rfc3339("2016-12-31T23:59:60Z").unwrap().leap_second);

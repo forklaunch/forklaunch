@@ -1,6 +1,5 @@
 //! Configured cache DTO date coercion. This never traverses opaque provider data.
 use super::BillingKind;
-use chrono::{DateTime, SecondsFormat, Utc};
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_validator::typescript_coerce::{DateCoercionError, date_epoch_millis};
@@ -51,10 +50,11 @@ pub(super) fn normalize(kind: BillingKind, mut data: Value) -> BlueprintResult<V
             DateCoercionError::Validation(_) => invalid(),
             DateCoercionError::UnsupportedStringFormat => unsupported(),
         })?;
-        // Preserve chrono's existing representable range, including signed
-        // extended years. JS TimeClip is wider; do not clamp those values.
-        let timestamp = DateTime::<Utc>::from_timestamp_millis(millis).ok_or_else(unsupported)?;
-        *value = Value::String(timestamp.to_rfc3339_opts(SecondsFormat::Millis, true));
+        // Years -262143..=262142, signed outside 0..=9999 (the range this
+        // profile has always had). JS TimeClip is wider; do not clamp those values.
+        let timestamp =
+            forklaunch_core::common::utc::format_epoch_millis(millis).ok_or_else(unsupported)?;
+        *value = Value::String(timestamp);
     }
     Ok(data)
 }

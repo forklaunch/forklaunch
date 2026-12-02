@@ -12,9 +12,10 @@ use std::{
     time::SystemTime,
 };
 fn date(value: &Value) -> SystemTime {
-    chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
+    forklaunch_core::contract::datetime::parse_rfc3339(value.as_str().unwrap())
         .unwrap()
-        .into()
+        .try_into()
+        .unwrap()
 }
 #[tokio::main]
 async fn main() {

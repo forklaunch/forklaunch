@@ -48,9 +48,7 @@ async fn main() {
         .is_err()
     );
     let now = input["now"].as_i64().unwrap();
-    let timestamp = chrono::DateTime::from_timestamp_millis(now)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let timestamp = forklaunch_core::common::utc::format_epoch_millis(now).unwrap();
     let body = r#"{"id":"concurrent","type":"email.delivered","feature":"email"}"#;
     let authorization = generate_hmac_auth_header(
         secret.as_bytes(),

@@ -49,7 +49,15 @@ fn auth(h: &HeaderMap) {
     assert!(!h.contains_key("stripe-account"));
 }
 fn session(n: usize) -> Value {
-    json!({"id":format!("bps_owned_{n}"),"object":"billing_portal.session","livemode":false,"customer":"cus_owned","configuration":"bpc_owned","return_url":"https://example.test/return","on_behalf_of":null,"flow":null,"created":chrono::Utc::now().timestamp(),"url":"https://billing.stripe.com/p/session/private"})
+    json!({"id":format!("bps_owned_{n}"),"object":"billing_portal.session","livemode":false,"customer":"cus_owned","configuration":"bpc_owned","return_url":"https://example.test/return","on_behalf_of":null,"flow":null,"created":forklaunch_core::contract::datetime::Timestamp::now().as_second(),"url":"https://billing.stripe.com/p/session/private"})
+}
+
+/// A date as the services write it (chrono's serde output: `Z`, 0/3/6/9 fraction digits).
+fn stamp(at: forklaunch_core::contract::datetime::Timestamp) -> String {
+    forklaunch_core::contract::datetime::format(
+        &at,
+        forklaunch_core::contract::datetime::Precision::Auto,
+    )
 }
 async fn create(State(p): State<Provider>, h: HeaderMap, body: String) -> Json<Value> {
     auth(&h);
@@ -97,7 +105,9 @@ fn sign(method: &str, path: &str, body: Option<&str>) -> String {
         method,
         path,
         body.map_or(SignedBody::Absent, SignedBody::Text),
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        &forklaunch_core::contract::datetime::format_millis(
+            &forklaunch_core::contract::datetime::Timestamp::now(),
+        ),
         &uuid::Uuid::new_v4().to_string(),
     )
     .unwrap()
@@ -468,8 +478,9 @@ async fn matrix(f: &Fixture) {
     assert_eq!(stored["state"], "stored");
     assert_eq!(stored["record"], created["record"]);
     assert!(
-        chrono::DateTime::parse_from_rfc3339(stored["observedAt"].as_str().unwrap()).unwrap()
-            >= chrono::DateTime::parse_from_rfc3339(
+        forklaunch_core::contract::datetime::parse_rfc3339(stored["observedAt"].as_str().unwrap())
+            .unwrap()
+            >= forklaunch_core::contract::datetime::parse_rfc3339(
                 created["record"]["createdAt"].as_str().unwrap()
             )
             .unwrap()
@@ -491,7 +502,9 @@ async fn matrix(f: &Fixture) {
             "GET",
             path,
             SignedBody::Absent,
-            &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            &forklaunch_core::contract::datetime::format_millis(
+                &forklaunch_core::contract::datetime::Timestamp::now(),
+            ),
             &Uuid::new_v4().to_string(),
         )
         .unwrap();
@@ -630,9 +643,10 @@ async fn expired_read(f: &Fixture, pool: &sqlx::PgPool, client: &Client, base: &
         panic!("fresh fixture")
     };
     let id = ticket.public_id();
-    let created = chrono::Utc::now() - chrono::Duration::minutes(6);
+    let created =
+        forklaunch_core::contract::datetime::Timestamp::now() - jiff::SignedDuration::from_mins(6);
     let provider = json!({"id":format!("bps_{}",id.simple()),"object":"billing_portal.session","livemode":false,"customer":"cus_owned","configuration":"bpc_owned","return_url":"https://example.test/return","url":"https://billing.stripe.com/p/session/private"});
-    let record = json!({"id":id.to_string(),"customerId":f.customer.to_string(),"providerFields":provider,"uri":provider["url"],"createdAt":created,"updatedAt":created,"expiresAt":created+chrono::Duration::minutes(5)});
+    let record = json!({"id":id.to_string(),"customerId":f.customer.to_string(),"providerFields":provider,"uri":provider["url"],"createdAt":stamp(created),"updatedAt":stamp(created),"expiresAt":stamp(created+jiff::SignedDuration::from_mins(5))});
     publisher.complete(ticket, record, || Ok(())).await.unwrap();
     let response = call(
         client,

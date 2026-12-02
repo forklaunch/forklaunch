@@ -105,7 +105,7 @@ async fn exercise(managed: bool) {
         .unwrap(),
     );
     let subscription = json!({"id":"sub_owned","object":"subscription","status":"paused","livemode":false,"customer":"cus_owned"});
-    let event = json!({"object":"event","type":"customer.subscription.paused","created":chrono::Utc::now().timestamp()-1,"livemode":false,"data":{"object":subscription}});
+    let event = json!({"object":"event","type":"customer.subscription.paused","created":forklaunch_core::contract::datetime::Timestamp::now().as_second()-1,"livemode":false,"data":{"object":subscription}});
     let evidence = Evidence {
         event: Arc::new(Mutex::new(event.clone())),
         subscription: Arc::new(Mutex::new(subscription.clone())),
@@ -125,12 +125,12 @@ async fn exercise(managed: bool) {
                     let auth = HmacAuthorization::parse(&authorization).unwrap();
                     let body = axum::body::to_bytes(request.into_body(), 8192).await.unwrap();
                     assert_eq!(auth.key_id(), "fixture-instance");
-                    assert!(auth.verify_at(b"fixture-key", "POST", path.strip_prefix("/instance-gateway").unwrap(), SignedBody::Bytes(&body), chrono::Utc::now().timestamp_millis(), Duration::from_secs(5)));
+                    assert!(auth.verify_at(b"fixture-key", "POST", path.strip_prefix("/instance-gateway").unwrap(), SignedBody::Bytes(&body), forklaunch_core::contract::datetime::Timestamp::now().as_millisecond(), Duration::from_secs(5)));
                     let body: Value = serde_json::from_slice(&body).unwrap();
                     state.paths.lock().unwrap().push(path.clone());
                     if path == "/instance-gateway/payments/context" {
                         assert_eq!(body["accountId"], "acct_owned");
-                        let now = chrono::Utc::now().timestamp_millis();
+                        let now = forklaunch_core::contract::datetime::Timestamp::now().as_millisecond();
                         let scope = json!({"version":1,"instanceId":"fixture-instance","organizationId":"org-owned","accountId":"acct_owned","livemode":false,"bindingGeneration":"00000000-0000-4000-8000-000000000001","apiVersion":body["apiVersion"],"issuedAt":now,"expiresAt":now+5000});
                         *state.scope.lock().unwrap() = scope.clone();
                         return Json(json!({"scope":scope,"contextToken":"fixture-token"}));
@@ -228,7 +228,7 @@ async fn exercise(managed: bool) {
         json!({"account":123}),
         json!({"account":{}}),
         json!({"context":"acct_other"}),
-        json!({"created":chrono::Utc::now().timestamp()+60}),
+        json!({"created":forklaunch_core::contract::datetime::Timestamp::now().as_second()+60}),
         json!({"created":0}),
     ]
     .into_iter()

@@ -527,14 +527,19 @@ pub(crate) fn build_rust_type(
                 .strip_prefix("::std::boxed::Box<")
                 .and_then(|value| value.strip_suffix('>'))
                 .unwrap_or(&item_type);
-            if date_shape(schema) && let Some(length)=schema.get("minItems").and_then(JsonValue::as_u64) && schema.get("maxItems").and_then(JsonValue::as_u64)==Some(length) {
+            if date_shape(schema)
+                && let Some(length) = schema.get("minItems").and_then(JsonValue::as_u64)
+                && schema.get("maxItems").and_then(JsonValue::as_u64) == Some(length)
+            {
                 return format!("[{item_type}; {length}]");
             }
             format!("::std::vec::Vec<{item_type}>")
         }
         Some("integer") => integer_rust_type(schema).to_string(),
         Some("number") => "f64".to_string(),
-        Some("string") if schema.get("x-forklaunch-date-codec").is_some() => "::forklaunch_universal_sdk::datetime::Timestamp".to_string(),
+        Some("string") if schema.get("x-forklaunch-date-codec").is_some() => {
+            "::forklaunch_universal_sdk::datetime::Timestamp".to_string()
+        }
         Some("string") => "::std::string::String".to_string(),
         Some("boolean") => "bool".to_string(),
         Some("null") => "()".to_string(),

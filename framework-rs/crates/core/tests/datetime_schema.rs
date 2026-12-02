@@ -1,8 +1,5 @@
 #![cfg(all(feature = "typed-schema", feature = "schema-validation"))]
-use forklaunch_core::contract::{
-    self,
-    datetime::Timestamp,
-};
+use forklaunch_core::contract::{self, datetime::Timestamp};
 
 #[contract::schema(unknown_fields = "deny")]
 #[derive(Debug)]
@@ -238,10 +235,7 @@ fn date_shapes_preserve_absence_null_and_collections() {
     assert!(parsed.maybe.is_none());
     assert!(parsed.supplied.is_missing());
     assert!(parsed.nullable.is_missing());
-    assert_eq!(
-        parsed.dates[0].unwrap().as_millisecond(),
-        1_709_210_096_123
-    );
+    assert_eq!(parsed.dates[0].unwrap().as_millisecond(), 1_709_210_096_123);
     let serialized = serde_json::to_value(parsed).unwrap();
     assert!(serialized.get("supplied").is_none());
     assert!(serialized.get("nullable").is_none());

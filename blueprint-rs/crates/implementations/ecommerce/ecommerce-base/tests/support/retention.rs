@@ -9,7 +9,10 @@ use forklaunch_ecommerce_base::{
 use forklaunch_ecommerce_interface::OrderStatus;
 use std::{sync::Arc, time::SystemTime};
 fn date(value: &str) -> SystemTime {
-    chrono::DateTime::parse_from_rfc3339(value).unwrap().into()
+    forklaunch_core::contract::datetime::parse_rfc3339(value)
+        .unwrap()
+        .try_into()
+        .unwrap()
 }
 
 #[allow(clippy::too_many_lines)]

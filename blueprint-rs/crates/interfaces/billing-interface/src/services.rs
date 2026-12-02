@@ -1,6 +1,6 @@
 //! Typed asynchronous billing services corresponding to the five TypeScript service interfaces.
 //! Enum strings are application-defined, as in the generic TypeScript interfaces.
-use chrono::{DateTime, Utc};
+use forklaunch_core::contract::datetime::{Timestamp, rfc3339};
 use forklaunch_core::domain::BlueprintResult;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,14 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+/// A present date member must be a timestamp; `null` is rejected as before.
+fn optional_timestamp<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    rfc3339::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -172,17 +180,19 @@ pub struct PlanDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -207,14 +217,17 @@ pub struct CreateSubscriptionDto {
     pub description: Option<String>,
     pub active: bool,
     pub external_id: String,
-    pub start_date: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub start_date: Timestamp,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub end_date: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub end_date: Option<Timestamp>,
     pub status: String,
     pub billing_provider: String,
     #[serde(
@@ -275,17 +288,19 @@ pub struct UpdateSubscriptionDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub start_date: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub start_date: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub end_date: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub end_date: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -325,14 +340,17 @@ pub struct SubscriptionDto {
     pub description: Option<String>,
     pub active: bool,
     pub external_id: String,
-    pub start_date: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub start_date: Timestamp,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub end_date: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub end_date: Option<Timestamp>,
     pub status: String,
     #[serde(
         default,
@@ -351,17 +369,19 @@ pub struct SubscriptionDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -398,7 +418,9 @@ pub struct CreateCheckoutSessionDto {
     )]
     #[schemars(with = "String")]
     pub cancel_redirect_uri: Option<String>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub expires_at: Timestamp,
     pub status: String,
     #[serde(
         default,
@@ -458,10 +480,11 @@ pub struct UpdateCheckoutSessionDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub expires_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub expires_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -506,7 +529,9 @@ pub struct CheckoutSessionDto {
     )]
     #[schemars(with = "String")]
     pub cancel_redirect_uri: Option<String>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub expires_at: Timestamp,
     pub status: String,
     #[serde(
         default,
@@ -518,17 +543,19 @@ pub struct CheckoutSessionDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -613,17 +640,19 @@ pub struct PaymentLinkDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -637,7 +666,9 @@ pub struct CreateBillingPortalDto {
     #[schemars(with = "String")]
     pub id: Option<String>,
     pub customer_id: String,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub expires_at: Timestamp,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -668,10 +699,11 @@ pub struct UpdateBillingPortalDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub expires_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub expires_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -693,7 +725,9 @@ pub struct UpdateBillingPortalDto {
 pub struct BillingPortalDto {
     pub id: String,
     pub customer_id: String,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub expires_at: Timestamp,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -711,17 +745,19 @@ pub struct BillingPortalDto {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub created_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional"
+        serialize_with = "rfc3339::option::serialize",
+        deserialize_with = "optional_timestamp"
     )]
-    #[schemars(with = "DateTime<Utc>")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Option<Timestamp>,
 }
 
 pub trait PlanService: Send + Sync {

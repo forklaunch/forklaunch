@@ -1,12 +1,12 @@
 //! Acknowledgement of an already-satisfied effect, not causal webhook repair.
 use crate::services::StripeBillingService;
-use chrono::{DateTime, Utc};
 use forklaunch_billing_base::services::{
     BillingKind,
     postgres::{
         PausedEffectAcknowledgement, PendingWebhook, PostgresBillingStore, StripeBindingScope,
     },
 };
+use forklaunch_core::contract::datetime::{self, Timestamp};
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use serde_json::Value;
@@ -57,6 +57,25 @@ fn subscription(value: &Value, id: &str, customer_id: &str, livemode: bool) -> B
     }
     Ok(())
 }
+/// Unix seconds of a `timestamptz::text` value (`2026-01-01 00:00:00.123+00`,
+/// offset `+hh`, `+hhmm` or `+hh:mm`) or of an RFC 3339 timestamp.
+fn postgres_seconds(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let offset_digits = |digits: usize| {
+        bytes.len() > digits
+            && matches!(bytes[bytes.len() - digits - 1], b'+' | b'-')
+            && bytes[bytes.len() - digits..].iter().all(u8::is_ascii_digit)
+    };
+    let normalized = if offset_digits(2) {
+        format!("{text}:00")
+    } else if offset_digits(4) {
+        let (head, minutes) = text.split_at(text.len() - 2);
+        format!("{head}:{minutes}")
+    } else {
+        text.to_owned()
+    };
+    datetime::parse_rfc3339(&normalized).map(Timestamp::as_second)
+}
 fn event_evidence(
     pending: &PendingWebhook,
     event: &Value,
@@ -65,16 +84,13 @@ fn event_evidence(
     livemode: bool,
     connected_account: Option<&str>,
 ) -> BlueprintResult<()> {
-    let started = DateTime::parse_from_str(&pending.started_at, "%Y-%m-%d %H:%M:%S%.f%#z")
-        .or_else(|_| DateTime::parse_from_rfc3339(&pending.started_at))
-        .map_err(|_| review())?;
+    let started = postgres_seconds(&pending.started_at).ok_or_else(review)?;
+    let now = Timestamp::now().as_second();
     let created = event["created"]
         .as_i64()
-        .filter(|created| {
-            *created >= 0 && *created <= started.timestamp() && *created <= Utc::now().timestamp()
-        })
+        .filter(|created| *created >= 0 && *created <= started && *created <= now)
         .ok_or_else(review)?;
-    if Utc::now().timestamp().saturating_sub(created) > 30 * 24 * 60 * 60
+    if now.saturating_sub(created) > 30 * 24 * 60 * 60
         || event["object"] != "event"
         || event["id"] != pending.event_id
         || event["type"] != pending.event_type
