@@ -40,7 +40,7 @@
     "@forklaunch/blueprint-core": "workspace:^",
     "@forklaunch/blueprint-iam-base": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
-    "@forklaunch/core": "^4.2.0",
+    "@forklaunch/core": "^4.3.0",
     "@forklaunch/implementation-iam-base": "workspace:^",
     "@forklaunch/interfaces-iam": "workspace:^",
     "@mikro-orm/core": "7.2.13",
@@ -54,7 +54,7 @@
     "@sinclair/typebox": "^0.34.52",
     "better-auth": "^1.7.29",
     "dotenv": "^18.0.10",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "pino": "^10.4.0",
     "uuid": "^14.0.3",
     "zod": "^4.6.7"
