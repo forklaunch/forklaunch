@@ -79,7 +79,7 @@ RUST_GENERATION = (E2E_RUST, PACKAGED, CLI_TESTS)
 CLI_PLATFORM_MODULES = (
     'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context', 'mcp',
     'data', 'deploy', 'dlq', 'drift', 'github', 'integrate', 'logout', 'managed', 'model',
-    'notifiers', 'observe', 'org', 'payments', 'score', 'version', 'voice', 'whoami', 'worker',
+    'notifiers', 'observe', 'org', 'payments', 'score', 'sms', 'version', 'voice', 'whoami', 'worker',
 )
 # CLI modules that write or edit projects (everything E2E exercises).
 CLI_GENERATION_MODULES = (
