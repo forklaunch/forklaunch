@@ -1,6 +1,6 @@
 use super::invalid;
 use crate::bound_plan_creation::safe_reference;
-use chrono::{DateTime, Utc};
+use forklaunch_core::contract::datetime::Timestamp;
 use forklaunch_core::domain::BlueprintResult;
 use serde_json::Value;
 
@@ -137,11 +137,12 @@ pub(super) fn integer(value: &Value) -> BlueprintResult<u64> {
         .ok_or_else(invalid)?;
     format!("{n:.0}").parse().map_err(|_| invalid())
 }
-pub(super) fn timestamp(value: &Value) -> BlueprintResult<DateTime<Utc>> {
+pub(super) fn timestamp(value: &Value) -> BlueprintResult<Timestamp> {
     let n = integer(value)?;
     let n = i64::try_from(n).map_err(|_| invalid())?;
-    DateTime::from_timestamp(n, 0)
-        .filter(|d| *d > DateTime::UNIX_EPOCH)
+    Timestamp::new(n, 0)
+        .ok()
+        .filter(|d| *d > Timestamp::UNIX_EPOCH)
         .ok_or_else(invalid)
 }
 pub(super) fn session(
@@ -210,8 +211,8 @@ pub(super) fn session(
     }
     let created = timestamp(&value["created"])?;
     let expires = timestamp(&value["expires_at"])?;
-    let duration = expires.signed_duration_since(created).num_seconds();
-    if !(1800..=86400).contains(&duration) || expires <= Utc::now() {
+    let duration = expires.duration_since(created).as_secs();
+    if !(1800..=86400).contains(&duration) || expires <= Timestamp::now() {
         return Err(invalid());
     }
     Ok(())

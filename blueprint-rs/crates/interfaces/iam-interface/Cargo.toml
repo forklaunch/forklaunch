@@ -8,11 +8,10 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-forklaunch-core = { version = "=0.5.0", path = "../../../../framework-rs/crates/core", features = ["http", "domain"] }
+forklaunch-core = { version = "=0.5.0", path = "../../../../framework-rs/crates/core", features = ["http", "domain", "date-codec"] }
 serde = { version = "1", features = ["derive"] }
 
-schemars = { version = "1.2", features = ["chrono04"] }
-chrono = { version = "0.4", default-features = false, features = ["serde"] }
+schemars = "1.2"
 serde_json = "1"
 
 [lints]

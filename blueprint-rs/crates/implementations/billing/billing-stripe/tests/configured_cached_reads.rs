@@ -393,11 +393,11 @@ async fn configured_cached_dates_match_actual_source_subset() {
                     "accepted" => {
                         let result = result.unwrap();
                         assert_eq!(
-                            serde_json::from_value::<chrono::DateTime<chrono::Utc>>(
-                                result[field].clone()
+                            forklaunch_core::common::utc::parse_rfc3339(
+                                result[field].as_str().unwrap()
                             )
                             .unwrap()
-                            .timestamp_millis(),
+                            .epoch_millis(),
                             case["epochMillis"].as_i64().unwrap(),
                             "{} {field}",
                             case["name"]

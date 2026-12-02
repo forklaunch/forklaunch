@@ -85,9 +85,17 @@ pub(crate) fn apply(field: &mut syn::Field, path: &syn::Path) -> syn::Result<boo
     Ok(true)
 }
 
+/// `Timestamp` is the native date (`forklaunch_core::contract::datetime::Timestamp`,
+/// i.e. `jiff::Timestamp`). `DateTime` is still recognised so a member left on
+/// chrono's `DateTime<Utc>` fails to compile with a missing `DateShape` impl
+/// instead of quietly serializing through some other path.
+fn is_date_ident(ident: &syn::Ident) -> bool {
+    ident == "Timestamp" || ident == "DateTime"
+}
+
 pub(crate) fn contains_date(ty: &syn::Type) -> bool {
     match ty {
-        syn::Type::Path(path) => path.path.segments.iter().any(|segment| segment.ident == "DateTime" || match &segment.arguments {
+        syn::Type::Path(path) => path.path.segments.iter().any(|segment| is_date_ident(&segment.ident) || match &segment.arguments {
             syn::PathArguments::AngleBracketed(args) => args.args.iter().any(|argument| matches!(argument,syn::GenericArgument::Type(ty) if contains_date(ty))),
             _=>false,
         }),

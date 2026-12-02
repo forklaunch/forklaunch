@@ -178,7 +178,7 @@ async fn event_linked_expiration_recovery() {
     result.unwrap();
 }
 fn event(w: &Wire, id: Uuid) -> Value {
-    json!({"id":"evt_owned","object":"event","type":"payment_link.updated","created":chrono::Utc::now().timestamp(),"api_version":STRIPE_API_VERSION,"livemode":false,"request":{"id":"req_owned","idempotency_key":w.key.lock().unwrap().clone()},"data":{"object":{"id":format!("plink_{}",id.simple()),"object":"payment_link","livemode":false,"active":true,"metadata":{"status":"EXPIRED"}}}})
+    json!({"id":"evt_owned","object":"event","type":"payment_link.updated","created":forklaunch_core::contract::datetime::Timestamp::now().as_second(),"api_version":STRIPE_API_VERSION,"livemode":false,"request":{"id":"req_owned","idempotency_key":w.key.lock().unwrap().clone()},"data":{"object":{"id":format!("plink_{}",id.simple()),"object":"payment_link","livemode":false,"active":true,"metadata":{"status":"EXPIRED"}}}})
 }
 async fn pending(
     f: &Fixture,
@@ -267,8 +267,14 @@ async fn matrix(f: &Fixture) {
         ("/data/object/metadata/status", json!("ACTIVE")),
         ("/data/object/id", json!("plink_other")),
         ("/created", json!(0)),
-        ("/created", json!(chrono::Utc::now().timestamp() + 301)),
-        ("/created", json!(chrono::Utc::now().timestamp() + 60)),
+        (
+            "/created",
+            json!(forklaunch_core::contract::datetime::Timestamp::now().as_second() + 301),
+        ),
+        (
+            "/created",
+            json!(forklaunch_core::contract::datetime::Timestamp::now().as_second() + 60),
+        ),
     ] {
         let mut bad = baseline.clone();
         *bad.pointer_mut(pointer).unwrap() = value;

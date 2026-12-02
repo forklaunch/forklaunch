@@ -46,7 +46,7 @@ impl PreviewModelGatewayClient {
     pub fn new(transport: InstanceGatewayClient) -> Self {
         Self {
             transport,
-            clock: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+            clock: Arc::new(|| forklaunch_common::utc::now_epoch_millis()),
         }
     }
     /// Loads the preview relay's trusted instance configuration.

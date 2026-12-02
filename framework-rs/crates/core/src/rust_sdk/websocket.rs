@@ -12,7 +12,7 @@ use crate::rust_sdk::RustSdkOptions;
 ///
 /// Consumers need `forklaunch-ws` (`transport`, `json-schema`), serde (`derive`),
 /// `serde_json`, tokio (`net`) and tokio-tungstenite 0.30. Date-bearing contracts
-/// also use forklaunch-universal-sdk for the shared checked chrono codec. Caller requests retain
+/// also use forklaunch-universal-sdk for the shared checked date codec. Caller requests retain
 /// authorization headers and subprotocols; connect returns the upgrade response.
 ///
 /// # Errors

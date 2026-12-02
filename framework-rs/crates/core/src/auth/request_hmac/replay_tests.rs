@@ -3,9 +3,9 @@ use super::*;
 async fn verifies_before_atomic_nonce_claim_and_rejects_replays_or_store_failure() {
     let secret = [7; 32];
     let timestamp = "2026-10-15T00:00:00.000Z";
-    let now = DateTime::parse_from_rfc3339(timestamp)
+    let now = forklaunch_common::utc::parse_rfc3339(timestamp)
         .unwrap()
-        .timestamp_millis();
+        .epoch_millis();
     let header = generate_hmac_auth_header(
         &secret,
         "worker",
@@ -104,9 +104,9 @@ fn in_memory_store_claims_once_until_expiry_and_stays_bounded() {
 #[test]
 fn nonce_claim_is_scoped_to_the_key_and_expires_with_the_signature() {
     let timestamp = "2026-10-15T00:00:00.000Z";
-    let signed_at = DateTime::parse_from_rfc3339(timestamp)
+    let signed_at = forklaunch_common::utc::parse_rfc3339(timestamp)
         .unwrap()
-        .timestamp_millis();
+        .epoch_millis();
     let header = generate_hmac_auth_header(
         &[7; 32],
         "worker",

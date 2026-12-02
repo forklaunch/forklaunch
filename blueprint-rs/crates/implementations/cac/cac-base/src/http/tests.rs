@@ -26,8 +26,9 @@ fn router() -> axum::Router {
 }
 static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn header(path: &str) -> String {
-    let timestamp = chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let timestamp = forklaunch_core::contract::datetime::format_millis(
+        &forklaunch_core::contract::datetime::Timestamp::try_from(SystemTime::now()).unwrap(),
+    );
     generate_hmac_auth_header(
         SECRET,
         "default",

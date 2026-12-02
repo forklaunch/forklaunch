@@ -6,7 +6,6 @@
 //! Payment-link and checkout mutations read the record first and call Stripe
 //! with its stored Stripe id (`plink_`/`cs_`); public ids stay local.
 use crate::client::{StripeBillingClient, StripeResource};
-use chrono::{Duration, Utc};
 use forklaunch_billing_base::services::{BaseBillingService, BillingStore};
 use forklaunch_billing_interface::services::{
     BillingPortalDto, BillingPortalService, CheckoutSessionDto, CheckoutSessionService,
@@ -15,8 +14,10 @@ use forklaunch_billing_interface::services::{
     SubscriptionDto, SubscriptionService, UpdateBillingPortalDto, UpdatePaymentLinkDto,
     UpdatePlanDto, UpdateSubscriptionDto,
 };
+use forklaunch_core::contract::datetime::Timestamp;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
+use jiff::SignedDuration;
 use serde_json::{Map, Value, json};
 
 fn validate_configured_subscription_update(
@@ -445,7 +446,7 @@ impl<S: BillingStore> CheckoutSessionService for StripeBillingService<S> {
         validate_creation_shape(&provider, "checkout.session")?;
         request.id = Some(provider_id(&provider)?.into());
         request.uri = provider_uri(&provider)?;
-        request.expires_at = Utc::now() + Duration::minutes(5);
+        request.expires_at = Timestamp::now() + SignedDuration::from_mins(5);
         request.provider_fields = Some(provider);
         self.base.create_checkout_session(request).await
     }
@@ -611,7 +612,7 @@ impl<S: BillingStore> BillingPortalService for StripeBillingService<S> {
         validate_creation_shape(&provider, "billing_portal.session")?;
         request.id = Some(provider_id(&provider)?.into());
         request.uri = Some(portal_uri(&provider)?);
-        request.expires_at = Utc::now() + Duration::minutes(5);
+        request.expires_at = Timestamp::now() + SignedDuration::from_mins(5);
         request.provider_fields = Some(provider);
         self.base.create_billing_portal_session(request).await
     }
@@ -635,7 +636,7 @@ impl<S: BillingStore> BillingPortalService for StripeBillingService<S> {
             .await?;
         validate_creation_shape(&provider, "billing_portal.session")?;
         request.uri = Some(portal_uri(&provider)?);
-        request.expires_at = Some(Utc::now() + Duration::minutes(5));
+        request.expires_at = Some(Timestamp::now() + SignedDuration::from_mins(5));
         request.provider_fields = Some(provider);
         self.base.update_billing_portal_session(request).await
     }

@@ -1,5 +1,5 @@
 //! Native durable customer records. Provider customer creation is a separate concern.
-use chrono::{DateTime, Utc};
+use forklaunch_core::contract::datetime::{Timestamp, rfc3339};
 use forklaunch_core::domain::BlueprintResult;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -44,8 +44,12 @@ pub struct CustomerDto {
     pub id: String,
     pub email: String,
     pub name: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub created_at: Timestamp,
+    #[serde(with = "rfc3339")]
+    #[schemars(with = "rfc3339::Schema")]
+    pub updated_at: Timestamp,
 }
 /// Tenant-bound durable customer CRUD; provider calls are deliberately separate.
 pub trait CustomerService: Send + Sync {

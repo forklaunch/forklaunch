@@ -249,7 +249,7 @@ impl StripeBillingService<PostgresBillingStore> {
             return Ok(unresolved(operation));
         }
         let request = publication.request();
-        let now = chrono::Utc::now();
+        let now = crate::rfc3339(forklaunch_core::contract::datetime::Timestamp::now());
         let record = json!({"id":publication.expected_envelope()["publicId"],"amount":request["amount"],"currency":request["currency"],"paymentMethods":request["paymentMethods"],"status":request["status"],"providerFields":provider,"createdAt":now,"updatedAt":now});
         if self
             .base()

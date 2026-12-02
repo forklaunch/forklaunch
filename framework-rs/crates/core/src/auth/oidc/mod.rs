@@ -214,7 +214,7 @@ impl OidcProvider {
             client_id: self.client_id.as_str().into(),
             redirect: self.redirect.as_str().into(),
             created: Instant::now(),
-            expires_at: chrono::Utc::now().timestamp() + 600,
+            expires_at: forklaunch_common::utc::now_epoch_seconds() + 600,
         })
     }
     /// Consume browser-bound pending state before exchanging a callback code.
@@ -270,7 +270,8 @@ impl OidcProvider {
             .id_token_verifier()
             .set_allowed_algs([CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256])
             .set_issue_time_verifier_fn(|issued| {
-                if issued > chrono::Utc::now() + chrono::Duration::seconds(60) {
+                // `issued` is openidconnect's own date type; compare it as epoch milliseconds.
+                if issued.timestamp_millis() > forklaunch_common::utc::now_epoch_millis() + 60_000 {
                     Err("invalid issue time".into())
                 } else {
                     Ok(())

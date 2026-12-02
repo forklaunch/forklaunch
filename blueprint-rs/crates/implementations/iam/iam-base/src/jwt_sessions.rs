@@ -221,7 +221,8 @@ pub(crate) mod tests {
     fn signed_sessions_bind_claims_and_have_unique_ids() {
         let issuer = issuer();
         let user = User::new("user-1", "private@example.test").with_role("member");
-        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let now = u64::try_from(forklaunch_core::contract::datetime::Timestamp::now().as_second())
+            .unwrap();
         let permissions = vec!["users:read".to_owned()];
         let first = issuer
             .issue(&user, "tenant-a", &permissions, now, now + 3600)

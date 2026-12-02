@@ -1,18 +1,15 @@
 #![cfg(all(feature = "typed-schema", feature = "schema-validation"))]
-use forklaunch_core::contract::{
-    self,
-    datetime::{DateTime, Utc},
-};
+use forklaunch_core::contract::{self, datetime::Timestamp};
 
 #[contract::schema(unknown_fields = "deny")]
 #[derive(Debug)]
-struct Timestamp {
-    created_at: DateTime<Utc>,
+struct Stamped {
+    created_at: Timestamp,
 }
 
 #[test]
 fn utc_dates_preserve_milliseconds_and_reject_loss() {
-    let output_schema = contract::schema_value_for::<Timestamp>();
+    let output_schema = contract::schema_value_for::<Stamped>();
     let input_schema = contract::codec::input_schema(&output_schema);
     let validate_input = contract::schema_validation::compile_checked(&input_schema).unwrap();
     let validate_output = contract::schema_validation::compile_checked(&output_schema).unwrap();
@@ -23,7 +20,7 @@ fn utc_dates_preserve_milliseconds_and_reject_loss() {
         "2024-02-29T12:34:56.123Z",
     ] {
         assert!(validate_input(&serde_json::json!({"created_at":input})).is_ok());
-        let parsed: Timestamp =
+        let parsed: Stamped =
             serde_json::from_value(serde_json::json!({"created_at":input})).unwrap();
         let output = serde_json::to_value(&parsed).unwrap();
         assert_eq!(output["created_at"].as_str().unwrap().len(), 24);
@@ -42,15 +39,13 @@ fn utc_dates_preserve_milliseconds_and_reject_loss() {
             "schema {input}"
         );
         assert!(
-            serde_json::from_value::<Timestamp>(serde_json::json!({"created_at":input})).is_err(),
+            serde_json::from_value::<Stamped>(serde_json::json!({"created_at":input})).is_err(),
             "{input}"
         );
     }
-    let precise = DateTime::parse_from_rfc3339("2024-02-29T12:34:56.123456Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let precise: Timestamp = "2024-02-29T12:34:56.123456Z".parse().unwrap();
     assert!(
-        serde_json::to_value(Timestamp {
+        serde_json::to_value(Stamped {
             created_at: precise
         })
         .is_err()
@@ -59,7 +54,7 @@ fn utc_dates_preserve_milliseconds_and_reject_loss() {
 
 #[test]
 fn wire_input_and_canonical_output_differ_explicitly() {
-    let output = contract::schema_value_for::<Timestamp>();
+    let output = contract::schema_value_for::<Stamped>();
     let input = contract::codec::input_schema(&output);
     assert_ne!(input, output);
     assert_eq!(
@@ -76,8 +71,8 @@ fn wire_input_and_canonical_output_differ_explicitly() {
 #[cfg_attr(not(feature = "build"), allow(dead_code))]
 #[contract::schema(unknown_fields = "deny")]
 struct Calendar {
-    entries: Vec<Timestamp>,
-    primary: Timestamp,
+    entries: Vec<Stamped>,
+    primary: Stamped,
     ordinary: String,
 }
 
@@ -136,7 +131,7 @@ fn date_assets_are_native_in_both_clients() {
     )
     .unwrap();
     assert!(ts.contains("created_at: Date"));
-    assert!(rs.contains("datetime::DateTime"));
+    assert!(rs.contains("datetime::Timestamp"));
     if let Ok(path) = std::env::var("FORKLAUNCH_DATE_SDK_DIR") {
         let path = std::path::Path::new(&path);
         std::fs::write(path.join("client.ts"), ts).unwrap();
@@ -184,8 +179,8 @@ fn unsupported_parameter_date_transports_are_not_silently_stringified() {
     let original = SdkGenerationPlan::from_registry(SdkTarget::TypeScript, &registry);
     let field = SdkField {
         name: "date".into(),
-        schema: "Timestamp".into(),
-        json_schema: Some(contract::schema_value_for::<Timestamp>().to_string()),
+        schema: "Stamped".into(),
+        json_schema: Some(contract::schema_value_for::<Stamped>().to_string()),
         required: true,
     };
     for location in ["params", "query", "headers", "response"] {
@@ -216,16 +211,16 @@ fn unsupported_parameter_date_transports_are_not_silently_stringified() {
 }
 
 use forklaunch_core::contract::{datetime::DateCodec, schema::Optional};
-type Stamp = DateTime<Utc>;
+type Stamp = Timestamp;
 #[contract::schema(unknown_fields = "deny")]
 struct DateShapes {
-    maybe: Option<DateTime<Utc>>,
+    maybe: Option<Timestamp>,
     #[field(optional)]
-    supplied: Optional<DateTime<Utc>>,
+    supplied: Optional<Timestamp>,
     #[field(optional,codec=DateCodec::UtcMilliseconds)]
     nullable: Optional<Option<Stamp>>,
-    dates: Vec<Option<DateTime<Utc>>>,
-    pair: [DateTime<Utc>; 2],
+    dates: Vec<Option<Timestamp>>,
+    pair: [Timestamp; 2],
     #[field(codec=DateCodec::UtcMilliseconds)]
     alias: Stamp,
 }
@@ -240,10 +235,7 @@ fn date_shapes_preserve_absence_null_and_collections() {
     assert!(parsed.maybe.is_none());
     assert!(parsed.supplied.is_missing());
     assert!(parsed.nullable.is_missing());
-    assert_eq!(
-        parsed.dates[0].unwrap().timestamp_millis(),
-        1_709_210_096_123
-    );
+    assert_eq!(parsed.dates[0].unwrap().as_millisecond(), 1_709_210_096_123);
     let serialized = serde_json::to_value(parsed).unwrap();
     assert!(serialized.get("supplied").is_none());
     assert!(serialized.get("nullable").is_none());
@@ -277,24 +269,19 @@ fn date_shapes_preserve_absence_null_and_collections() {
     }
 }
 
-#[contract::schema]
-struct UnboundAlias {
-    date: Stamp,
-}
-#[contract::schema]
-struct NestedUnboundAlias {
-    nested: UnboundAlias,
-}
+// An alias without a codec no longer compiles at all (`jiff::Timestamp` has no
+// schemars impl to fall back on; see the compile_fail doctest in
+// `contract::datetime`). A schema carrying the rejection marker, from any
+// source, must still be refused before emission.
 #[test]
-fn native_alias_policy_is_not_lost_to_transitive_derive_features() {
-    // Test-only chrono/serde + Schemars/chrono feature unification makes raw alias
-    // derives available; the portable schema must still reject the missing policy.
-    let schema = contract::schema_value_for::<NestedUnboundAlias>();
-    assert!(
-        schema
-            .to_string()
-            .contains("x-forklaunch-unbound-native-date")
-    );
+fn native_alias_policy_marker_is_rejected() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"nested": {"type": "object", "properties": {
+            "date": {"not": true, "x-forklaunch-unbound-native-date": true}
+        }, "required": ["date"]}},
+        "required": ["nested"]
+    });
     let validate = contract::schema_validation::compile_checked(&schema).unwrap();
     assert!(validate(&serde_json::json!({"nested":{"date":"2024-02-29T12:34:56.123Z"}})).is_err());
     #[cfg(feature = "build")]
@@ -318,9 +305,9 @@ fn native_alias_policy_is_not_lost_to_transitive_derive_features() {
 #[cfg(feature = "build")]
 #[test]
 fn unsupported_date_composition_graphs_fail_before_emission() {
-    let leaf = contract::schema_value_for::<Timestamp>();
+    let leaf = contract::schema_value_for::<Stamped>();
     let intersection = serde_json::json!({"allOf":[leaf.clone()]});
     assert!(forklaunch_core::codegen::compile_schema("Intersection", &intersection).is_err());
-    let siblings = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"Timestamp":leaf},"$ref":"#/$defs/Timestamp","additionalProperties":false});
+    let siblings = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"Stamped":leaf},"$ref":"#/$defs/Stamped","additionalProperties":false});
     assert!(forklaunch_core::codegen::compile_schema("Siblings", &siblings).is_err());
 }

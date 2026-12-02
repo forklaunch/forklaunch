@@ -1,10 +1,13 @@
 //! Configured cache DTO date coercion. This never traverses opaque provider data.
 use super::BillingKind;
-use chrono::{DateTime, SecondsFormat, Utc};
+use forklaunch_core::contract::datetime::{self, Timestamp};
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_validator::typescript_coerce::{DateCoercionError, date_epoch_millis};
 use serde_json::Value;
+
+/// 0000-01-01T00:00:00Z.
+const FIRST_YEAR_ZERO: Timestamp = Timestamp::constant(-62_167_219_200, 0);
 
 fn unsupported() -> BlueprintError {
     BlueprintError::new(
@@ -51,10 +54,13 @@ pub(super) fn normalize(kind: BillingKind, mut data: Value) -> BlueprintResult<V
             DateCoercionError::Validation(_) => invalid(),
             DateCoercionError::UnsupportedStringFormat => unsupported(),
         })?;
-        // Preserve chrono's existing representable range, including signed
-        // extended years. JS TimeClip is wider; do not clamp those values.
-        let timestamp = DateTime::<Utc>::from_timestamp_millis(millis).ok_or_else(unsupported)?;
-        *value = Value::String(timestamp.to_rfc3339_opts(SecondsFormat::Millis, true));
+        // The DTOs carry a Timestamp: years 0000..=9999, ending 9999-12-30T22:00Z.
+        // JS TimeClip is wider; report those values as unsupported, never clamp them.
+        let timestamp = Timestamp::from_millisecond(millis)
+            .ok()
+            .filter(|timestamp| *timestamp >= FIRST_YEAR_ZERO)
+            .ok_or_else(unsupported)?;
+        *value = Value::String(datetime::format_millis(&timestamp));
     }
     Ok(data)
 }

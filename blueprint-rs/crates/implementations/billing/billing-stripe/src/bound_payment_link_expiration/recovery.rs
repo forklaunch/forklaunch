@@ -22,7 +22,7 @@ fn event_matches(
     let key = event["request"]["idempotency_key"]
         .as_str()
         .ok_or_else(invalid)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = forklaunch_core::contract::datetime::Timestamp::now().as_second();
     // Narrow admission window is operator policy, not a Stripe causality or key-retention guarantee.
     if event["id"] != event_id
         || event["object"] != "event"

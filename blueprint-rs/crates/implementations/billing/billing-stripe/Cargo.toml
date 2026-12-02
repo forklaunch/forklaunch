@@ -18,9 +18,9 @@ typescript-routing = ["http", "forklaunch-axum/typescript-routing"]
 bound-checkout = ["http", "postgres-identity"]
 
 [dependencies]
-forklaunch-core = { version = "=0.5.0", path = "../../../../../framework-rs/crates/core", features = ["http", "domain", "provider-http", "stripe-webhook", "instance-gateway"] }
+forklaunch-core = { version = "=0.5.0", path = "../../../../../framework-rs/crates/core", features = ["http", "domain", "date-codec", "provider-http", "stripe-webhook", "instance-gateway"] }
 forklaunch-billing-base = { version = "=0.5.0", path = "../billing-base" }
-chrono = "0.4"
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 forklaunch-billing-interface = { version = "=0.5.0", path = "../../../interfaces/billing-interface" }
 
 hmac = "0.13"

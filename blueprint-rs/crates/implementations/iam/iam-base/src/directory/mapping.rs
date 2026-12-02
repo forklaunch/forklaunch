@@ -27,7 +27,7 @@ pub(crate) async fn create_with_id<T: DirectoryTransaction>(
     row.remove("id");
     let id = id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
     row.insert("id".into(), json!(id));
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = now_rfc3339();
     row.insert("createdAt".into(), json!(now));
     row.insert("updatedAt".into(), json!(now));
     match kind {
@@ -102,7 +102,7 @@ pub(crate) async fn update<T: DirectoryTransaction>(
         }
     }
     row.extend(patch);
-    row.insert("updatedAt".into(), json!(chrono::Utc::now().to_rfc3339()));
+    row.insert("updatedAt".into(), json!(now_rfc3339()));
     let row = Value::Object(row);
     tx.replace(kind, row.clone()).await?;
     if kind == DirectoryKind::Permission {
@@ -245,4 +245,17 @@ async fn organization<T: DirectoryTransaction>(
 fn normalize<T: DeserializeOwned + Serialize>(value: Value) -> BlueprintResult<Value> {
     let dto: T = serde_json::from_value(value).map_err(|_| storage_error())?;
     serde_json::to_value(dto).map_err(|_| storage_error())
+}
+
+/// The current time as these rows have always stored it: RFC 3339 with a
+/// `+00:00` offset and the fewest of zero, three, six or nine fractional digits.
+fn now_rfc3339() -> String {
+    let text = forklaunch_core::contract::datetime::format(
+        &forklaunch_core::contract::datetime::Timestamp::now(),
+        forklaunch_core::contract::datetime::Precision::Auto,
+    );
+    match text.strip_suffix('Z') {
+        Some(stamp) => format!("{stamp}+00:00"),
+        None => text,
+    }
 }

@@ -601,9 +601,10 @@ async fn postgres_business_rules_tenants_encryption_and_audit() {
     assert_eq!(failed_erase.records_deleted, 0);
     assert_eq!(failed_erase.failures.len(), 1);
     let cutoff: std::time::SystemTime =
-        chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
+        forklaunch_core::contract::datetime::parse_rfc3339("2020-01-01T00:00:00Z")
             .unwrap()
-            .into();
+            .try_into()
+            .unwrap();
     let policy = forklaunch_core::persistence::retention::RetentionPolicy::for_entity::<
         forklaunch_ecommerce_base::retention::OrderCompliance,
     >(

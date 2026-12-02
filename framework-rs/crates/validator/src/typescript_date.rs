@@ -29,7 +29,7 @@ impl std::error::Error for DateCoercionError {}
 /// years, and full dates followed by `THH:mm[:ss[.fraction]]` with `Z` or a signed
 /// `HH:mm`/`HHmm` offset. Fractional milliseconds truncate; day31 overflow and
 /// zero-only 24:00 roll over as in V8. Numeric epochs use JavaScript `TimeClip`.
-/// Returns `i64` milliseconds over the full Date range, independent of `chrono`.
+/// Returns `i64` milliseconds over the full Date range, independent of any date library.
 ///
 /// Offsetless datetimes, legacy/locale forms, and V8's negative-zero-year
 /// date-only fallback are unsupported, not misreported as validator failures.

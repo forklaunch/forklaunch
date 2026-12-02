@@ -78,7 +78,7 @@ pub(super) async fn platform(
             "POST",
             "/platform-events/payments",
             SignedBody::Bytes(&body),
-            chrono::Utc::now().timestamp_millis(),
+            forklaunch_core::contract::datetime::Timestamp::now().as_millisecond(),
             Duration::from_secs(300),
         )
     {

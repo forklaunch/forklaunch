@@ -36,7 +36,9 @@ fn sign(method: &str, path: &str, body: Option<&Value>, actor: &str) -> String {
         encoded
             .as_deref()
             .map_or(SignedBody::Absent, SignedBody::Text),
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        &forklaunch_core::contract::datetime::format_millis(
+            &forklaunch_core::contract::datetime::Timestamp::now(),
+        ),
         &Uuid::new_v4().to_string(),
     )
     .unwrap()
@@ -196,11 +198,9 @@ async fn matrix(f: &Fixture) {
                     assert_eq!(response.status(), 200, "{field}/{input}");
                     let body: Value = response.json().await.unwrap();
                     assert_eq!(
-                        serde_json::from_value::<chrono::DateTime<chrono::Utc>>(
-                            body[field].clone()
-                        )
-                        .unwrap()
-                        .timestamp_millis(),
+                        forklaunch_core::common::utc::parse_rfc3339(body[field].as_str().unwrap())
+                            .unwrap()
+                            .epoch_millis(),
                         expected
                     );
                     assert_eq!(state.calls.lock().await.len(), 1);

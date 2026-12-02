@@ -33,7 +33,9 @@ fn sign(path: &str, key_id: &str) -> String {
         "GET",
         path,
         SignedBody::Absent,
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        &forklaunch_core::contract::datetime::format_millis(
+            &forklaunch_core::contract::datetime::Timestamp::now(),
+        ),
         &Uuid::new_v4().to_string(),
     )
     .unwrap()

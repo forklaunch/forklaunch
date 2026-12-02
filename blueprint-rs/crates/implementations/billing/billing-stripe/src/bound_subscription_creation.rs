@@ -243,8 +243,8 @@ impl StripeBillingService<PostgresBillingStore> {
         else {
             return Ok(unresolved(operation));
         };
-        let now = chrono::Utc::now();
-        let mut record = json!({"id":ticket.public_id().to_string(),"partyId":party_id,"partyType":party_type,"productId":request.local_plan_id.to_string(),"active":provider["status"]=="active","externalId":provider["id"],"billingProvider":"stripe","startDate":start_date,"status":provider["status"],"providerFields":provider,"createdAt":now,"updatedAt":now});
+        let now = crate::rfc3339(forklaunch_core::contract::datetime::Timestamp::now());
+        let mut record = json!({"id":ticket.public_id().to_string(),"partyId":party_id,"partyType":party_type,"productId":request.local_plan_id.to_string(),"active":provider["status"]=="active","externalId":provider["id"],"billingProvider":"stripe","startDate":crate::rfc3339(start_date),"status":provider["status"],"providerFields":provider,"createdAt":now,"updatedAt":now});
         if let Some(description) = request.description {
             record["description"] = json!(description);
         }
@@ -274,7 +274,7 @@ impl StripeBillingService<PostgresBillingStore> {
         request: &BoundSubscriptionCreateRequest,
         fields: &Value,
         key: &str,
-    ) -> BlueprintResult<(Value, chrono::DateTime<chrono::Utc>)> {
+    ) -> BlueprintResult<(Value, forklaunch_core::contract::datetime::Timestamp)> {
         let created = self
             .client()
             .subscription_creation_request(

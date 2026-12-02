@@ -63,24 +63,28 @@
     "name": "extended-year",
     "input": "+010000-01-01T00:00:00.000Z",
     "profile": "accepted",
+    "native": "unsupported",
     "epochMillis": 253402300800000
   },
   {
     "name": "negative-year",
     "input": "-000001-01-01T00:00:00.000Z",
     "profile": "accepted",
+    "native": "unsupported",
     "epochMillis": -62198755200000
   },
   {
     "name": "chrono-late",
     "input": "+262142-01-01T00:00:00.000Z",
     "profile": "accepted",
+    "native": "unsupported",
     "epochMillis": 8210235340800000
   },
   {
     "name": "chrono-early",
     "input": "-262143-01-01T00:00:00.000Z",
     "profile": "accepted",
+    "native": "unsupported",
     "epochMillis": -8334601228800000
   },
   {

@@ -36,6 +36,8 @@ impl BoundPaymentLinkCreationProfile {
 }
 /// Historical creation outcome. Unresolved never means the provider did nothing.
 /// Inspect the operation; this API never automatically replays a pending POST.
+// Returned once per creation, so the record's size is not worth a box in the public shape.
+#[allow(clippy::large_enum_variant)]
 pub enum BoundPaymentLinkCreationOutcome {
     Completed {
         operation_id: Uuid,
@@ -215,7 +217,7 @@ impl StripeBillingService<PostgresBillingStore> {
                 operation_id: operation,
             });
         }
-        let now = chrono::Utc::now();
+        let now = crate::rfc3339(forklaunch_core::contract::datetime::Timestamp::now());
         let record = json!({"id":ticket.public_id().to_string(),"amount":request.amount,"currency":request.currency,"paymentMethods":request.payment_methods,"status":request.status,"providerFields":provider,"createdAt":now,"updatedAt":now});
         if self
             .base()

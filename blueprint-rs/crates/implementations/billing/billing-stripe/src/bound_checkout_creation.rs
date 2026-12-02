@@ -236,8 +236,8 @@ impl StripeBillingService<PostgresBillingStore> {
             });
         };
         let expires = validation::timestamp(&provider["expires_at"])?;
-        let now = chrono::Utc::now();
-        let record = json!({"id":ticket.public_id().to_string(),"customerId":request.local_customer_id.to_string(),"paymentMethods":["card"],"currency":receipt["currency"],"status":"PENDING","uri":provider["url"],"successRedirectUri":profile.success_url,"cancelRedirectUri":profile.cancel_url,"expiresAt":expires,"providerFields":provider,"createdAt":now,"updatedAt":now});
+        let now = crate::rfc3339(forklaunch_core::contract::datetime::Timestamp::now());
+        let record = json!({"id":ticket.public_id().to_string(),"customerId":request.local_customer_id.to_string(),"paymentMethods":["card"],"currency":receipt["currency"],"status":"PENDING","uri":provider["url"],"successRedirectUri":profile.success_url,"cancelRedirectUri":profile.cancel_url,"expiresAt":crate::rfc3339(expires),"providerFields":provider,"createdAt":now,"updatedAt":now});
         if publisher
             .complete(ticket, record.clone(), || {
                 context.ensure_current(self.client())

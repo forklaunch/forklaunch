@@ -4,7 +4,6 @@ mod commit_ack_proxy;
 #[path = "support/bound_portal_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
-use chrono::{DateTime, Utc};
 use fixture::Fixture;
 use forklaunch_billing_base::services::{
     BaseBillingService,
@@ -15,6 +14,7 @@ use forklaunch_billing_stripe::{
     client::{STRIPE_API_VERSION, StripeBillingClient},
     services::StripeBillingService,
 };
+use forklaunch_core::contract::datetime::Timestamp;
 use forklaunch_core::domain::AuditContext;
 use forklaunch_core::http::provider_http::ProviderHttpClient;
 use forklaunch_core::persistence::{TenantContext, encryption::FieldEncryptor};
@@ -36,11 +36,19 @@ fn profile(f: &Fixture) -> BoundPortalCreationProfile {
     )
     .unwrap()
 }
+
+/// A date as the services write it (chrono's serde output: `Z`, 0/3/6/9 fraction digits).
+fn stamp(at: forklaunch_core::contract::datetime::Timestamp) -> String {
+    forklaunch_core::contract::datetime::format(
+        &at,
+        forklaunch_core::contract::datetime::Precision::Auto,
+    )
+}
 async fn seed(
     f: &Fixture,
     publisher: &TrustedPortalPublisher,
-    created: DateTime<Utc>,
-    duration: chrono::Duration,
+    created: Timestamp,
+    duration: jiff::SignedDuration,
 ) -> (Uuid, Uuid, Value) {
     // Explicit trusted publisher fixture, not a claim that Stripe created this historical session.
     let operation = Uuid::new_v4();
@@ -59,8 +67,8 @@ async fn seed(
         panic!("new reservation")
     };
     let public = ticket.public_id();
-    let provider = json!({"id":format!("bps_{}",public.simple()),"object":"billing_portal.session","livemode":false,"customer":"cus_owned","configuration":"bpc_owned","return_url":"https://example.test/return","url":"https://billing.stripe.com/p/session/private","created":created.timestamp(),"on_behalf_of":null,"flow":null});
-    let record = json!({"id":public.to_string(),"customerId":f.customer.to_string(),"uri":provider["url"],"providerFields":provider,"createdAt":created,"updatedAt":created,"expiresAt":created+duration});
+    let provider = json!({"id":format!("bps_{}",public.simple()),"object":"billing_portal.session","livemode":false,"customer":"cus_owned","configuration":"bpc_owned","return_url":"https://example.test/return","url":"https://billing.stripe.com/p/session/private","created":created.as_second(),"on_behalf_of":null,"flow":null});
+    let record = json!({"id":public.to_string(),"customerId":f.customer.to_string(),"uri":provider["url"],"providerFields":provider,"createdAt":stamp(created),"updatedAt":stamp(created),"expiresAt":stamp(created+duration)});
     publisher
         .complete(ticket, record.clone(), || Ok(()))
         .await
@@ -124,8 +132,13 @@ async fn matrix(f: &Fixture) {
         .validate_portal_local_expiration_configuration()
         .await
         .unwrap();
-    let (operation, id, record) =
-        seed(f, &publisher, Utc::now(), chrono::Duration::minutes(5)).await;
+    let (operation, id, record) = seed(
+        f,
+        &publisher,
+        Timestamp::now(),
+        jiff::SignedDuration::from_mins(5),
+    )
+    .await;
     // Owned schema-15 upgrade simulation with an existing sealed Portal receipt.
     sqlx::raw_sql("DROP TABLE fl_billing.portal_local_expirations; DROP FUNCTION fl_billing.guard_portal_expiration_history(); DELETE FROM fl_billing._sqlx_migrations WHERE version=16").execute(&f.owner).await.unwrap();
     PostgresBillingStore::migrate(&f.owner).await.unwrap();
@@ -263,8 +276,8 @@ async fn matrix(f: &Fixture) {
     let (_, expired, _) = seed(
         f,
         &publisher,
-        Utc::now() - chrono::Duration::minutes(6),
-        chrono::Duration::minutes(5),
+        Timestamp::now() - jiff::SignedDuration::from_mins(6),
+        jiff::SignedDuration::from_mins(5),
     )
     .await;
     assert!(
@@ -293,7 +306,13 @@ async fn faults(
     service: &StripeBillingService<PostgresBillingStore>,
 ) {
     use forklaunch_billing_base::services::BillingKind;
-    let (_, id, _) = seed(f, publisher, Utc::now(), chrono::Duration::minutes(5)).await;
+    let (_, id, _) = seed(
+        f,
+        publisher,
+        Timestamp::now(),
+        jiff::SignedDuration::from_mins(5),
+    )
+    .await;
     let role = f.pool.connect_options().get_username().to_owned();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "REVOKE INSERT ON fl_billing.portal_local_expirations FROM {role}"
@@ -370,7 +389,13 @@ async fn faults(
     );
     pool.close().await;
     proxy.abort();
-    let (_, stale, _) = seed(f, publisher, Utc::now(), chrono::Duration::minutes(5)).await;
+    let (_, stale, _) = seed(
+        f,
+        publisher,
+        Timestamp::now(),
+        jiff::SignedDuration::from_mins(5),
+    )
+    .await;
     touch(f, "customer", f.customer).await;
     assert!(
         service
@@ -397,8 +422,8 @@ async fn expiry_during_audit(f: &Fixture, publisher: &TrustedPortalPublisher) {
     let (_, id, _) = seed(
         f,
         publisher,
-        Utc::now() - chrono::Duration::minutes(5) + chrono::Duration::seconds(2),
-        chrono::Duration::minutes(5),
+        Timestamp::now() - jiff::SignedDuration::from_mins(5) + jiff::SignedDuration::from_secs(2),
+        jiff::SignedDuration::from_mins(5),
     )
     .await;
     let binding = f

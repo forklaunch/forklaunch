@@ -23,8 +23,7 @@ async fn per_route_keys_do_not_authorize_other_methods_paths_or_default_keys() {
             [("instance-1".into(), b"instance-secret".to_vec())],
         )
         .unwrap();
-    let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let now = forklaunch_common::utc::now_millis();
     for (case, (method, path, id, secret, allowed)) in [
         (
             HttpMethod::Post,

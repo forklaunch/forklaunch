@@ -216,8 +216,8 @@ impl StripeBillingService<PostgresBillingStore> {
                 operation_id: operation,
             });
         };
-        let now = chrono::Utc::now();
-        let record = json!({"id":ticket.public_id().to_string(),"customerId":local_customer_id.to_string(),"uri":provider["url"],"expiresAt":now+chrono::Duration::minutes(5),"providerFields":provider,"createdAt":now,"updatedAt":now});
+        let now = forklaunch_core::contract::datetime::Timestamp::now();
+        let record = json!({"id":ticket.public_id().to_string(),"customerId":local_customer_id.to_string(),"uri":provider["url"],"expiresAt":crate::rfc3339(now + jiff::SignedDuration::from_mins(5)),"providerFields":provider,"createdAt":crate::rfc3339(now),"updatedAt":crate::rfc3339(now)});
         if publisher
             .complete(ticket, record.clone(), || {
                 context.ensure_current(self.client())

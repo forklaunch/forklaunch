@@ -30,7 +30,7 @@ struct Response {
 
 #[contract::schema(unknown_fields = "deny")]
 struct Date {
-    at: chrono::DateTime<chrono::Utc>,
+    at: forklaunch_core::contract::datetime::Timestamp,
 }
 #[contract::schema(unknown_fields = "deny")]
 struct Headers {

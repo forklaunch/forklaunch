@@ -47,7 +47,7 @@ fn verifier(seen: Seen) -> Router {
                     method.as_str(),
                     uri.path(),
                     body,
-                    chrono::Utc::now().timestamp_millis(),
+                    forklaunch_common::utc::now_epoch_millis(),
                     Duration::from_secs(300),
                 ) {
                     return StatusCode::FORBIDDEN;

@@ -2,6 +2,7 @@ use super::{InMemoryEcommerceStore, Record, RecordKind};
 use crate::retention::{storage_error, validate};
 use forklaunch_core::{
     common::FrameworkResult,
+    contract::datetime,
     persistence::retention::{RetentionAction, RetentionRequest, RetentionStore},
 };
 use std::time::SystemTime;
@@ -14,9 +15,9 @@ fn created(record: &Record) -> FrameworkResult<Option<SystemTime>> {
         .created_at
         .as_deref()
         .map(|date| {
-            chrono::DateTime::parse_from_rfc3339(date)
-                .map(Into::into)
-                .map_err(storage_error)
+            datetime::parse_rfc3339(date)
+                .and_then(|date| SystemTime::try_from(date).ok())
+                .ok_or_else(|| storage_error(date))
         })
         .transpose()
 }
@@ -53,8 +54,9 @@ impl RetentionStore for InMemoryEcommerceStore {
             }
         }
         let count = selected.len();
-        let now = chrono::DateTime::<chrono::Utc>::from(request.now)
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = datetime::Timestamp::try_from(request.now)
+            .map(|now| datetime::format_millis(&now))
+            .map_err(storage_error)?;
         for (_, id) in selected {
             match request.policy.action() {
                 RetentionAction::Delete => {

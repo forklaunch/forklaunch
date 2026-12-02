@@ -9,7 +9,7 @@
 //! [`HmacAuthorization::verify_at`](crate::auth::request_hmac::HmacAuthorization::verify_at) also enforces timestamp freshness. A shared
 //! nonce store is an application-owned policy, separate from signature checking.
 use crate::auth::{AuthError, hmac_sign, hmac_verify};
-use chrono::{DateTime, Datelike, SecondsFormat, Utc};
+use forklaunch_common::utc::{self, Precision, Rfc3339};
 use std::{fmt, time::Duration};
 
 /// Authenticate a request and atomically claim its nonce in a shared store.
@@ -172,7 +172,7 @@ pub enum SignedBody<'a> {
 /// A parsed credential. Debug never exposes the credential or signature.
 pub struct HmacAuthorization<'a> {
     key_id: &'a str,
-    timestamp: DateTime<Utc>,
+    timestamp: Rfc3339,
     nonce: &'a str,
     signature: &'a str,
 }
@@ -246,7 +246,7 @@ impl<'a> HmacAuthorization<'a> {
     }
     #[must_use]
     pub fn timestamp_unix_millis(&self) -> i64 {
-        self.timestamp.timestamp_millis()
+        self.timestamp.epoch_millis()
     }
 
     /// Verifies the signature in constant time. Select the configured secret by
@@ -313,7 +313,7 @@ pub fn generate_hmac_auth_header(
     if !component(key_id) {
         return Err(AuthError::InvalidCredentials);
     }
-    let timestamp = parse_timestamp(timestamp)?.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let timestamp = millis_text(parse_timestamp(timestamp)?)?;
     let signature = create_hmac_token(secret, method, path, body, &timestamp, nonce)?;
     Ok(format!(
         "HMAC keyId={key_id} ts={timestamp} nonce={nonce} signature={signature}"
@@ -332,25 +332,30 @@ fn component(value: &str) -> bool {
         && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-fn parse_timestamp(timestamp: &str) -> Result<DateTime<Utc>, AuthError> {
+fn parse_timestamp(timestamp: &str) -> Result<Rfc3339, AuthError> {
     if timestamp.len() > 64 {
         return Err(AuthError::InvalidCredentials);
     }
-    let value = DateTime::parse_from_rfc3339(timestamp)
-        .map_err(|_| AuthError::InvalidCredentials)?
-        .with_timezone(&Utc);
-    // Leap-second encodings are accepted by chrono, but not JavaScript Date.
-    if !(0..=9999).contains(&value.year()) || value.timestamp_subsec_nanos() >= 1_000_000_000 {
+    let value = utc::parse_rfc3339(timestamp).ok_or(AuthError::InvalidCredentials)?;
+    // Leap-second encodings are valid RFC 3339, but not JavaScript Date.
+    let (year, _, _) = utc::civil_from_days(value.unix_seconds.div_euclid(86_400));
+    if !(0..=9999).contains(&year) || value.leap_second {
         return Err(AuthError::InvalidCredentials);
     }
     Ok(value)
+}
+
+/// The signed form: UTC, exactly three fractional digits, as `Date.toISOString()`.
+fn millis_text(timestamp: Rfc3339) -> Result<String, AuthError> {
+    utc::format(timestamp.unix_seconds, timestamp.nanos, Precision::Millis)
+        .ok_or(AuthError::InvalidCredentials)
 }
 
 fn payload(
     method: &str,
     path: &str,
     body: SignedBody<'_>,
-    timestamp: DateTime<Utc>,
+    timestamp: Rfc3339,
     nonce: &str,
 ) -> Result<String, AuthError> {
     if !component(method) || path.is_empty() || path.contains(['\r', '\n']) || !component(nonce) {
@@ -365,7 +370,7 @@ fn payload(
     };
     Ok(format!(
         "{method}\n{path}\n{body}{}\n{nonce}",
-        timestamp.to_rfc3339_opts(SecondsFormat::Millis, true)
+        millis_text(timestamp)?
     ))
 }
 

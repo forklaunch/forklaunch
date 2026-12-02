@@ -2,9 +2,10 @@
 use super::super::DurableStripeBinding;
 use super::{IntentRow, PostgresBillingStore, conflict, db_error, storage_error};
 use crate::services::{BillingKind, Scope};
-use chrono::{DateTime, Duration, Utc};
+use forklaunch_core::contract::datetime::{self, Timestamp};
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
+use jiff::SignedDuration;
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -15,15 +16,14 @@ fn expired() -> BlueprintError {
         "Stored portal session is outside its original local lifetime",
     )
 }
-fn lifetime(record: &Value, started: DateTime<Utc>, now: DateTime<Utc>) -> BlueprintResult<()> {
-    let date = |key: &str| -> BlueprintResult<DateTime<Utc>> {
-        DateTime::parse_from_rfc3339(record[key].as_str().ok_or_else(storage_error)?)
-            .map(|v| v.with_timezone(&Utc))
-            .map_err(|_| storage_error())
+fn lifetime(record: &Value, started: Timestamp, now: Timestamp) -> BlueprintResult<()> {
+    let date = |key: &str| -> BlueprintResult<Timestamp> {
+        datetime::parse_rfc3339(record[key].as_str().ok_or_else(storage_error)?)
+            .ok_or_else(storage_error)
     };
     let created = date("createdAt")?;
     let expires = date("expiresAt")?;
-    if expires.signed_duration_since(created) != Duration::minutes(5) {
+    if expires.duration_since(created) != SignedDuration::from_mins(5) {
         return Err(conflict());
     }
     if now < started || started < created || now < created || now >= expires {
@@ -45,7 +45,7 @@ impl PostgresBillingStore {
         api_version: &str,
         configuration_id: &str,
         return_url: &str,
-    ) -> BlueprintResult<(Value, DateTime<Utc>)> {
+    ) -> BlueprintResult<(Value, Timestamp)> {
         let (record, observed, _) = self
             .access_stored_portal_creation(
                 binding,
@@ -82,8 +82,8 @@ impl PostgresBillingStore {
         configuration_id: &str,
         return_url: &str,
         expire: bool,
-    ) -> BlueprintResult<(Value, DateTime<Utc>, bool)> {
-        let started = Utc::now();
+    ) -> BlueprintResult<(Value, Timestamp, bool)> {
+        let started = Timestamp::now();
         if binding.tenant != self.tenant.id() || binding.kind != BillingKind::BillingPortal {
             return Err(conflict());
         }
@@ -163,7 +163,7 @@ impl PostgresBillingStore {
         if observed["customerBinding"]["provider_customer_id"] != fields["customer"] {
             return Err(conflict());
         }
-        lifetime(&receipt, started, Utc::now())?;
+        lifetime(&receipt, started, Timestamp::now())?;
         let record = self
             .decode(
                 &mut tx,
@@ -187,12 +187,12 @@ impl PostgresBillingStore {
         if expire {
             sqlx::query("INSERT INTO fl_billing.portal_local_expirations(tenant_id,public_id,operation_id,actor_id,profile_hash,binding_id,correlation_id) VALUES($1,$2::uuid,$3::uuid,$4,$5,$6::uuid,$7)")
                 .bind(self.tenant.id()).bind(binding.public_id.to_string()).bind(operation.to_string()).bind(actor).bind(super::expiration::profile_hash(&binding.scope,api_version,configuration_id,return_url)).bind(binding.binding_id.to_string()).bind(&self.audit.correlation_id).execute(&mut *tx).await.map_err(db_error)?;
-            lifetime(&record, started, Utc::now())?;
+            lifetime(&record, started, Timestamp::now())?;
             let confirmed = tx.commit().await.is_ok();
-            return Ok((Value::Null, Utc::now(), confirmed));
+            return Ok((Value::Null, Timestamp::now(), confirmed));
         }
         tx.commit().await.map_err(db_error)?;
-        let observed_at = Utc::now();
+        let observed_at = Timestamp::now();
         lifetime(&record, started, observed_at)?;
         Ok((record, observed_at, true))
     }
@@ -217,27 +217,26 @@ mod tests {
     use serde_json::json;
     #[test]
     fn original_five_minute_lifetime_never_extends_or_accepts_clock_reversal() {
-        let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let end = start + Duration::minutes(5);
-        let record = json!({"createdAt":start,"expiresAt":end});
+        let stamp = |at: Timestamp| json!(datetime::format(&at, datetime::Precision::Auto));
+        let start = datetime::parse_rfc3339("2026-01-01T00:00:00Z").unwrap();
+        let end = start + SignedDuration::from_mins(5);
+        let record = json!({"createdAt":stamp(start),"expiresAt":stamp(end)});
         assert!(lifetime(&record, start, start).is_ok());
-        assert!(lifetime(&record, start, end - Duration::nanoseconds(1)).is_ok());
+        assert!(lifetime(&record, start, end - SignedDuration::from_nanos(1)).is_ok());
         for (first, last) in [
             (start, end),
-            (start, end + Duration::nanoseconds(1)),
-            (start - Duration::nanoseconds(1), start),
-            (start + Duration::seconds(1), start),
+            (start, end + SignedDuration::from_nanos(1)),
+            (start - SignedDuration::from_nanos(1), start),
+            (start + SignedDuration::from_secs(1), start),
         ] {
             assert!(lifetime(&record, first, last).is_err());
         }
         for expiry in [
-            end - Duration::nanoseconds(1),
-            end + Duration::nanoseconds(1),
+            end - SignedDuration::from_nanos(1),
+            end + SignedDuration::from_nanos(1),
         ] {
             let mut bad = record.clone();
-            bad["expiresAt"] = json!(expiry);
+            bad["expiresAt"] = stamp(expiry);
             assert!(lifetime(&bad, start, start).is_err());
         }
     }

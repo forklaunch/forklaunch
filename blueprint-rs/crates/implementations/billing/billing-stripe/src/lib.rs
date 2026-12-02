@@ -174,3 +174,21 @@ pub mod bound_portal_reads;
 
 #[cfg(feature = "postgres-identity")]
 pub mod bound_checkout_creation;
+
+/// RFC 3339 as these records have always been written (chrono's serde output):
+/// UTC with `Z` and the fewest of zero, three, six or nine fractional digits.
+pub(crate) fn rfc3339(at: forklaunch_core::contract::datetime::Timestamp) -> String {
+    forklaunch_core::contract::datetime::format(
+        &at,
+        forklaunch_core::contract::datetime::Precision::Auto,
+    )
+}
+
+/// [`rfc3339`] for whole Unix seconds, over years -262143..=262142.
+pub(crate) fn rfc3339_seconds(seconds: i64) -> Option<String> {
+    forklaunch_core::common::utc::format(
+        seconds,
+        0,
+        forklaunch_core::contract::datetime::Precision::Auto,
+    )
+}

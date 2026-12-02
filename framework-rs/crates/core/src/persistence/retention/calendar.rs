@@ -1,7 +1,8 @@
 //! Explicit UTC calendar policies matching TypeScript Date setter order in TZ=UTC.
 use super::{RetentionAction, RetentionPolicy, invalid};
 use crate::{common::FrameworkResult, persistence::compliance::ComplianceMetadata};
-use chrono::{DateTime, Datelike as _, Duration, NaiveDate, Utc};
+use forklaunch_common::utc::{civil_from_days, days_from_civil};
+use jiff::Timestamp;
 
 /// ISO date-only duration. Fractional units, weeks and time units are unsupported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,31 +42,49 @@ impl RetentionDuration {
     /// Month-end and leap-day overflow deliberately match JS Date, not clamping.
     /// This does not infer the server's local timezone or implement DST policies.
     /// # Errors
-    /// Rejects submillisecond timestamps and calendar overflow outside Chrono's range.
-    pub fn subtract_utc(self, now: DateTime<Utc>) -> FrameworkResult<DateTime<Utc>> {
+    /// Rejects submillisecond timestamps and cutoffs before `-9999-01-01`.
+    pub fn subtract_utc(self, now: Timestamp) -> FrameworkResult<Timestamp> {
         let fail = || invalid("Retention calendar cutoff is out of range");
-        if !now.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
+        if now.subsec_nanosecond() % 1_000_000 != 0 {
             return Err(fail());
         }
-        let year = i64::from(now.year()) - i64::from(self.years);
-        let after_year = overflow_date(year, i64::from(now.month()), now.day()).ok_or_else(fail)?;
-        let after_month = overflow_date(
-            i64::from(after_year.year()),
-            i64::from(after_year.month()) - i64::from(self.months),
-            after_year.day(),
+        let millis = now.as_millisecond();
+        let day = millis.div_euclid(86_400_000);
+        let time_of_day = millis.rem_euclid(86_400_000);
+        let (year, month, day_of_month) = civil_from_days(day);
+        // JS `setFullYear`: keep month and day, let the day overflow.
+        let after_year =
+            overflow_days(year - i64::from(self.years), i64::from(month), day_of_month)
+                .ok_or_else(fail)?;
+        // JS `setMonth`: from the date the year setter produced.
+        let (year, month, day_of_month) = civil_from_days(after_year);
+        let after_month = overflow_days(
+            year,
+            i64::from(month) - i64::from(self.months),
+            day_of_month,
         )
         .ok_or_else(fail)?;
-        let date = after_month
-            .checked_sub_signed(Duration::days(i64::from(self.days)))
+        let days = after_month
+            .checked_sub(i64::from(self.days))
             .ok_or_else(fail)?;
-        Ok(date.and_time(now.time()).and_utc())
+        let cutoff = days
+            .checked_mul(86_400_000)
+            .and_then(|millis| millis.checked_add(time_of_day))
+            .ok_or_else(fail)?;
+        Timestamp::from_millisecond(cutoff).map_err(|_| fail())
     }
 }
-fn overflow_date(year: i64, month: i64, day: u32) -> Option<NaiveDate> {
+/// Days since the epoch for `day` of `month` in `year`, where `month` may run
+/// past either end of the year and `day` past the end of the month.
+fn overflow_days(year: i64, month: i64, day: u32) -> Option<i64> {
     let absolute_month = year.checked_mul(12)?.checked_add(month - 1)?;
-    let year = i32::try_from(absolute_month.div_euclid(12)).ok()?;
+    let year = absolute_month.div_euclid(12);
     let month = u32::try_from(absolute_month.rem_euclid(12) + 1).ok()?;
-    NaiveDate::from_ymd_opt(year, month, 1)?.checked_add_signed(Duration::days(i64::from(day) - 1))
+    // Far outside any representable timestamp; keeps the arithmetic in range.
+    if year.abs() > 1_000_000 {
+        return None;
+    }
+    Some(days_from_civil(year, month, 1) + i64::from(day) - 1)
 }
 impl RetentionPolicy {
     /// Resolve an explicitly UTC declared duration using the same compliance fields
@@ -73,10 +92,12 @@ impl RetentionPolicy {
     /// # Errors
     /// Rejects invalid metadata, duration or calendar bounds.
     pub fn for_duration_utc<T: ComplianceMetadata>(
-        now: DateTime<Utc>,
+        now: Timestamp,
         duration: RetentionDuration,
         action: RetentionAction,
     ) -> FrameworkResult<Self> {
-        Self::for_entity::<T>(duration.subtract_utc(now)?.into(), action)
+        let cutoff = std::time::SystemTime::try_from(duration.subtract_utc(now)?)
+            .map_err(|_| invalid("Retention calendar cutoff is out of range"))?;
+        Self::for_entity::<T>(cutoff, action)
     }
 }

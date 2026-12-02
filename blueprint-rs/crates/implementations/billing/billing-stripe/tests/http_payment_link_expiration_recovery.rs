@@ -166,7 +166,9 @@ fn sign(method: &str, path: &str, body: Option<&Value>, actor: &str) -> String {
         encoded
             .as_deref()
             .map_or(SignedBody::Absent, SignedBody::Text),
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        &forklaunch_core::contract::datetime::format_millis(
+            &forklaunch_core::contract::datetime::Timestamp::now(),
+        ),
         &Uuid::new_v4().to_string(),
     )
     .unwrap()
@@ -269,7 +271,7 @@ async fn seed_pending(f: &Fixture) -> (Uuid, Uuid, Value) {
     else {
         panic!("reservation")
     };
-    let event = json!({"id":"evt_owned","object":"event","type":"payment_link.updated","created":chrono::Utc::now().timestamp(),"api_version":STRIPE_API_VERSION,"livemode":false,"request":{"id":"req_owned","idempotency_key":ticket.idempotency_key()},"data":{"object":{"id":format!("plink_{}",public.simple()),"object":"payment_link","livemode":false,"active":true,"metadata":{"status":"EXPIRED"}}}});
+    let event = json!({"id":"evt_owned","object":"event","type":"payment_link.updated","created":forklaunch_core::contract::datetime::Timestamp::now().as_second(),"api_version":STRIPE_API_VERSION,"livemode":false,"request":{"id":"req_owned","idempotency_key":ticket.idempotency_key()},"data":{"object":{"id":format!("plink_{}",public.simple()),"object":"payment_link","livemode":false,"active":true,"metadata":{"status":"EXPIRED"}}}});
     // Owned fixture models the persistent interrupted intent; the route cannot reconstruct dispatch.
     drop(ticket);
     (public, operation, event)

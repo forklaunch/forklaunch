@@ -105,7 +105,7 @@ fn empty_package_has_no_unused_model_imports() {
 
 #[forklaunch_core::contract::schema]
 pub struct TimedItem {
-    pub at: forklaunch_core::contract::datetime::DateTime<forklaunch_core::contract::datetime::Utc>,
+    pub at: forklaunch_core::contract::datetime::Timestamp,
 }
 
 #[test]

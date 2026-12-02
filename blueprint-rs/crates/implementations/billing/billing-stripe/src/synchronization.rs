@@ -2,12 +2,12 @@
 //! Authentication and durable delivery receipts belong to the inbound adapter;
 //! call this service only after verifying the exact raw request body.
 use crate::{client::StripeResource, services::StripeBillingService};
-use chrono::{DateTime, Utc};
 use forklaunch_billing_base::services::BillingStore;
 use forklaunch_billing_interface::services::{
     BillingPortalService, CheckoutSessionService, PaymentLinkService, PlanService,
     SubscriptionService,
 };
+use forklaunch_core::contract::datetime::Timestamp;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -56,7 +56,7 @@ impl<S: BillingStore> StripeBillingService<S> {
             "billing_portal.session.created" => {
                 let expires = portal_expiry(&object["created"])?;
                 base.create_billing_portal_session(decode(json!({"id":identifier(object)?,
-                    "customerId":identifier(&object["customer"])?,"expiresAt":expires,
+                    "customerId":identifier(&object["customer"])?,"expiresAt":crate::rfc3339(expires),
                     "uri":string(object,"url")?}))?)
                     .await?;
             }
@@ -147,7 +147,7 @@ impl<S: BillingStore> StripeBillingService<S> {
                 let status = string(object, "status")?;
                 let start = object["created"]
                     .as_i64()
-                    .and_then(|v| DateTime::<Utc>::from_timestamp(v, 0))
+                    .and_then(crate::rfc3339_seconds)
                     .ok_or_else(invalid)?;
                 let mut data = json!({"active":created || matches!(status,"active"|"trialing"),
                     "productId":product_id,"externalId":external_id,"billingProvider":"stripe",
@@ -156,8 +156,7 @@ impl<S: BillingStore> StripeBillingService<S> {
                     data["description"] = description.clone();
                 }
                 if let Some(cancel_at) = object["cancel_at"].as_i64().filter(|v| *v != 0) {
-                    data["endDate"] =
-                        json!(DateTime::<Utc>::from_timestamp(cancel_at, 0).ok_or_else(invalid)?);
+                    data["endDate"] = json!(crate::rfc3339_seconds(cancel_at).ok_or_else(invalid)?);
                 }
                 if let Some(id) = existing {
                     data["id"] = json!(id);
@@ -192,9 +191,10 @@ impl<S: BillingStore> StripeBillingService<S> {
     }
 }
 // Stripe uses Unix seconds. Match TS's four-digit RFC3339 application expiry
-// range; the provider URL's validity and configured cache TTL remain separate.
+// range, ending where Timestamp does (9999-12-30T22:00:00Z); the provider
+// URL's validity and configured cache TTL remain separate.
 #[allow(clippy::cast_possible_truncation)] // Integral/range checks precede the exact conversion.
-fn portal_expiry(created: &Value) -> BlueprintResult<DateTime<Utc>> {
+fn portal_expiry(created: &Value) -> BlueprintResult<Timestamp> {
     // JSON numbers with whole-valued decimal/exponent spellings have the same
     // semantics as integers in TS. This bound is below f64's exact integer limit.
     let seconds = created.as_f64().ok_or_else(invalid)?;
@@ -206,7 +206,7 @@ fn portal_expiry(created: &Value) -> BlueprintResult<DateTime<Utc>> {
     }
     (seconds as i64)
         .checked_add(300)
-        .and_then(|value| DateTime::<Utc>::from_timestamp(value, 0))
+        .and_then(|value| Timestamp::new(value, 0).ok())
         .ok_or_else(invalid)
 }
 fn extract_features(product: &Value) -> Vec<String> {
@@ -263,22 +263,22 @@ mod tests {
     #[test]
     fn portal_expiry_uses_checked_unix_seconds() {
         for (created, expires) in [
-            (0_i64, "1970-01-01T00:05:00+00:00"),
-            (1_700_000_000, "2023-11-14T22:18:20+00:00"),
-            (253_402_300_499, "9999-12-31T23:59:59+00:00"),
+            (0_i64, "1970-01-01T00:05:00Z"),
+            (1_700_000_000, "2023-11-14T22:18:20Z"),
+            (253_402_206_900, "9999-12-30T22:00:00Z"),
         ] {
             assert_eq!(
-                portal_expiry(&json!(created)).unwrap().to_rfc3339(),
+                crate::rfc3339(portal_expiry(&json!(created)).unwrap()),
                 expires
             );
         }
         for (lexeme, expires) in [
-            ("1700000000.0", "2023-11-14T22:18:20+00:00"),
-            ("1e3", "1970-01-01T00:21:40+00:00"),
-            ("-0.0", "1970-01-01T00:05:00+00:00"),
+            ("1700000000.0", "2023-11-14T22:18:20Z"),
+            ("1e3", "1970-01-01T00:21:40Z"),
+            ("-0.0", "1970-01-01T00:05:00Z"),
         ] {
             let value: Value = serde_json::from_str(lexeme).unwrap();
-            assert_eq!(portal_expiry(&value).unwrap().to_rfc3339(), expires);
+            assert_eq!(crate::rfc3339(portal_expiry(&value).unwrap()), expires);
         }
         for value in [
             Value::Null,
@@ -287,6 +287,9 @@ mod tests {
             json!("1700000000"),
             json!(-1),
             json!(1.5),
+            // Past Timestamp::MAX, though still a four-digit year.
+            json!(253_402_206_901_i64),
+            json!(253_402_300_499_i64),
             json!(253_402_300_500_i64),
             json!(i64::MAX),
             json!(u64::MAX),

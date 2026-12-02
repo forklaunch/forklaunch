@@ -79,7 +79,9 @@ impl PostgresCookieStore {
             .bind(self.tenant.id()).bind(&self.namespace).bind(&browser_hash).bind(&state_hash).fetch_optional(&mut *tx).await.map_err(|_| failed())?;
         tx.commit().await.map_err(|_| failed())?;
         let (encrypted, expiry) = row.ok_or_else(failed)?;
-        if encrypted.len() > 128 * 1024 || expiry <= chrono::Utc::now().timestamp() {
+        if encrypted.len() > 128 * 1024
+            || expiry <= forklaunch_core::contract::datetime::Timestamp::now().as_second()
+        {
             return Err(failed());
         }
         let plaintext = self
