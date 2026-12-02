@@ -1,9 +1,21 @@
 import { sqlBaseProperties } from '@forklaunch/blueprint-core';
 import { CartItemDto } from '@forklaunch/interfaces-ecommerce/types';
-import { defineComplianceEntity, fp } from '@forklaunch/core/persistence';
+import {
+  defineComplianceEntity,
+  fp,
+  RetentionDuration
+} from '@forklaunch/core/persistence';
 
 export const Cart = defineComplianceEntity({
   name: 'Cart',
+  // A cart holds a customer identifier (pii). Abandoned carts are deleted a
+  // year after they last changed; carts in use keep moving `updatedAt`.
+  // Counting from `updatedAt` needs @forklaunch/core >= 4.4.0.
+  retention: {
+    duration: RetentionDuration.years(1),
+    action: 'delete',
+    from: 'updatedAt'
+  },
   properties: {
     ...sqlBaseProperties,
     // Identifies the person who owns the cart, so it is personal data:
