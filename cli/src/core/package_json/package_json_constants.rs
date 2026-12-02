@@ -33,7 +33,7 @@ pub(crate) const VITEST_VERSION: &str = "^5.1.2";
 
 // Application package.json dependencies constants
 // globals
-pub(crate) const GLOBALS_VERSION: &str = "^17.14.0";
+pub(crate) const GLOBALS_VERSION: &str = "^17.15.0";
 // husky
 pub(crate) const HUSKY_VERSION: &str = "^9.1.7";
 // lint-staged
@@ -312,7 +312,7 @@ pub(crate) const BUNRUN_VERSION: &str = "~1.2.25";
 // @forklaunch/common
 pub(crate) const COMMON_VERSION: &str = "~2.0.0";
 // @forklaunch/core
-pub(crate) const CORE_VERSION: &str = "~4.3.0";
+pub(crate) const CORE_VERSION: &str = "~4.4.0";
 // @forklaunch/express
 pub(crate) const EXPRESS_VERSION: &str = "~2.2.2";
 // @forklaunch/hyper-express
@@ -327,7 +327,7 @@ pub(crate) const BILLING_BASE_VERSION: &str = "~2.0.1";
 // @forklaunch/implementation-billing-stripe
 pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.0.1";
 // @forklaunch/implementation-ecommerce-base
-pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.0.1";
+pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.1.0";
 // @forklaunch/implementation-ecommerce-paypal
 pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~2.0.1";
 // @forklaunch/implementation-ecommerce-stripe
