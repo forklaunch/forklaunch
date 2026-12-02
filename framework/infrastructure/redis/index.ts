@@ -51,11 +51,18 @@ const KEY_PREFIX_VARS = [
  * prefix as `REDIS_KEY_PREFIX` (`FORKLAUNCH_REDIS_KEY_PREFIX` is the same
  * value under the platform's own name).
  */
+/** `value` trimmed, with any trailing `:` separators removed. */
+function bareKeyPrefix(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === ':') end--;
+  return value.slice(0, end);
+}
+
 export function redisKeyPrefix(
   env: Record<string, string | undefined> = process.env
 ): string | undefined {
   for (const name of KEY_PREFIX_VARS) {
-    const value = env[name]?.trim().replace(/:+$/, '');
+    const value = bareKeyPrefix(env[name]?.trim() ?? '');
     if (value) return value;
   }
   return undefined;
@@ -103,9 +110,9 @@ export class RedisTtlCache implements TtlCache {
     encryption: RedisCacheEncryptionOptions,
     cacheOptions: RedisTtlCacheOptions = {}
   ) {
-    const prefix = (cacheOptions.keyPrefix ?? redisKeyPrefix() ?? '')
-      .trim()
-      .replace(/:+$/, '');
+    const prefix = bareKeyPrefix(
+      (cacheOptions.keyPrefix ?? redisKeyPrefix() ?? '').trim()
+    );
     this.keyPrefix = prefix ? `${prefix}:` : '';
     this.telemetryOptions = evaluateTelemetryOptions(telemetryOptions);
     this.client = createClient(options);
