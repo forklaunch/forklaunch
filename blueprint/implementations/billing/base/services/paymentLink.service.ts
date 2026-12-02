@@ -130,9 +130,7 @@ export class BasePaymentLinkService<
     }
 
     const cacheKey = this.createCacheKey(paymentLinkDto.id);
-    const existingLink = (
-      await this.cache.readRecord<MapperDomains['PaymentLinkMapper']>(cacheKey)
-    )?.value;
+    const existingLink = await this.readPaymentLink(paymentLinkDto.id);
     if (!existingLink) {
       throw new Error('Payment link not found');
     }
@@ -210,14 +208,51 @@ export class BasePaymentLinkService<
     if (this.evaluatedTelemetryOptions.logging) {
       this.openTelemetryCollector.info('Getting payment link', { id });
     }
-    const cacheKey = this.createCacheKey(id);
-    const paymentLink =
-      await this.cache.readRecord<MapperDomains['PaymentLinkMapper']>(cacheKey);
+    const paymentLink = await this.readPaymentLink(id);
     if (!paymentLink) {
       throw new Error('Payment link not found');
     }
+    return this.normalizeCachedPaymentLink(
+      paymentLink,
+      this.createCacheKey(id)
+    );
+  }
 
-    return this.normalizeCachedPaymentLink(paymentLink.value, cacheKey);
+  /**
+   * The cached payment link, or, once the cache entry has expired (the TTL is
+   * the cache's default, an hour unless configured), the stored row when the
+   * database backup is on, which is then cached again. Payment links live for
+   * months; without this a link could not be read, updated or settled an hour
+   * after it was made. `undefined` when neither has it.
+   */
+  protected async readPaymentLink(
+    id: string
+  ): Promise<MapperDomains['PaymentLinkMapper'] | undefined> {
+    const cacheKey = this.createCacheKey(id);
+    try {
+      const cached =
+        await this.cache.readRecord<MapperDomains['PaymentLinkMapper']>(
+          cacheKey
+        );
+      if (cached?.value) return cached.value;
+    } catch {
+      // a miss: RedisTtlCache throws rather than returning nothing
+    }
+    if (!this.enableDatabaseBackup) return undefined;
+    const row = await this.em.findOne(
+      this.mappers.PaymentLinkMapper.entity as typeof PaymentLink,
+      { id }
+    );
+    if (!row) return undefined;
+    const dto = await this.mappers.PaymentLinkMapper.toDto(
+      row as Parameters<typeof this.mappers.PaymentLinkMapper.toDto>[0]
+    );
+    await this.cache.putRecord({
+      key: cacheKey,
+      value: dto,
+      ttlMilliseconds: this.cache.getTtlMilliseconds()
+    });
+    return dto;
   }
 
   async expirePaymentLink({ id }: IdDto): Promise<void> {

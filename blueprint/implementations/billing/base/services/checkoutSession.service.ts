@@ -125,26 +125,56 @@ export class BaseCheckoutSessionService<
   async getCheckoutSession({
     id
   }: IdDto): Promise<MapperDomains['CheckoutSessionMapper']> {
-    const checkoutSessionDetails = await this.cache.readRecord<
-      MapperDomains['CheckoutSessionMapper']
-    >(this.createCacheKey(id));
-    if (!checkoutSessionDetails) {
+    const checkoutSession = await this.readCheckoutSession(id);
+    if (!checkoutSession) {
       throw new Error('Session not found');
     }
 
     // Creation already mapped this DTO. A cache-only session has no database
     // entity for the update mapper to load, and a read must not mutate one.
-    return cachedSessionDto(checkoutSessionDetails.value, id);
+    return cachedSessionDto(checkoutSession, id);
   }
 
   async expireCheckoutSession({ id }: IdDto): Promise<void> {
-    const checkoutSessionDetails = await this.cache.readRecord(
-      this.createCacheKey(id)
-    );
-    if (!checkoutSessionDetails) {
+    if (!(await this.readCheckoutSession(id))) {
       throw new Error('Session not found');
     }
     await this.cache.deleteRecord(this.createCacheKey(id));
+  }
+
+  /**
+   * The cached session, or, once the cache entry has expired (an hour by
+   * default, while Stripe keeps a session open for 24), the stored row when
+   * the database backup is on, cached again. `undefined` when neither has it.
+   */
+  protected async readCheckoutSession(
+    id: string
+  ): Promise<MapperDomains['CheckoutSessionMapper'] | undefined> {
+    const cacheKey = this.createCacheKey(id);
+    try {
+      const cached =
+        await this.cache.readRecord<MapperDomains['CheckoutSessionMapper']>(
+          cacheKey
+        );
+      if (cached?.value) return cached.value;
+    } catch {
+      // a miss: RedisTtlCache throws rather than returning nothing
+    }
+    if (!this.enableDatabaseBackup) return undefined;
+    const row = await this.em.findOne(
+      this.mappers.CheckoutSessionMapper.entity as typeof CheckoutSession,
+      { id }
+    );
+    if (!row) return undefined;
+    const dto = await this.mappers.CheckoutSessionMapper.toDto(
+      row as Parameters<typeof this.mappers.CheckoutSessionMapper.toDto>[0]
+    );
+    await this.cache.putRecord({
+      key: cacheKey,
+      value: dto,
+      ttlMilliseconds: this.cache.getTtlMilliseconds()
+    });
+    return dto;
   }
 
   async handleCheckoutSuccess({ id }: IdDto): Promise<void> {
