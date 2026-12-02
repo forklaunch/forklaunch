@@ -17,7 +17,9 @@ export const Account = defineComplianceEntity({
     ...sqlBaseProperties,
     // Null marks legacy ciphertext; never guess a new owner key for old rows.
     encryptionPolicy: fp.string().nullable().compliance('none'),
-    user: () => fp.manyToOne(User),
+    // Cascade: deleting a user (e.g. by retention after the account is
+    // closed) removes their sessions and accounts with it.
+    user: () => fp.manyToOne(User).deleteRule('cascade'),
     accountId: fp.string().compliance('none'),
     providerId: fp.string().compliance('none'),
     accessToken: fp.string().nullable().compliance('pci'),

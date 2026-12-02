@@ -40,7 +40,7 @@
     "@forklaunch/blueprint-core": "workspace:^",
     "@forklaunch/blueprint-iam-base": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
-    "@forklaunch/core": "^4.2.0",
+    "@forklaunch/core": "^4.4.0",
     "@forklaunch/implementation-iam-base": "workspace:^",
     "@forklaunch/interfaces-iam": "workspace:^",
     "@mikro-orm/core": "7.2.13",
