@@ -132,7 +132,7 @@ use super::{
     manifest_generator::{
         EnvironmentVariableComponent, EnvironmentVariableComponentProperty,
         EnvironmentVariableComponentType, EnvironmentVariableRequirement, EnvironmentVariableScope,
-        ReleaseManifest, generate_release_manifest,
+        ReleaseManifest, generate_release_manifest, release_build_files,
     },
 };
 use crate::{
@@ -1153,7 +1153,15 @@ impl CliCommand for CreateCommand {
 
             let tarball_path = app_root.join(".forklaunch").join("release-code.tar.gz");
             let release_source_path = release_code_source_path(&app_root, &modules_path, &manifest);
-            super::s3_upload::create_app_tarball(&app_root, &release_source_path, &tarball_path)?;
+            // The Dockerfiles the image build uses, which for a scaffolded
+            // TypeScript app sit at the app root, outside release_source_path.
+            let build_files = release_build_files(&app_root, &manifest);
+            super::s3_upload::create_app_tarball(
+                &app_root,
+                &release_source_path,
+                &build_files,
+                &tarball_path,
+            )?;
 
             log_ok!(stdout, "Tarball created");
 
