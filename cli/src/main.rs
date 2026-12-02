@@ -80,6 +80,7 @@ mod release;
 mod sdk;
 mod sync;
 mod version;
+mod voice;
 mod whoami;
 mod worker;
 
@@ -127,6 +128,7 @@ fn main() -> Result<()> {
     let sdk = SdkCommand::new();
     let whoami = WhoAmICommand::new();
     let version = VersionCommand::new();
+    let voice = voice::VoiceCommand::new();
     let sync = SyncCommand::new();
     let worker = WorkerCommand::new();
 
@@ -181,6 +183,7 @@ fn main() -> Result<()> {
         .subcommand(sdk.command())
         .subcommand(whoami.command())
         .subcommand(version.command())
+        .subcommand(voice.command())
         .subcommand(sync.command())
         .subcommand(worker.command())
         .get_matches();
@@ -230,6 +233,7 @@ fn main() -> Result<()> {
         Some(("sdk", sub_matches)) => sdk.handler(sub_matches),
         Some(("whoami", sub_matches)) => whoami.handler(sub_matches),
         Some(("version", sub_matches)) => version.handler(sub_matches),
+        Some(("voice", sub_matches)) => voice.handler(sub_matches),
         Some(("sync", sub_matches)) => sync.handler(sub_matches),
         Some(("worker", sub_matches)) => worker.handler(sub_matches),
         _ => unreachable!(),

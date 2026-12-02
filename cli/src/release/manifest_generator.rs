@@ -1157,6 +1157,8 @@ pub(crate) fn generate_release_manifest(
         }
     }
 
+    attach_voice_flows(app_root, manifest, &mut resources)?;
+
     let infrastructure = InfrastructureConfig {
         regions: vec![],
         resources: if resources.is_empty() {
@@ -1265,6 +1267,31 @@ fn release_compliance_entities(
             }
         })
         .collect()
+}
+
+/// The call flows each project declares (`infra add <project> voice --flow
+/// <name>`), as `config.flows` on its components' voice resources: the
+/// files' content, which the platform publishes on deploy.
+fn attach_voice_flows(
+    app_root: &Path,
+    manifest: &ApplicationManifestData,
+    resources: &mut [ResourceDefinition],
+) -> Result<()> {
+    for (components, flows) in crate::voice::release_flows(app_root, &manifest.projects)? {
+        for resource in resources.iter_mut() {
+            let bound = resource
+                .service_name
+                .as_ref()
+                .is_some_and(|service| components.contains(service));
+            if resource.resource_type == "voice" && bound {
+                resource
+                    .config
+                    .get_or_insert_with(HashMap::new)
+                    .insert("flows".to_string(), Value::Array(flows.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Platform-held capabilities as resources, one per capability, bound to the
@@ -1545,6 +1572,7 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
                         object_store_bucket: None,
                         object_store_prefixes: None,
                     }),
@@ -1572,6 +1600,7 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
                         object_store_bucket: None,
                         object_store_prefixes: None,
                     }),
@@ -1627,6 +1656,7 @@ mod tests {
             object_store: Some("s3".to_string()),
             redis_partition: None,
             capabilities: None,
+            voice_flows: None,
             object_store_bucket: bucket.map(str::to_string),
             object_store_prefixes: bucket
                 .map(|_| vec!["applications/".to_string(), "releases/".to_string()]),

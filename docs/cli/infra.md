@@ -24,6 +24,7 @@ forklaunch infra remove <service> <capability> [options]
 **Options:**
 - `-p, --path <path>` - Application root (defaults to the manifest in the current directory)
 - `-n, --dryrun` - Show what would change without writing
+- `--flow <name>` - `voice` only: a call flow the project starts, from `.forklaunch/voice/<name>.yaml` (repeat for several). `add` checks it with the platform's rules first; on a project that already has `voice` only the flow is recorded. `remove --flow` drops just those flows. See [Voice Flows](/docs/infrastructure/voice-flows.md).
 
 ## Capabilities
 
@@ -52,6 +53,7 @@ forklaunch infra add notifications email
 forklaunch infra add notifications sms
 forklaunch infra add clinic whatsapp
 forklaunch infra add clinic voice
+forklaunch infra add clinic voice --flow appointment_reminder   # a call flow from .forklaunch/voice/
 forklaunch infra add billing payments
 forklaunch infra add coach models
 
@@ -68,7 +70,8 @@ forklaunch score --offline
 
 ## What It Refuses
 
-- A capability the project already has (on `add`) or does not have (on `remove`).
+- A capability the project already has (on `add`) or does not have (on `remove`), except `voice --flow`, which adds flows to a project that has voice.
+- `--flow` on anything but `voice`, a flow file that is missing or fails `forklaunch voice flows validate`, and `remove --flow` for a flow the project does not declare.
 - `object-store` or `cache` on a TypeScript worker, and any capability on a library.
 - A project name that is not in the manifest.
 
@@ -87,5 +90,6 @@ If the app needs the events, add the same capability to an HTTP service too. `mo
 ## Related
 
 - [Managed Gateway](/docs/infrastructure/managed-gateway.md) - using email, SMS, WhatsApp, voice, payments and models
+- [Voice Flows](/docs/infrastructure/voice-flows.md) - call flows written in the repo (`forklaunch voice flows list|validate`)
 - [Object Storage](/docs/infrastructure/storage.md)
 - [Caches](/docs/infrastructure/caches.md)

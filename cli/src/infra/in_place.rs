@@ -1361,6 +1361,48 @@ pub(crate) fn set_manifest_capability(
     Ok(doc.to_string())
 }
 
+/// Set the service's `resources.voice_flows` to `flows` (the call flows it
+/// declares with `infra add <service> voice --flow`), leaving the rest of the
+/// manifest as it is. An empty list removes the key, and the
+/// `[projects.resources]` table with it when nothing else is left.
+pub(crate) fn set_manifest_voice_flows(
+    text: &str,
+    service: &str,
+    flows: &[String],
+) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().context("parsing manifest.toml")?;
+    let projects = doc
+        .get_mut("projects")
+        .and_then(|p| p.as_array_of_tables_mut())
+        .context("manifest has no [[projects]]")?;
+    let project = projects
+        .iter_mut()
+        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(service))
+        .with_context(|| format!("no project named '{service}' in the manifest"))?;
+    if !project.contains_key("resources") {
+        if flows.is_empty() {
+            return Ok(text.to_string());
+        }
+        let mut resources = toml_edit::Table::new();
+        resources.set_position(project.position().map(|p| p + 1));
+        project.insert("resources", toml_edit::Item::Table(resources));
+    }
+    let resources = project
+        .get_mut("resources")
+        .and_then(|r| r.as_table_like_mut())
+        .context("resources is not a table")?;
+    if flows.is_empty() {
+        resources.remove("voice_flows");
+        if resources.is_empty() {
+            project.remove("resources");
+        }
+    } else {
+        let list: toml_edit::Array = flows.iter().map(String::as_str).collect();
+        resources.insert("voice_flows", toml_edit::value(list));
+    }
+    Ok(doc.to_string())
+}
+
 // -------------------------------------------------------------- .env.local
 
 pub(crate) fn env_key(line: &str) -> Option<&str> {

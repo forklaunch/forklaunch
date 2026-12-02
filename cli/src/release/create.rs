@@ -3013,6 +3013,7 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
                         object_store_bucket: None,
                         object_store_prefixes: None,
                     }),

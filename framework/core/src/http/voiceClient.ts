@@ -10,10 +10,14 @@ import {
  * gateway, from a managed instance or any app deployed on ForkLaunch.
  *
  * The instance never holds an AWS credential, a Connect instance id or a
- * contact-flow ARN. It asks the platform to place a call with a FLOW NAME from
- * the product's flow catalog (`appointment_reminder`, …); the platform maps it
- * to the contact flow, dials from the phone number claimed for this instance,
- * and enforces the instance's concurrent-call and monthly-minute limits.
+ * contact-flow ARN. It asks the platform to place a call with a FLOW NAME
+ * (`appointment_reminder`, …): a flow the app wrote in its own repo
+ * (`.forklaunch/voice/<name>.yaml`, declared with `forklaunch infra add
+ * <service> voice --flow <name>` and published on deploy), or one from the
+ * product's flow catalog. The platform maps it to the contact flow, checks
+ * the attributes against the flow's declared inputs, dials from the phone
+ * number claimed for this instance, and enforces the instance's (and the
+ * flow's) concurrent-call and monthly-minute limits.
  *
  * Call progress arrives as platform events on `/platform-events/voice`
  * (`voice.call.started`, `voice.call.ended`, `voice.recording.ready`), signed
@@ -86,6 +90,12 @@ export interface VoiceCallEndedEvent {
   callId: string;
   durationSeconds: number;
   disconnectReason: string;
+  /**
+   * What the call flow's `set` steps recorded, for a flow written in the
+   * app's repo (`.forklaunch/voice/<name>.yaml`): e.g. `{ confirmed: 'yes' }`
+   * after the person pressed 1. Absent when the flow set nothing.
+   */
+  results?: Record<string, string>;
 }
 
 /** Data of `voice.recording.ready`: the key in the instance's object store. */

@@ -62,6 +62,7 @@ For detailed information about specific commands:
 - [Deleting Projects](/docs/deleting-projects.md) - Comprehensive deletion guide, clean up project artifacts
 - [infra](/docs/cli/infra.md) - Add or remove a capability in a service or worker
 - [Managed Gateway](/docs/infrastructure/managed-gateway.md) - Email, SMS, WhatsApp, voice, payments and AI models with no vendor keys
+- [Voice Flows](/docs/infrastructure/voice-flows.md) - Call flows written in the repo: `forklaunch voice flows list|validate`
 
 ### Development Tools
 - [depcheck](/docs/cli/depcheck.md) - Dependency management

@@ -85,3 +85,14 @@ impl CliCommand for InfraCommand {
         }
     }
 }
+
+/// The manifest edit `infra add <project> voice --flow` makes, for the voice
+/// module's tests.
+#[cfg(test)]
+pub(crate) fn set_manifest_voice_flows_for_tests(
+    text: &str,
+    service: &str,
+    flows: &[String],
+) -> Result<String> {
+    in_place::set_manifest_voice_flows(text, service, flows)
+}
