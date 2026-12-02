@@ -746,6 +746,70 @@ fn describe(entry: &Value, pkg: &Package) -> (String, Option<String>) {
     (severity.unwrap_or_else(|| "UNRATED".to_string()), first_fix)
 }
 
+/// RustSec's informational advisory kinds that report no vulnerability: the
+/// crate is no longer maintained, or a notice about it (renamed, deprecated).
+/// `unsound` is left out on purpose: it reports a soundness bug, which can be
+/// undefined behaviour, and is treated like any other advisory.
+const INFORMATIONAL_KINDS: &[&str] = &["unmaintained", "notice"];
+
+/// The informational kind (`unmaintained`, `notice`) when this OSV entry is
+/// an informational advisory with no vulnerability behind it, for this package.
+///
+/// All of these must hold, or the entry is a vulnerability like any other:
+/// RustSec marks it `informational` for the package; it carries no CVSS
+/// vector (OSV `severity`, RustSec `cvss`) and no severity rating; and no CVE
+/// is assigned to it.
+fn informational(entry: &Value, pkg: &Package) -> Option<&'static str> {
+    let rated = entry
+        .get("severity")
+        .and_then(Value::as_array)
+        .is_some_and(|s| !s.is_empty())
+        || entry.pointer("/database_specific/severity").is_some();
+    let has_cve = entry
+        .get("aliases")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .any(|s| s.starts_with("CVE-"))
+        });
+    if rated || has_cve {
+        return None;
+    }
+    let mut kind = None;
+    for a in entry
+        .get("affected")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if a.pointer("/package/ecosystem").and_then(Value::as_str) != Some(pkg.ecosystem)
+            || a.pointer("/package/name").and_then(Value::as_str) != Some(pkg.name.as_str())
+        {
+            continue;
+        }
+        let specific = a.get("database_specific");
+        let scored = specific
+            .and_then(|d| d.get("cvss"))
+            .is_some_and(|c| !c.is_null())
+            || specific.and_then(|d| d.get("severity")).is_some()
+            || a.pointer("/ecosystem_specific/severity").is_some();
+        if scored {
+            return None;
+        }
+        let declared = specific
+            .and_then(|d| d.get("informational"))
+            .and_then(Value::as_str)?;
+        kind = Some(
+            INFORMATIONAL_KINDS
+                .iter()
+                .copied()
+                .find(|k| *k == declared)?,
+        );
+    }
+    kind
+}
+
 /// The dependency findings for an app. `project` names the app in each finding.
 pub(crate) fn scan(root: &Path, project: &str, lookup: Lookup) -> Vec<LocalFinding> {
     scan_with(root, project, lookup, default_cache())
@@ -861,11 +925,25 @@ fn scan_with(
                 ));
                 continue;
             };
-            let (severity, fix) = describe(&entry, pkg);
             let summary = entry
                 .get("summary")
                 .and_then(Value::as_str)
                 .unwrap_or("known vulnerability");
+            if let Some(kind) = informational(&entry, pkg) {
+                // Reported, and kept apart from known vulnerabilities: there is
+                // no vulnerable code path to reach, only a package to move off.
+                findings.push(finding(
+                    Severity::Info,
+                    "dependency-informational",
+                    subject,
+                    format!(
+                        "{} {id}: {summary}. Informational advisory: no vulnerability is reported, so nothing is exploitable through it today; plan a move to a maintained alternative.",
+                        kind.to_uppercase()
+                    ),
+                ));
+                continue;
+            }
+            let (severity, fix) = describe(&entry, pkg);
             let cve = entry
                 .get("aliases")
                 .and_then(Value::as_array)
@@ -1065,6 +1143,83 @@ mod tests {
         assert!(findings[0].message.contains("Fixed in 1.2.4"));
         write_cache(&cache, "q", &query_key(pkg), &json!([]));
         assert!(scan_with(dir.path(), "app", Lookup::CacheOnly, cache).is_empty());
+    }
+
+    /// RUSTSEC-2026-0543 as OSV serves it (chrono is unmaintained).
+    fn unmaintained_advisory(informational: &str) -> Value {
+        json!({
+            "id": "RUSTSEC-2026-0543",
+            "summary": "chrono is unmaintained",
+            "database_specific": {"license": "CC0-1.0"},
+            "affected": [{
+                "package": {"name": "example", "ecosystem": "crates.io", "purl": "pkg:cargo/example"},
+                "ranges": [{"type": "SEMVER", "events": [{"introduced": "0.0.0-0"}]}],
+                "ecosystem_specific": {"affects": {"arch": [], "os": [], "functions": []}, "affected_functions": null},
+                "database_specific": {"categories": [], "cvss": null, "informational": informational}
+            }]
+        })
+    }
+
+    fn scan_one_advisory(advisory: Value) -> Vec<LocalFinding> {
+        let lock = cargo_lock(
+            "version = 4\n",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+        );
+        let dir = app(&[("Cargo.lock", &lock)]);
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = Some(cache_dir.path().to_path_buf());
+        let pkg = &inventory(dir.path()).packages[0];
+        write_cache(&cache, "q", &query_key(pkg), &json!(["RUSTSEC-2026-0543"]));
+        write_cache(&cache, "v", "RUSTSEC-2026-0543", &advisory);
+        scan_with(dir.path(), "app", Lookup::CacheOnly, cache)
+    }
+
+    #[test]
+    fn unmaintained_and_notice_advisories_are_informational_not_vulnerable() {
+        for (kind, word) in [("unmaintained", "UNMAINTAINED"), ("notice", "NOTICE")] {
+            let findings = scan_one_advisory(unmaintained_advisory(kind));
+            assert_eq!(findings.len(), 1, "{kind}");
+            assert_eq!(findings[0].check, "dependency-informational", "{kind}");
+            assert_eq!(findings[0].severity, Severity::Info, "{kind}");
+            assert!(
+                findings[0].message.starts_with(&format!(
+                    "{word} RUSTSEC-2026-0543: chrono is unmaintained."
+                )),
+                "{}",
+                findings[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn unsound_and_scored_informational_advisories_stay_vulnerabilities() {
+        // A soundness bug can be undefined behaviour: not informational here.
+        let findings = scan_one_advisory(unmaintained_advisory("unsound"));
+        assert_eq!(findings[0].check, "dependency-vulnerable");
+        assert_eq!(findings[0].severity, Severity::Warning);
+
+        // Any CVSS vector, severity rating or CVE makes it a vulnerability.
+        let mut cvss = unmaintained_advisory("unmaintained");
+        cvss["affected"][0]["database_specific"]["cvss"] =
+            json!("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H");
+        let mut vector = unmaintained_advisory("unmaintained");
+        vector["severity"] =
+            json!([{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]);
+        let mut rated = unmaintained_advisory("unmaintained");
+        rated["database_specific"]["severity"] = json!("HIGH");
+        let mut cve = unmaintained_advisory("unmaintained");
+        cve["aliases"] = json!(["CVE-2026-0001"]);
+        for advisory in [cvss, vector, rated, cve] {
+            let findings = scan_one_advisory(advisory);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].check, "dependency-vulnerable");
+            assert_eq!(findings[0].severity, Severity::Warning);
+        }
+
+        // An advisory for another package in the same entry decides nothing.
+        let mut other = unmaintained_advisory("unmaintained");
+        other["affected"][0]["package"]["name"] = json!("other");
+        assert_eq!(scan_one_advisory(other)[0].check, "dependency-vulnerable");
     }
 
     #[test]

@@ -171,32 +171,12 @@ const TENANT_GATES: &[(&str, &str)] = &[
 /// Auth swallows its own errors. It is invisible in a single-tenant deployment,
 /// where both sides agree on the empty context, and appears the first time a
 /// tenant id is supplied.
-const BETTER_AUTH_CONFIG_MARKERS: &[&str] = &["betterAuthConfig(", "betterAuth("];
-const ENCRYPTION_AWARE_ORM_MARKERS: &[&str] = &[
-    "createEncryptionAwareOrm(",
-    "createTenantAwareBetterAuthOrmProxy(",
-];
-
-/// Files that can legitimately hold either half of the Better Auth wiring.
-/// The blueprint wraps the ORM at the registration site; forklaunch-platform
-/// wraps it inside `auth.ts` instead. Reading only one of the two would flag a
-/// correctly-wired service, so both are searched together.
+/// Files that can legitimately hold the Better Auth wiring. The blueprint
+/// passes the ORM at the registration site and builds the adapter in
+/// `auth.ts`; forklaunch-platform wraps the ORM inside `auth.ts`. Both are
+/// read together, and the definitions they name are looked up across the
+/// service's production code (see `better_auth_context`).
 const BETTER_AUTH_WIRING_FILES: &[&str] = &["registrations.ts", "auth.ts"];
-
-/// True when the project wires Better Auth against an ORM that was not made
-/// encryption-aware. Returns false when Better Auth is not used at all.
-fn better_auth_orm_is_unwrapped(sources: &str) -> bool {
-    let wires_better_auth = BETTER_AUTH_CONFIG_MARKERS
-        .iter()
-        .any(|marker| sources.contains(marker));
-    if !wires_better_auth {
-        return false;
-    }
-
-    !ENCRYPTION_AWARE_ORM_MARKERS
-        .iter()
-        .any(|marker| sources.contains(marker))
-}
 
 /// Directories that never hold production wiring. Tests in particular must be
 /// excluded: a project whose only `withEncryptionContext` call is in a test is
@@ -242,6 +222,7 @@ pub(crate) const LOCAL_CHECK_IDS: &[&str] = &[
     // From `deps::scan` over the app's lockfiles (run beside these, not by run_local_checks).
     "dependency-vulnerable",
     "dependency-malicious",
+    "dependency-informational",
     "dependency-lockfile-missing",
     "dependency-scan-incomplete",
     "route-auth-missing",
@@ -1155,7 +1136,7 @@ fn signs_length(code: &str, at: usize) -> bool {
 
 /// `source` with the contents of comments and string literals blanked out,
 /// byte for byte, so offsets still line up and only code is left to scan.
-fn code_shape(source: &str) -> String {
+pub(crate) fn code_shape(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     let mut in_block = false;
@@ -1937,19 +1918,27 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
                 });
             }
 
-            // 3. Better Auth reading encrypted columns without a tenant context
-            let better_auth_sources = BETTER_AUTH_WIRING_FILES
+            // 3. Better Auth reading and writing encrypted columns with no
+            //    encryption context bound around its adapter.
+            let better_auth_wiring = BETTER_AUTH_WIRING_FILES
                 .iter()
-                .map(|file| fs::read_to_string(project_path.join(file)).unwrap_or_default())
+                .map(|file| {
+                    code_shape(&fs::read_to_string(project_path.join(file)).unwrap_or_default())
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
-            if has_sensitive && better_auth_orm_is_unwrapped(&better_auth_sources) {
+            if has_sensitive
+                && super::better_auth_context::better_auth_context(
+                    &better_auth_wiring,
+                    &code_shape(&read_production_sources(&project_path)),
+                ) == super::better_auth_context::BetterAuthContext::Unbound
+            {
                 findings.push(LocalFinding {
                     severity: Severity::Warning,
                     project: project.clone(),
                     check: "better-auth-encryption-context".to_string(),
                     subject: "registrations.ts".to_string(),
-                    message: "entities hold classified data but Better Auth is wired to the raw ORM — its reads run with no tenant encryption context and will fail to decrypt once a tenant id is used".to_string(),
+                    message: "entities hold classified data but nothing binds an encryption context around Better Auth's database work — neither the adapter's operationContext nor the ORM it is given calls withEncryptionContext — so its reads and writes of encrypted columns run under no context".to_string(),
                 });
             }
 
@@ -2821,63 +2810,6 @@ mod tests {
     }
 
     #[test]
-    fn test_better_auth_orm_unwrapped_is_flagged() {
-        // The shape that took production down: Better Auth handed `Orm`
-        // directly while the service's own EntityManager is tenant-wrapped.
-        let registrations = r#"
-            EntityManager: { factory: ({ Orm }, context) =>
-                wrapEmWithTenantContext(Orm.em.fork(), context?.tenantId) },
-            BetterAuth: { factory: ({ Orm }) =>
-                betterAuth(betterAuthConfig({ orm: Orm })) }
-        "#;
-        assert!(better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
-    fn test_better_auth_orm_wrapped_passes() {
-        let registrations = r#"
-            BetterAuth: { factory: ({ Orm }) =>
-                betterAuth(betterAuthConfig({ orm: createEncryptionAwareOrm(Orm) })) }
-        "#;
-        assert!(!better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
-    fn test_better_auth_platform_proxy_also_counts_as_wrapped() {
-        // forklaunch-platform wraps via its own proxy rather than the
-        // blueprint helper; both make the reads encryption-aware.
-        let registrations = r#"
-            orm: createTenantAwareBetterAuthOrmProxy(Orm)
-        "#;
-        assert!(!better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
-    fn test_wrapper_in_auth_ts_counts_even_when_registrations_looks_raw() {
-        // The exact false positive dogfooding caught: forklaunch-platform
-        // passes `orm: Orm` at the registration site and applies the proxy
-        // inside auth.ts. Searching registrations.ts alone flags a service
-        // that is correctly wired.
-        let registrations = "betterAuth(betterAuthConfig({ orm: Orm }))";
-        let auth = "const betterAuthOrm = createTenantAwareBetterAuthOrmProxy(orm);";
-        let combined = format!("{}\n{}", registrations, auth);
-
-        assert!(better_auth_orm_is_unwrapped(registrations));
-        assert!(!better_auth_orm_is_unwrapped(&combined));
-    }
-
-    #[test]
-    fn test_project_without_better_auth_is_not_flagged() {
-        // A service that never wires Better Auth has nothing to answer for —
-        // the check must not fire on every project that owns entities.
-        let registrations = r#"
-            EntityManager: { factory: ({ Orm }, context) =>
-                wrapEmWithTenantContext(Orm.em.fork(), context?.tenantId) }
-        "#;
-        assert!(!better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
     fn test_suggest_classification_pii_camel_and_snake() {
         assert_eq!(suggest_classification("email"), Some("pii"));
         assert_eq!(suggest_classification("userEmail"), Some("pii"));
@@ -3198,6 +3130,17 @@ mod fs_tests {
             &proj,
             "BetterAuth: betterAuth(betterAuthConfig({ orm: createEncryptionAwareOrm(Orm) }))",
         );
+        std::fs::create_dir_all(proj.join("domain/utils")).unwrap();
+        std::fs::write(
+            proj.join("domain/utils/encryptionContext.util.ts"),
+            r#"export function createEncryptionAwareOrm<T extends { em: object }>(orm: T): T {
+                 const em = new Proxy(orm.em, { get(target, prop) {
+                   return (...args) => withEncryptionContext(latched, () => target[prop](...args));
+                 }});
+                 return new Proxy(orm, { get(t, p) { return p === 'em' ? em : t[p]; } });
+               }"#,
+        )
+        .unwrap();
 
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -3207,6 +3150,99 @@ mod fs_tests {
                 .iter()
                 .any(|f| f.check == "better-auth-encryption-context"),
             "wrapped ORM should not be flagged, got: {:?}",
+            findings
+        );
+    }
+
+    /// The iam blueprint (and every app generated from it): the ORM wrapper
+    /// asserts the identity context, and the adapter's `operationContext`
+    /// binds it around every operation.
+    fn write_blueprint_iam(proj: &std::path::Path, operation_context: &str) {
+        write_project_with_classified_entity(
+            proj,
+            "BetterAuth: { factory: ({ Orm }) => betterAuth(betterAuthConfig({ orm: createAuthEncryptionOrm(Orm) })) }",
+        );
+        std::fs::write(
+            proj.join("auth.ts"),
+            format!(
+                "export const betterAuthConfig = ({{ orm }}) => ({{\n  database: betterAuthMikroOrmAdapter(orm, {{\n    {operation_context}\n    options: {{}}\n  }})\n}});"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(proj.join("domain/utils")).unwrap();
+        std::fs::write(
+            proj.join("domain/utils/authEncryptionPolicy.util.ts"),
+            r#"export const AUTH_ENCRYPTION_CONTEXT = 'iam:identity-service:v1';
+               export function withAuthEncryptionPolicy<T>(fn: () => T): T {
+                 return withEncryptionContext(AUTH_ENCRYPTION_CONTEXT, fn);
+               }
+               export function createAuthEncryptionOrm<T extends { em: object }>(orm: T): T {
+                 const assertScope = () => {
+                   if (getBoundTenantId() !== AUTH_ENCRYPTION_CONTEXT) throw new Error('scope');
+                 };
+                 return new Proxy(orm, { get(t, p) { assertScope(); return t[p]; } });
+               }"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_local_checks_passes_blueprint_operation_context() {
+        let dir = std::env::temp_dir().join("fl-checks-ba-operation-context");
+        let proj = dir.join("iam");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_blueprint_iam(&proj, "operationContext: withAuthEncryptionPolicy,");
+
+        let findings = run_local_checks(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.check == "better-auth-encryption-context"),
+            "an operationContext that binds should not be flagged, got: {:?}",
+            findings
+        );
+    }
+
+    #[test]
+    fn test_run_local_checks_flags_blueprint_without_operation_context() {
+        // The asserting wrapper on its own binds nothing.
+        let dir = std::env::temp_dir().join("fl-checks-ba-no-operation-context");
+        let proj = dir.join("iam");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_blueprint_iam(&proj, "");
+
+        let findings = run_local_checks(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.check == "better-auth-encryption-context"),
+            "expected the encryption-context finding, got: {:?}",
+            findings
+        );
+    }
+
+    #[test]
+    fn test_run_local_checks_flags_a_no_op_wrapper() {
+        let dir = std::env::temp_dir().join("fl-checks-ba-no-op");
+        let proj = dir.join("iam");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project_with_classified_entity(
+            &proj,
+            "BetterAuth: betterAuth(betterAuthConfig({ orm: createEncryptionAwareOrm(Orm) }))\nexport function createEncryptionAwareOrm(orm) { return orm; }",
+        );
+
+        let findings = run_local_checks(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.check == "better-auth-encryption-context"),
+            "a wrapper that binds nothing should be flagged, got: {:?}",
             findings
         );
     }
