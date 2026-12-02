@@ -32,6 +32,7 @@ use org::OrgCommand;
 use payments::PaymentsCommand;
 use release::ReleaseCommand;
 use score::ScoreCommand;
+use sms::SmsCommand;
 use sync::SyncCommand;
 use version::VersionCommand;
 use whoami::WhoAmICommand;
@@ -78,6 +79,7 @@ mod payments;
 mod prompt;
 mod release;
 mod sdk;
+mod sms;
 mod sync;
 mod version;
 mod voice;
@@ -124,6 +126,7 @@ fn main() -> Result<()> {
     let openapi = OpenApiCommand::new();
     let org = OrgCommand::new();
     let payments = PaymentsCommand::new();
+    let sms = SmsCommand::new();
     let release = ReleaseCommand::new();
     let sdk = SdkCommand::new();
     let whoami = WhoAmICommand::new();
@@ -172,6 +175,7 @@ fn main() -> Result<()> {
         .subcommand(openapi.command())
         .subcommand(org.command())
         .subcommand(payments.command())
+        .subcommand(sms.command())
         .subcommand(release.command())
         .subcommand(login.command())
         .subcommand(model.command())
@@ -222,6 +226,7 @@ fn main() -> Result<()> {
         Some(("openapi", sub_matches)) => openapi.handler(sub_matches),
         Some(("org", sub_matches)) => org.handler(sub_matches),
         Some(("payments", sub_matches)) => payments.handler(sub_matches),
+        Some(("sms", sub_matches)) => sms.handler(sub_matches),
         Some(("release", sub_matches)) => release.handler(sub_matches),
         Some(("login", sub_matches)) => login.handler(sub_matches),
         Some(("model", sub_matches)) => model.handler(sub_matches),

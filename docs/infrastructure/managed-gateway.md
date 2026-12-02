@@ -72,6 +72,8 @@ await sms.send({
 
 Never text protected data: send a neutral notice or a sign-in link.
 
+Texts go out from the business's own toll-free number, never a shared one: US carriers only deliver texts from a number verified under the business that sends them. Register it once with `forklaunch sms register --file business.yaml -e <environment>` (or the dashboard's **Texting number** card); until carriers approve it (usually a few business days), `send` answers `409` saying where the registration stands. About $2 a month per number plus per-text fees. See the [sms command](/docs/cli/sms.md).
+
 ### WhatsApp
 
 ```ts
