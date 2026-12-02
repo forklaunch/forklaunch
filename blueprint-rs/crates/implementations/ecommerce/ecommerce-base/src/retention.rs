@@ -13,9 +13,6 @@ pub(crate) fn validate(
 ) -> FrameworkResult<()> {
     if tenant.is_none_or(|tenant| tenant.id() != request.tenant.id())
         || request.policy.entity() != "Order"
-        // The ecommerce stores count from createdAt only; a policy counting
-        // from another column would be silently applied to the wrong date.
-        || request.policy.counts_from().is_some()
         || !request.policy.anonymize_fields().is_empty()
         || !(1..=10_000).contains(&request.batch_size)
         || request.policy.cutoff() > request.now
