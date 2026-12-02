@@ -50,7 +50,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "jest": "^30.5.2",
     "lint-staged": "^17.6.3",
     "oxlint": "^1.96.0",
