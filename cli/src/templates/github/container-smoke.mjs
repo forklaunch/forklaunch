@@ -136,7 +136,13 @@ try {
     const probe = await fetch(`${base}/mcp`, {method: 'POST', signal: AbortSignal.timeout(10_000),
       headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
       body: JSON.stringify({jsonrpc: '2.0', id: 0, method: 'ping'})}).catch(() => undefined);
-    if (mcpRequired || (probe && probe.status !== 404)) {
+    if (probe?.status === 401) {
+      // Tools that call protected routes: MCP requires the same credential,
+      // which CI does not have. The endpoint must still challenge properly.
+      assert.match(probe.headers.get('www-authenticate') ?? '', /^Bearer\b/,
+        `${name} must challenge MCP clients with WWW-Authenticate: Bearer`);
+      checks += ' and MCP (credential required)';
+    } else if (mcpRequired || (probe && probe.status !== 404)) {
       mcpSession = undefined;
       const initialized = await rpc(base, 'initialize', {protocolVersion: '2025-11-25', capabilities: {},
         clientInfo: {name: 'forklaunch-ci', version: '1.0.0'}});

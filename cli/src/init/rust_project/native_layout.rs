@@ -1214,6 +1214,9 @@ mod tests {
         assert!(server.contains("application::http(state)?.serve(listener, shutdown).await"));
         let application = read_to_string(root.as_path().join("application.rs")).unwrap();
         assert!(application.contains("NativeApplication::new("));
+        // Protected tools need the operations' credential on the MCP endpoint.
+        assert!(application.contains(".with_mcp_authenticate(mcp_authenticate)"));
+        assert!(application.contains("state.auth.mcp_authenticate(&contracts::registry())"));
         assert!(!server.contains("server::mount_http("));
         let bootstrap = read_to_string(root.as_path().join("bootstrapper.rs")).unwrap();
         assert!(bootstrap.contains("run_application("));
