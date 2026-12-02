@@ -238,7 +238,7 @@ Every client throws a typed error with the status the gateway answered and, on a
 | 429 | a rate limit, quota or monthly budget; wait `retryAfterSeconds` |
 | 502 / 503 | the vendor did not answer, or the capability is not configured on the platform |
 
-The platform sets the default limits for deployed apps (per-minute rates, monthly SMS segments and voice minutes, the daily email quota, the model allowlist and monthly token budget). They start small and an operator can raise them for one environment. The numbers are in the platform documentation: the `/integrations` skill, section *Managed gateway capabilities, on any app* (`forklaunch context` installs it in your project). A managed instance takes its limits from its product's settings instead.
+The platform sets the default limits for deployed apps (per-minute rates, monthly SMS segments and voice minutes, the daily email quota, the model allowlist and monthly token budget). They start small; your organization's editors can raise them for one environment, up to ForkLaunch's ceilings, with [`forklaunch gateway settings set`](/docs/cli/gateway.md) or the dashboard's Gateway card, and ForkLaunch can go above a ceiling for you. The numbers are in the platform documentation: the `/integrations` skill, section *Managed gateway capabilities, on any app* (`forklaunch context` installs it in your project). A managed instance takes its limits from its product's settings instead.
 
 ## Events Need an HTTP Service
 
@@ -298,5 +298,6 @@ For a HIPAA app (the application's or environment's compliance standards include
 - [Infra command](/docs/cli/infra.md)
 - [Domain command](/docs/cli/domain.md)
 - [Payments command](/docs/cli/payments.md)
+- [Gateway command](/docs/cli/gateway.md)
 - [Deploy command](/docs/cli/deploy.md)
 - [Infrastructure overview](/docs/infrastructure/overview.md)
