@@ -48,7 +48,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "prettier": "^3.10.1",
     "testcontainers": "^12.2.2",
     "ts-node": "^10.9.2",

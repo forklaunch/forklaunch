@@ -28,7 +28,7 @@
     "@changesets/cli": "^3.1.0",
     "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "lint-staged": "^17.6.3",
     "prettier": "^3.10.1",
     "sort-package-json": "^4.1.0",
