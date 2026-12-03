@@ -70,7 +70,10 @@ and their CI runs the check, so a finding fails the build.
 
 - Set one rule to `"warn"` to report it without failing, or `"off"` to stop reporting it.
 - Set `block = false` to report every finding as a warning.
-- If a line crosses tenants on purpose, put `// forklaunch-tenancy: allow <reason>` on the line above it. The reason is shown with the code in review.
+- If code crosses tenants on purpose, put `// forklaunch-tenancy: allow <reason>` on it. The comment counts when it is on any line of the flagged statement, or on the comment lines directly above it (blank lines and other comments in between are skipped, so a formatter that moves it does not lose it). An allow above the declaration of the entity manager that is deliberately unbound (`const em = orm.em.fork()`) covers every use of that manager, and an allow above a helper function covers every call to it. The reason is shown with the code in review. The command lists any allow that no longer exempts anything, so it can be deleted.
+- List your own tenant-checking or cross-tenant helpers (the functions that are the way to run raw SQL or reach a super admin manager) under `[compliance.tenancy]`: `sanctioned-helpers = ["tenantSql", "crossTenantSql", "crossTenantEm"]`. Handing one an entity manager is not reported, calls to one are not read as raw SQL, and its body is not scanned.
+- A function that returns `wrapEmWithTenantContext(<parameter>, <tenant>)` binds the manager like the wrapper does, and a function that runs the SQL it is handed (`(em, sql) => em.getConnection().execute(sql)`) is checked where it is called, with the statement written there.
+- Each rule records the CLI version that introduced it. A rule newer than the `cli_version` in your manifest is reported as a warning that `--strict` does not fail on, with the version that makes it strict. Upgrade the CLI, read the new warnings, then bump `cli_version` when you are ready for them to fail.
 - To adopt the check on an existing app, add the section above and run `forklaunch compliance audit-tenancy --write-baseline` once. Only new findings fail after that.
 
 Apps created before 1.41.0 have no `[compliance.tenancy]` section. Every rule reports as a warning, and their CI does not run the check until you add the section and run `forklaunch sync` (sync adds the CI step only to a `ci.yml` you have not edited).

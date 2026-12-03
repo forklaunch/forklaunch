@@ -533,6 +533,17 @@ pub(crate) struct TenancyManifestConfig {
     pub(crate) raw_sql: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) blank_tenant_write: Option<String>,
+    /// Functions the application declares as the way to cross, or check, the
+    /// tenant line (`tenantSql`, `crossTenantSql`, `crossTenantEm`, ...).
+    /// Handing one an entity manager is not an `unbound-orm-handoff`, calls to
+    /// one that take a SQL statement are not read as raw SQL, and the body of
+    /// one is not scanned: the helper is where the tenant check lives.
+    #[serde(
+        default,
+        alias = "sanctioned_helpers",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) sanctioned_helpers: Option<Vec<String>>,
 }
 
 #[macro_export]
