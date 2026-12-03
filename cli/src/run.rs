@@ -1428,12 +1428,12 @@ mod tests {
         let run = dto(json!({
             "id": "run-1",
             "status": "awaiting_approval",
-            "command": ["psql", "postgres://app:pw@db/x"],
+            "command": ["psql", "--host=db", "x"],
             "requestedBy": "user-alice"
         }));
         assert_eq!(
             run.command.as_deref(),
-            Some(&["psql".to_string(), "postgres://app:pw@db/x".to_string()][..])
+            Some(&["psql".to_string(), "--host=db".to_string(), "x".to_string()][..])
         );
         assert_eq!(run.requested_by.as_deref(), Some("user-alice"));
     }
