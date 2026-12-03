@@ -1,6 +1,7 @@
 import {
   getBoundTenantId,
-  withEncryptionContext
+  withEncryptionContext,
+  wrapEmWithTenantContext
 } from '@forklaunch/core/persistence';
 
 /** Fresh scaffolds only. Existing ciphertext requires an explicit, reviewed migration. */
@@ -32,8 +33,14 @@ export function createAuthEncryptionOrm<
     options?: Record<string, unknown>
   ) => {
     assertScope();
-    // Inspect the same transaction snapshot without hydrating cached secrets.
-    const inspection = em.fork({ keepTransactionContext: true });
+    // Inspect the same transaction snapshot without hydrating cached secrets,
+    // bound to the IAM service context assertScope just verified. Account and
+    // Jwks have no tenant column, so the tenant filter adds no condition and
+    // the complete signing-key history stays visible.
+    const inspection = wrapEmWithTenantContext(
+      em.fork({ keepTransactionContext: true }),
+      AUTH_ENCRYPTION_CONTEXT
+    ) as unknown as AnyEm;
     const unscoped =
       criteria == null ||
       (typeof criteria === 'object' &&
