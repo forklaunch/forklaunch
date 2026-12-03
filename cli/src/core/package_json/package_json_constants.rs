@@ -312,62 +312,62 @@ pub(crate) const BUNRUN_VERSION: &str = "~1.2.25";
 // @forklaunch/common
 pub(crate) const COMMON_VERSION: &str = "~2.0.0";
 // @forklaunch/core
-pub(crate) const CORE_VERSION: &str = "~4.4.0";
+pub(crate) const CORE_VERSION: &str = "~4.6.0";
 // @forklaunch/express
-pub(crate) const EXPRESS_VERSION: &str = "~2.2.2";
+pub(crate) const EXPRESS_VERSION: &str = "~2.2.3";
 // @forklaunch/hyper-express
-pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.2";
+pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.3";
 // uWebSockets.js — a peer of @forklaunch/hyper-express rather than one of its
 // dependencies, so generated projects must declare it themselves. pnpm 11
 // blocks git-resolved SUBdependencies (ERR_PNPM_EXOTIC_SUBDEP); a direct one is
 // fine, and uWebSockets.js ships only from GitHub.
 pub(crate) const UWEBSOCKETS_VERSION: &str = "github:uNetworking/uWebSockets.js#v20.52.0";
 // @forklaunch/implementation-billing-base
-pub(crate) const BILLING_BASE_VERSION: &str = "~2.0.1";
+pub(crate) const BILLING_BASE_VERSION: &str = "~2.1.1";
 // @forklaunch/implementation-billing-stripe
-pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.0.1";
+pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.1.1";
 // @forklaunch/implementation-ecommerce-base
-pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.1.0";
+pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.1.1";
 // @forklaunch/implementation-ecommerce-paypal
-pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~2.0.1";
+pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-ecommerce-stripe
-pub(crate) const ECOMMERCE_STRIPE_VERSION: &str = "~2.0.1";
+pub(crate) const ECOMMERCE_STRIPE_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-iam-base
-pub(crate) const IAM_BASE_VERSION: &str = "~2.0.1";
+pub(crate) const IAM_BASE_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-messaging-base
-pub(crate) const MESSAGING_BASE_VERSION: &str = "~2.0.1";
+pub(crate) const MESSAGING_BASE_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-messaging-twilio
-pub(crate) const MESSAGING_TWILIO_VERSION: &str = "~2.0.1";
+pub(crate) const MESSAGING_TWILIO_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-cac-base
-pub(crate) const CAC_BASE_VERSION: &str = "~0.3.2";
+pub(crate) const CAC_BASE_VERSION: &str = "~0.3.3";
 // @forklaunch/implementation-mlse-base
-pub(crate) const MLSE_BASE_VERSION: &str = "~0.1.1";
+pub(crate) const MLSE_BASE_VERSION: &str = "~0.1.2";
 // @forklaunch/implementation-worker-bullmq
-pub(crate) const WORKER_BULLMQ_VERSION: &str = "~2.0.1";
+pub(crate) const WORKER_BULLMQ_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-worker-redis
-pub(crate) const WORKER_REDIS_VERSION: &str = "~2.0.1";
+pub(crate) const WORKER_REDIS_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-worker-database
-pub(crate) const WORKER_DATABASE_VERSION: &str = "~2.0.1";
+pub(crate) const WORKER_DATABASE_VERSION: &str = "~2.0.2";
 // @forklaunch/implementation-worker-kafka
-pub(crate) const WORKER_KAFKA_VERSION: &str = "~2.0.1";
+pub(crate) const WORKER_KAFKA_VERSION: &str = "~2.0.2";
 // @forklaunch/infrastructure-redis
-pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.5.1";
+pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.6.0";
 // @forklaunch/infrastructure-s3
 pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.6.0";
 // @forklaunch/interfaces-billing
-pub(crate) const BILLING_INTERFACES_VERSION: &str = "~2.0.1";
+pub(crate) const BILLING_INTERFACES_VERSION: &str = "~2.0.2";
 // @forklaunch/interfaces-ecommerce
-pub(crate) const ECOMMERCE_INTERFACES_VERSION: &str = "~2.0.1";
+pub(crate) const ECOMMERCE_INTERFACES_VERSION: &str = "~2.0.2";
 // @forklaunch/interfaces-iam
-pub(crate) const IAM_INTERFACES_VERSION: &str = "~2.0.1";
+pub(crate) const IAM_INTERFACES_VERSION: &str = "~2.0.2";
 // @forklaunch/interfaces-messaging
-pub(crate) const MESSAGING_INTERFACES_VERSION: &str = "~2.0.1";
+pub(crate) const MESSAGING_INTERFACES_VERSION: &str = "~2.0.2";
 // @forklaunch/interfaces-cac
-pub(crate) const CAC_INTERFACES_VERSION: &str = "~0.3.1";
+pub(crate) const CAC_INTERFACES_VERSION: &str = "~0.3.2";
 // @forklaunch/interfaces-mlse
-pub(crate) const MLSE_INTERFACES_VERSION: &str = "~0.1.1";
+pub(crate) const MLSE_INTERFACES_VERSION: &str = "~0.1.2";
 // @forklaunch/interfaces-worker
-pub(crate) const WORKER_INTERFACES_VERSION: &str = "~1.0.38";
+pub(crate) const WORKER_INTERFACES_VERSION: &str = "~1.0.39";
 // @forklaunch/internal
 pub(crate) const INTERNAL_VERSION: &str = "~1.2.38";
 // @forklaunch/testing
