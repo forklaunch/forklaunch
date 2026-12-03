@@ -125,8 +125,9 @@ INERT = [
     Rule(['framework/.changeset/**', 'blueprint/.changeset/**']),
     # Workflows that are not pull-request checks, or filter themselves.
     Rule(['.github/dependabot.yml',
-          '.github/workflows/{cli_release,rust_release,ts_release,rust_parity,blueprint_depcheck_sync,cac_tests,mlse_tests}.yml',
-          '.github/workflows/scripts/ts_release/**', '.github/workflows/scripts/parity_shards.py']),
+          '.github/workflows/{cli_release,rust_release,ts_release,rust_parity,blueprint_depcheck_sync,cac_tests,mlse_tests,staging_e2e_nightly}.yml',
+          '.github/workflows/scripts/ts_release/**', '.github/workflows/scripts/parity_shards.py',
+          '.github/workflows/scripts/staging_e2e/**']),
     # Release and maintenance scripts, run by the release workflows above or
     # by hand.
     Rule(['scripts/{rust_registry.py,rust_registry_smoke.rs,rust_feature_matrix.py,test_rust_release.py}',
