@@ -80,7 +80,7 @@
     "@types/qs": "^6.15.1",
     "depcheck": "^1.4.7",
     "eslint": "^10.16.0",
-    "ioredis": "^6.1.0",
+    "ioredis": "^6.1.1",
     "prettier": "^3.10.1",
     "testcontainers": "^12.2.2",
     "tsx": "^4.23.15",

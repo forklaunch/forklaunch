@@ -71,7 +71,7 @@
     "@types/qs": "^6.15.1",
     "@types/uuid": "^11.0.0",
     "depcheck": "^1.4.7",
-    "ioredis": "^6.1.0",
+    "ioredis": "^6.1.1",
     "prettier": "^3.10.1",
     "testcontainers": "^12.2.2",
     "ts-node": "^10.9.2",
