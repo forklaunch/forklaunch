@@ -100,8 +100,12 @@ describe('Stripe ids in checkout session and payment link events', () => {
       } as never,
       {
         localIdFor,
+        rememberLocalId: record('rememberLocalId'),
         basePaymentLinkService: {
-          createPaymentLink: record('createPaymentLink'),
+          createPaymentLink: async (...args: unknown[]) => {
+            calls.push({ method: 'createPaymentLink', args });
+            return { id: 'local-link-new' };
+          },
           updatePaymentLink: record('updatePaymentLink')
         }
       } as never,
@@ -152,7 +156,10 @@ describe('Stripe ids in checkout session and payment link events', () => {
     await service.handleWebhookEvent(
       stripeEvent('evt_pl_2', 'payment_link.created', { id: 'plink_dashboard', payment_method_types: ['card'], currency: 'usd' })
     );
-    expect(calls.map((c) => c.method)).toEqual(['createPaymentLink']);
+    // stored with Stripe's object, then remembered by its Stripe id
+    expect(calls.map((c) => c.method)).toEqual(['createPaymentLink', 'rememberLocalId']);
+    expect(calls[0].args[1]).toMatchObject({ id: 'plink_dashboard' });
+    expect(calls[1].args).toEqual(['plink_dashboard', 'local-link-new']);
   });
 
   test('payment_link.updated updates our link by its local id, skips others', async () => {
@@ -164,6 +171,8 @@ describe('Stripe ids in checkout session and payment link events', () => {
       stripeEvent('evt_pl_4', 'payment_link.updated', { id: 'plink_unknown', payment_method_types: ['card'], currency: 'usd' })
     );
     expect(calls.map((c) => [c.method, (c.args[0] as { id: string }).id])).toEqual([['updatePaymentLink', 'local-link-1']]);
+    // updated with Stripe's object, so the stored provider object keeps its id
+    expect(calls[0].args[1]).toMatchObject({ id: 'plink_ours' });
   });
 
   test('localIdFor: the alias written at creation, then the stored row', async () => {

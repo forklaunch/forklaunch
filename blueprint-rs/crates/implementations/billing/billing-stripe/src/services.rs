@@ -419,7 +419,7 @@ impl<S: BillingStore> CheckoutSessionService for StripeBillingService<S> {
         &self,
         mut request: CreateCheckoutSessionDto,
     ) -> BlueprintResult<CheckoutSessionDto> {
-        let mut overrides = json!({"mode":"subscription","payment_method_types":request.payment_methods,"currency":request.currency});
+        let mut overrides = json!({"mode":"subscription","currency":request.currency});
         if let Some(value) = &request.success_redirect_uri {
             overrides["success_url"] = json!(value);
         }
@@ -438,6 +438,7 @@ impl<S: BillingStore> CheckoutSessionService for StripeBillingService<S> {
                     .remove(key);
             }
         }
+        with_payment_method_types(&mut fields, &request.payment_methods)?;
         let provider = self
             .client
             .create(StripeResource::CheckoutSession, &fields)
@@ -500,10 +501,11 @@ impl<S: BillingStore> PaymentLinkService for StripeBillingService<S> {
                 "Payment link provider options require a line_items array of objects",
             ));
         }
-        let fields = merge_fields(
+        let mut fields = merge_fields(
             request.provider_fields.take(),
-            json!({"payment_method_types":request.payment_methods,"currency":request.currency}),
+            json!({"currency":request.currency}),
         )?;
+        with_payment_method_types(&mut fields, &request.payment_methods)?;
         let provider = self
             .client
             .create(StripeResource::PaymentLink, &fields)
@@ -659,6 +661,22 @@ fn merge_fields(fields: Option<Value>, overrides: Value) -> BlueprintResult<Valu
     };
     fields.extend(overrides);
     Ok(Value::Object(fields))
+}
+/// Stripe accounts can have Managed Payments on by default, which refuses
+/// `payment_method_types`. When the caller chooses payment methods, the request
+/// names them and opts out of Managed Payments, unless the caller's own Stripe
+/// fields already set `managed_payments`. With no methods chosen nothing is
+/// added and Stripe decides. Matches the TypeScript `withPaymentMethodTypes`.
+fn with_payment_method_types(fields: &mut Value, methods: &[String]) -> BlueprintResult<()> {
+    if methods.is_empty() {
+        return Ok(());
+    }
+    let fields = fields.as_object_mut().ok_or_else(invalid_response)?;
+    fields.insert("payment_method_types".to_owned(), json!(methods));
+    fields
+        .entry("managed_payments")
+        .or_insert_with(|| json!({"enabled":false}));
+    Ok(())
 }
 fn provider_id(provider: &Value) -> BlueprintResult<&str> {
     provider["id"]

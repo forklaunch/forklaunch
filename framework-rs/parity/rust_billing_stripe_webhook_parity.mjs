@@ -92,6 +92,13 @@ const portalNumberSpellings={bps_decimal:'1700000000.0',bps_exponent:'1e3',bps_n
 for(const [id,spelling] of Object.entries(portalNumberSpellings))event('billing_portal.session.created',{id,customer:'cus_fixture',created:JSON.parse(spelling),url:'https://provider.example/portal'});
 event('payment_link.created',{id:'plink_fixture',currency:'USD',payment_method_types:['card'],line_items:{data:[{amount_total:20},{amount_total:30}]}});
 event('payment_link.updated',{id:'plink_fixture',currency:'USD',payment_method_types:['card']});
+// Stripe events name objects by Stripe's id. An object this service does not
+// hold is skipped rather than failed (Stripe would retry a failure forever), and
+// payment_link.created for a link already held is not stored a second time.
+const skipped=new Set(),skip=(type,object)=>{event(type,object);skipped.add(actions.at(-1));};
+skip('payment_link.created',{id:'plink_fixture',currency:'USD',payment_method_types:['card'],line_items:{data:[{amount_total:999}]}});
+skip('payment_link.updated',{id:'plink_unknown',currency:'USD',payment_method_types:['card']});
+skip('checkout.session.completed',{id:'cs_unknown'});skip('checkout.session.expired',{id:'cs_unknown'});
 for(const [i,type] of ['checkout.session.expired','checkout.session.completed'].entries()) {
  const id='cs_'+i;actions.push({seed:{kind:'CheckoutSession',data:{id,customerId:'cus_fixture',paymentMethods:['card'],currency:'USD',expiresAt:'2030-01-01T00:00:00.000Z',status:'PENDING'}}});event(type,{id});
 }
@@ -110,7 +117,10 @@ try {
  const telemetry={info(){},warn(){},error(){}};
  const webhook=new exports.StripeWebhookService(stripe,receiptEm,{},telemetry,services.BillingPortal,services.CheckoutSession,services.PaymentLink,services.Plan,services.Subscription,{USER:'USER',ORGANIZATION:'ORGANIZATION'},'Webhook');
  const expected=[];
- for(const action of actions){let error=false;try{if(action.seed){const {kind,data}=action.seed;em.persist({entity:kind,...clone(data)});cache.rows.set(cachePrefix[kind]+':'+data.id,clone(data));}else await webhook.handleWebhookEvent(clone(action));}catch{error=true;}
+ for(const action of actions){let error=false;try{if(action.seed){const {kind,data}=action.seed;em.persist({entity:kind,...clone(data)});cache.rows.set(cachePrefix[kind]+':'+data.id,clone(data));
+   // Creation through the service also remembers the session by its Stripe id
+   // (the wrapper's own helper); the webhook resolves events through that alias.
+   await providerIds.rememberLocalId(cache,'checkout_session',data.id,data.id);}else await webhook.handleWebhookEvent(clone(action));}catch{error=true;}
  const state={};for(const name of names){state[name+':durable']=[...em.table(name).values()];state[name+':cache']=[...cache.rows].filter(([key])=>key.startsWith(cachePrefix[name]+':')).map(([,value])=>value);}
  if(action.type==='billing_portal.session.created'){
   const object=action.data.object,rows=state['BillingPortal:durable'];
@@ -124,10 +134,14 @@ try {
    assert.equal(new Date(rows.find(row=>row.id===object.id).expiresAt).toISOString(),wanted);
   }
  }
- if(['payment_link.created','payment_link.updated'].includes(action.type)){
+ if(skipped.has(action)){
+  assert.equal(error,false,'an event for an object this service does not hold, or already holds, is skipped without failing');
+  assert.deepEqual(normalize({state}),{state:expected.at(-1).state},'a skipped event changes nothing');
+  assert.equal(ledger.has(action.id),true,'a skipped event is still recorded as processed');
+ }else if(['payment_link.created','payment_link.updated'].includes(action.type)){
   assert.equal(state['PaymentLink:durable'].find(row=>row.id===action.data.object.id).status,action.type.endsWith('created')?'CREATED':'UPDATED');
  }
- if(action.type==='checkout.session.completed')assert.equal(state['CheckoutSession:durable'].find(row=>row.id===action.data.object.id).status,'SUCCESS');
+ if(!skipped.has(action)&&action.type==='checkout.session.completed')assert.equal(state['CheckoutSession:durable'].find(row=>row.id===action.data.object.id).status,'SUCCESS');
  expected.push(normalize({error,state}));}
  const official=captured;captured=[];
  // Preserve selected JSON numeric lexemes: JSON.stringify would otherwise hide

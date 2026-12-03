@@ -226,7 +226,35 @@ async fn exercise<S: BillingStore + 'static>(store: Arc<S>) {
         .await
         .unwrap();
     backed.handle_checkout_success("backed").await.unwrap();
-    assert!(backed.get_checkout_session("backed").await.is_err());
+    // Settling removes the cache entry. Without the database backup there is
+    // nothing else to read; with it the settled session is read from its
+    // durable row and cached again, as the TypeScript base service does.
+    assert!(
+        store
+            .get(Scope::Cache, BillingKind::CheckoutSession, "backed")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(service.get_checkout_session("backed").await.is_err());
+    assert_eq!(
+        backed.get_checkout_session("backed").await.unwrap().status,
+        "SUCCESS"
+    );
+    assert_eq!(
+        store
+            .get(Scope::Cache, BillingKind::CheckoutSession, "backed")
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "SUCCESS"
+    );
+    // Expiring it clears the cache again; the durable row stays, so it can
+    // be expired again, and it is found once more after that.
+    backed.expire_checkout_session("backed").await.unwrap();
+    assert!(service.get_checkout_session("backed").await.is_err());
+    backed.expire_checkout_session("backed").await.unwrap();
+    assert!(backed.expire_checkout_session("missing").await.is_err());
     assert_eq!(
         store
             .get(Scope::Durable, BillingKind::CheckoutSession, "backed")
@@ -237,6 +265,21 @@ async fn exercise<S: BillingStore + 'static>(store: Arc<S>) {
     );
     let link = json!({"id":"link","amount":100,"paymentMethods":["card"],"currency":"USD","status":"PENDING"});
     backed.create_payment_link(dto(link)).await.unwrap();
+    // A payment link outlives its cache entry: once the entry is gone an
+    // update still finds the link through its durable row (database backup
+    // only), and caches it again.
+    assert!(
+        store
+            .delete(Scope::Cache, BillingKind::PaymentLink, "link")
+            .await
+            .unwrap()
+    );
+    assert!(
+        service
+            .update_payment_link(dto(json!({"id":"link","amount":0})))
+            .await
+            .is_err()
+    );
     backed
         .update_payment_link(dto(json!({"id":"link","amount":0})))
         .await
@@ -289,13 +332,42 @@ async fn exercise<S: BillingStore + 'static>(store: Arc<S>) {
         .unwrap();
     assert!(short.get_checkout_session("ttl").await.is_ok());
     tokio::time::sleep(Duration::from_millis(250)).await;
-    assert!(short.get_checkout_session("ttl").await.is_err());
+    // The cache entry has expired; the durable row has not.
+    assert!(
+        store
+            .get(Scope::Cache, BillingKind::CheckoutSession, "ttl")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         store
             .get(Scope::Durable, BillingKind::CheckoutSession, "ttl")
             .await
             .unwrap()
             .is_some()
+    );
+    // Without the database backup an expired entry is "not found". With it
+    // the session is read from its durable row and cached again (a Stripe
+    // session stays open for 24 hours, far longer than the cache TTL).
+    assert!(service.get_checkout_session("ttl").await.is_err());
+    assert!(short.get_checkout_session("ttl").await.is_ok());
+    assert!(
+        store
+            .get(Scope::Cache, BillingKind::CheckoutSession, "ttl")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // The entry cached again expires in its turn; the PostgreSQL run then
+    // purges it as an expired cache row.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        store
+            .get(Scope::Cache, BillingKind::CheckoutSession, "ttl")
+            .await
+            .unwrap()
+            .is_none()
     );
 }
 #[tokio::test]

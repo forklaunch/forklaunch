@@ -57,7 +57,16 @@ for(const method of ['expirePaymentLink','handlePaymentSuccess','handlePaymentFa
 add('PaymentLink','updatePaymentLink',{id:'missing',amount:100});
 const portal={id:'portal1',customerId:'customer',expiresAt:'2020-01-01T00:00:00.000Z',uri:'https://portal.example/session',providerFields:null};
 add('BillingPortal','createBillingPortalSession',portal);add('BillingPortal','getBillingPortalSession',{id:portal.id});add('BillingPortal','updateBillingPortalSession',{id:portal.id,uri:'https://portal.example/updated'});add('BillingPortal','getBillingPortalSession',{id:portal.id});add('BillingPortal','expireBillingPortalSession',{id:portal.id});add('BillingPortal','getBillingPortalSession',{id:portal.id});add('Inspect','BillingPortal',{id:portal.id});add('BillingPortal','expireBillingPortalSession',{id:'missing'});add('BillingPortal','updateBillingPortalSession',{id:'missing',uri:'https://portal.example/missing'});
-add('Plan','deletePlan',{id:'plan1'});add('Plan','getPlan',{id:'plan1'});add('Subscription','deleteSubscription',{id:'sub1'});add('Subscription','getSubscription',{id:'sub1'});
+// A cache entry expires (EvictCache) long before a payment link or an open
+// checkout session does. With the database backup, reads, payment-link updates
+// and checkout expiry then use the stored row and cache it again; without it
+// the record is not found. Billing portal sessions never fall back.
+add('PaymentLink','createPaymentLink',{...link,id:'link-evicted'});add('EvictCache','PaymentLink',{id:'link-evicted'});add('PaymentLink','getPaymentLink',{id:'link-evicted'});add('InspectCache','PaymentLink',{id:'link-evicted'});
+add('EvictCache','PaymentLink',{id:'link-evicted'});add('PaymentLink','updatePaymentLink',{id:'link-evicted',amount:7,status:'UPDATED'});add('PaymentLink','getPaymentLink',{id:'link-evicted'});add('InspectCache','PaymentLink',{id:'link-evicted'});add('Inspect','PaymentLink',{id:'link-evicted'});
+add('CheckoutSession','createCheckoutSession',{...checkout,id:'checkout-evicted'});add('EvictCache','CheckoutSession',{id:'checkout-evicted'});add('CheckoutSession','getCheckoutSession',{id:'checkout-evicted'});add('InspectCache','CheckoutSession',{id:'checkout-evicted'});
+add('EvictCache','CheckoutSession',{id:'checkout-evicted'});add('CheckoutSession','expireCheckoutSession',{id:'checkout-evicted'});add('InspectCache','CheckoutSession',{id:'checkout-evicted'});add('Inspect','CheckoutSession',{id:'checkout-evicted'});add('CheckoutSession','expireCheckoutSession',{id:'checkout-evicted'});
+add('BillingPortal','createBillingPortalSession',{...portal,id:'portal-evicted'});add('EvictCache','BillingPortal',{id:'portal-evicted'});add('BillingPortal','getBillingPortalSession',{id:'portal-evicted'});add('BillingPortal','updateBillingPortalSession',{id:'portal-evicted',uri:'https://portal.example/evicted'});add('BillingPortal','expireBillingPortalSession',{id:'portal-evicted'});add('InspectCache','BillingPortal',{id:'portal-evicted'});add('Inspect','BillingPortal',{id:'portal-evicted'});
+const cachePrefix={CheckoutSession:'checkout_session',PaymentLink:'payment_link',BillingPortal:'billing_portal_session'};
 function normalize(value){return JSON.parse(JSON.stringify(value,(key,item)=>['createdAt','updatedAt','entity'].includes(key)?undefined:['startDate','endDate','expiresAt'].includes(key)?new Date(item).toISOString():item));}
 let count=0;
 for(const backup of [false,true]){
@@ -71,7 +80,7 @@ for(const backup of [false,true]){
   services[name]=name==='Plan'?new classes[name](em,telemetry,{},mappers):name==='Subscription'?new classes[name](em,telemetry,{},mappers):new classes[name](em,cache,telemetry,{},mappers,{enableDatabaseBackup:backup});
  }
  const expected=[];
- for(const {service,method,input}of actions){try{let result;if(service==='Inspect')result=em.table(method).get(input.id)??null;else result=await services[service][method](clone(input));expected.push({ok:normalize(result??null)});}catch{expected.push({error:true});}}
+ for(const {service,method,input}of actions){try{let result;if(service==='Inspect')result=em.table(method).get(input.id)??null;else if(service==='InspectCache')result=cache.rows.get(cachePrefix[method]+':'+input.id)??null;else if(service==='EvictCache'){cache.rows.delete(cachePrefix[method]+':'+input.id);result=null;}else result=await services[service][method](clone(input));expected.push({ok:normalize(result??null)});}catch{expected.push({error:true});}}
  const actual=JSON.parse(execFileSync('cargo',['run','--quiet','--manifest-path','blueprint-rs/Cargo.toml','-p','forklaunch-billing-base','--example','billing_parity'],{cwd:root,input:JSON.stringify({backup,actions}),encoding:'utf8',timeout:120000}));
  assert.equal(actual.length,expected.length);
  for(let index=0;index<actual.length;index++){assert.deepEqual(normalize(actual[index]),expected[index],JSON.stringify({backup,index,action:actions[index]}));count++;}
