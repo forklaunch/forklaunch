@@ -43,7 +43,7 @@
     "@forklaunch/express": "^2.2.2",
     "@forklaunch/hyper-express": "^2.2.2",
     "@forklaunch/implementation-messaging-twilio": "workspace:^",
-    "@forklaunch/infrastructure-redis": "^1.5.1",
+    "@forklaunch/infrastructure-redis": "^1.6.0",
     "@forklaunch/interfaces-messaging": "workspace:^",
     "@forklaunch/validator": "^1.3.1",
     "@mikro-orm/core": "7.2.13",
