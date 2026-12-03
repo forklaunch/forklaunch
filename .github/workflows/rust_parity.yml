@@ -187,7 +187,7 @@ jobs:
       - run: |
           mkdir -p "$RUNNER_TEMP/fl-canonical-http"
           cp framework-rs/parity/fixtures/canonical-iam/package*.json "$RUNNER_TEMP/fl-canonical-http/"
-          npm ci --prefix "$RUNNER_TEMP/fl-canonical-http" --ignore-scripts --no-audit --no-fund
+          npm ci --prefix "$RUNNER_TEMP/fl-canonical-http" --legacy-peer-deps --ignore-scripts --no-audit --no-fund
       - run: node framework-rs/parity/rust_canonical_http_parity.mjs
         env:
           FORKLAUNCH_TEST_CANONICAL_DEPENDENCIES: ${{ runner.temp }}/fl-canonical-http
@@ -989,7 +989,7 @@ jobs:
           npm ci --prefix "$RUNNER_TEMP/fl-configured-mappers-types" --legacy-peer-deps --ignore-scripts --no-audit --no-fund
           mkdir -p "$RUNNER_TEMP/fl-configured-mappers-runtime"
           cp framework-rs/parity/fixtures/canonical-iam/package*.json "$RUNNER_TEMP/fl-configured-mappers-runtime/"
-          npm ci --prefix "$RUNNER_TEMP/fl-configured-mappers-runtime" --ignore-scripts --no-audit --no-fund
+          npm ci --prefix "$RUNNER_TEMP/fl-configured-mappers-runtime" --legacy-peer-deps --ignore-scripts --no-audit --no-fund
           node framework-rs/parity/rust_configured_mappers_types.mjs
           node framework-rs/parity/rust_configured_mappers_types.mjs --sdk
         env:
