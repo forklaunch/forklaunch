@@ -130,7 +130,7 @@ function unquote(identifier: string): string {
 
 function splitStatements(sql: string): string[] {
   return sql
-    .split(/;\s*(?:\r?\n|$)/)
+    .split(/;[ \t]*(?:\r?\n|$)/)
     .map((statement) =>
       statement
         .replace(/--[^\n]*\n?/g, '')
@@ -198,7 +198,7 @@ export function tablesCreatedByInitialMigration(
     }
     const match = CREATE_TABLE.exec(statement);
     if (match) {
-      const parts = match[1].split(/\s*\.\s*/).map(unquote);
+      const parts = match[1].split('.').map(unquote);
       tables.push(
         parts.length === 2
           ? { schema: parts[0], name: parts[1] }
