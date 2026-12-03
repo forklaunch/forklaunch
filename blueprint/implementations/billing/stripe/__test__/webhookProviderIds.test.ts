@@ -170,6 +170,8 @@ describe('Stripe ids in checkout session and payment link events', () => {
     const cache = memoryCache();
     await rememberLocalId(cache as never, 'payment_link', 'plink_cached', 'local-cached');
     expect(await localIdFor(cache as never, 'payment_link', 'plink_cached')).toBe('local-cached');
+    // aliases never share the records' key prefix, which list calls scan
+    expect([...cache.store.keys()].some((k) => k.startsWith('payment_link') || k.startsWith('checkout_session'))).toBe(false);
 
     // alias expired: found through providerFields.id when the database backup is on
     const em = orm.em.fork();

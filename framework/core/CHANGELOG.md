@@ -1,5 +1,23 @@
 # @forklaunch/core
 
+## 4.6.0
+
+### Minor Changes
+
+- b057526: Add `migrateOrCreateSchema` (`@forklaunch/core/persistence`), the production migrate step for generated services. Under the same advisory lock as `runMigrationsWithLock`:
+
+  - A service with no migrations whose tables do not exist yet gets its schema created from the entities (MikroORM SchemaGenerator), with a loud log line. A fresh `forklaunch init service` no longer deploys into `relation "<service>_record" does not exist`. Nothing is created when any of the service's tables already exists; missing ones are reported instead.
+  - When migrations are added later and none has run yet, leading migrations that only create tables that already exist (the initial migration from `migrate:init`) are recorded as executed instead of run, as MikroORM's own `migration:create --initial` does. Later migrations then apply normally. An initial migration whose tables only partly exist fails with an explanation.
+  - After migrating, a difference between the database and the entities is logged with its SQL (never applied).
+
+  Postgres and the other SQL databases are covered; MongoDB only runs its migrations.
+
+## 4.5.0
+
+### Minor Changes
+
+- b0e9b4c: A broken network connection no longer exits the service. The framework's `uncaughtException` / `unhandledRejection` handlers (installed with the first router, and in cluster workers) now keep the process alive for an `Error` whose own `code` is a broken-connection code (`ERR_HTTP2_SESSION_ERROR`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `UND_ERR_SOCKET`, ...; see `TRANSIENT_NETWORK_ERROR_CODES`), logging it at error level with its stack. More than 20 of them within a minute is fatal. Everything else still exits 1, now logged with its stack. This is the crash where Node 26's fetch (undici 8) negotiated HTTP/2 and one peer GOAWAY surfaced as `ERR_HTTP2_SESSION_ERROR` with no listener. New exports from `@forklaunch/core/http`: `createProcessErrorHandlers`, `isTransientNetworkError`, `TRANSIENT_NETWORK_ERROR_CODES`, and the opt-in `useHttp1ForOutboundFetch()`, which pins outbound global fetch to HTTP/1.1 (call once at startup; nothing calls it by default).
+
 ## 4.4.0
 
 ### Minor Changes

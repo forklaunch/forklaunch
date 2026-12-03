@@ -1968,6 +1968,9 @@ mod tests {
         // Every component migrates at start; concurrent starters on a fresh
         // database must serialise on the framework's advisory lock.
         assert!(PRODUCTION_BUILD_SOURCE.contains("persistence.runMigrationsWithLock"));
+        // A service with no migrations yet creates its schema from the
+        // entities instead of starting against an empty database.
+        assert!(PRODUCTION_BUILD_SOURCE.contains("persistence.migrateOrCreateSchema"));
 
         // The schedule runs `cd api && pnpm run retention:enforce`: inside the
         // image that script must start the bundle, not `pnpm tsx`.

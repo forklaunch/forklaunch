@@ -30,6 +30,7 @@ import {
 } from '../interfaces/expressLikeRouter.interface';
 import { createContext } from '../middleware/request/createContext.middleware';
 import { OpenTelemetryCollector } from '../telemetry/openTelemetryCollector';
+import { createProcessErrorHandlers } from '../telemetry/processErrorPolicy';
 import {
   ExpressLikeHandler,
   ExpressLikeSchemaHandler,
@@ -305,14 +306,12 @@ function installProcessHandlers(
   }
   processHandlersInstalled = true;
 
-  process.on('uncaughtException', (err) => {
-    openTelemetryCollector.error(`Uncaught exception: ${err}`);
-    process.exit(1);
-  });
-  process.on('unhandledRejection', (reason) => {
-    openTelemetryCollector.error(`Unhandled rejection: ${reason}`);
-    process.exit(1);
-  });
+  // Exit on every uncaught error except a broken network connection, which
+  // is logged with its stack and survives (capped at 20 a minute). See
+  // processErrorPolicy.ts.
+  const handlers = createProcessErrorHandlers(openTelemetryCollector);
+  process.on('uncaughtException', handlers.uncaughtException);
+  process.on('unhandledRejection', handlers.unhandledRejection);
 
   process.on('exit', () => {
     openTelemetryCollector.info('Shutting down application');

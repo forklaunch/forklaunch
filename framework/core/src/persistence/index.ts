@@ -156,3 +156,12 @@ export {
   type MigrationLockOrm,
   type RunMigrationsWithLockOptions
 } from './migrationLock';
+export {
+  captureMigrationSql,
+  migrateOrCreateSchema,
+  tablesCreatedByInitialMigration,
+  type MigrateOrCreateSchemaAction,
+  type MigrateOrCreateSchemaOptions,
+  type MigrateOrCreateSchemaOrm,
+  type MigrateOrCreateSchemaResult
+} from './migrateOrCreateSchema';
