@@ -7,15 +7,47 @@
 // Settings come from docker-compose.yaml and the git-ignored .env beside it
 // (`forklaunch environment sync` writes the generated local values first).
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
 const [dockerfile] = process.argv.slice(2);
 assert.ok(dockerfile, 'Usage: node .github/scripts/container-smoke.mjs <Dockerfile>');
-const run = (command, args, options = {}) =>
-  (execFileSync(command, args, {encoding: 'utf8', ...options}) ?? '').trim();
+// A `docker login public.ecr.aws` whose 12-hour token expired fails every
+// pull of the public base images (403 / denied / unauthorized), while an
+// anonymous pull works. Only a line naming the registry and the refusal
+// together counts: BuildKit prints `load metadata for public.ecr.aws/...` even
+// when another registry is the one refusing.
+const EXPIRED_LOGIN = 'Docker has an expired login for public.ecr.aws; our base images are public, so run: docker logout public.ecr.aws';
+const authFailure = line => /authorization token has expired|403 forbidden|401 unauthorized|unauthorized:|failed to authorize|pull access denied/i.test(line) ||
+  /(?<!permission )denied:/i.test(line);
+const staleLogin = log => log.split('\n').some(line => line.includes('public.ecr.aws') && authFailure(line)) ||
+  (/authorization token has expired/i.test(log) && log.includes('public.ecr.aws') && !log.includes('.dkr.ecr.'));
+const run = (command, args, options = {}) => {
+  try {
+    return (execFileSync(command, args, {encoding: 'utf8', ...options}) ?? '').trim();
+  } catch (error) {
+    if (staleLogin(String(error.stderr ?? ''))) console.error(EXPIRED_LOGIN);
+    throw error;
+  }
+};
+// `docker build` with its output streamed as usual and its stderr kept to
+// recognise the expired login.
+const build = (args) => new Promise((resolve, reject) => {
+  const child = spawn('docker', args, {stdio: ['ignore', 'inherit', 'pipe']});
+  let tail = '';
+  child.stderr.on('data', chunk => {
+    process.stderr.write(chunk);
+    tail = (tail + chunk).slice(-65536);
+  });
+  child.on('error', reject);
+  child.on('close', code => {
+    if (code === 0) return resolve();
+    if (staleLogin(tail)) console.error(EXPIRED_LOGIN);
+    reject(new Error(`docker ${args[0]} exited with ${code}`));
+  });
+});
 const docker = (...args) => run('docker', args);
 const compose = JSON.parse(run('docker', ['compose', 'config', '--format', 'json',
   '--no-interpolate', '--no-env-resolution', '--no-path-resolution']));
@@ -24,7 +56,7 @@ const built = services.filter(([, service]) => service.build && service.image &&
   path.normalize(service.build.dockerfile ?? 'Dockerfile') === path.normalize(dockerfile));
 const images = new Set(built.map(([, service]) => service.image));
 const tag = [...images][0] ?? `forklaunch-ci/${dockerfile.toLowerCase().replace(/[^a-z0-9]+/g, '-')}:local`;
-run('docker', ['build', '--progress=plain', '-f', dockerfile, '-t', tag, '.'], {stdio: 'inherit'});
+await build(['build', '--progress=plain', '-f', dockerfile, '-t', tag, '.']);
 for (const image of images) if (image !== tag) docker('tag', tag, image);
 
 // One-shot jobs (migrations, provisioning, seeds) declare `restart: "no"`.

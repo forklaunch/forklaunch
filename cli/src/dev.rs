@@ -20,7 +20,10 @@ use serde_json::{Value, json};
 
 use crate::{
     CliCommand,
-    core::{application_output::output_path, command::command, env::find_workspace_root},
+    core::{
+        application_output::output_path, command::command, docker_registry_login,
+        env::find_workspace_root,
+    },
 };
 
 mod contracts;
@@ -380,6 +383,24 @@ impl CliCommand for DevCommand {
             );
             return Ok(());
         }
+        // A stale `docker login public.ecr.aws` fails every base-image pull;
+        // say so before the build output buries it (cheap: one config read
+        // unless such a login exists).
+        let stale_registry_login = docker_registry_login::stale_public_ecr_login(&docker);
+        if stale_registry_login {
+            eprintln!("{}", docker_registry_login::EXPIRED_PUBLIC_ECR_LOGIN_HINT);
+        }
+        let registry_hint = |failure: &str| -> anyhow::Error {
+            let hint = if stale_registry_login {
+                Some(docker_registry_login::EXPIRED_PUBLIC_ECR_LOGIN_HINT)
+            } else {
+                docker_registry_login::hint_for_failure(&docker, None)
+            };
+            match hint {
+                Some(hint) => anyhow::anyhow!("{failure}\n{hint}"),
+                None => anyhow::anyhow!("{failure}"),
+            }
+        };
         if compose_watch {
             let version = Process::new(&docker)
                 .args(["compose", "version", "--short"])
@@ -445,10 +466,9 @@ impl CliCommand for DevCommand {
                     .current_dir(&root)
                     .stdin(Stdio::null())
                     .status()?;
-                anyhow::ensure!(
-                    status.success(),
-                    "Shared production image prerequisite failed"
-                );
+                if !status.success() {
+                    return Err(registry_hint("Shared production image prerequisite failed"));
+                }
             }
         }
         // Resolved Compose may contain environment values; tempfile keeps it private.
@@ -473,10 +493,11 @@ impl CliCommand for DevCommand {
                     .stdout(Stdio::inherit())
                     .stderr(Stdio::inherit())
                     .status()?;
-                anyhow::ensure!(
-                    status.success(),
-                    "Shared language image build failed before starting selected processes"
-                );
+                if !status.success() {
+                    return Err(registry_hint(
+                        "Shared language image build failed before starting selected processes",
+                    ));
+                }
             }
         }
         // Fail before Compose starts anything: a taken host port otherwise leaves
@@ -540,6 +561,7 @@ impl CliCommand for DevCommand {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         supervise(run, watcher, socket_exports, stop)
+            .map_err(|error| registry_hint(&format!("{error:#}")))
     }
 }
 

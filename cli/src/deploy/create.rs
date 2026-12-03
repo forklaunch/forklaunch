@@ -189,6 +189,9 @@ fn classify_blocked(
         });
     }
     blocked.details.retain(|d| !d.missing_keys.is_empty());
+    if blocked.is_not_about_variables() {
+        return BlockedOutcome::Refused { injected };
+    }
     let actionable = blocked
         .details
         .iter()
@@ -203,34 +206,57 @@ fn classify_blocked(
 
 /// Print a refusal the user cannot answer by filling in variables: the
 /// platform's own message, its remediation if it sent one, and which keys (if
-/// any) were set aside as platform-injected. Returns the reason to exit with.
+/// any) were set aside as platform-injected. Returns the reason to exit with,
+/// ending in `[CODE]` when the platform sent a code.
+///
+/// Branches on the platform's `code`; a platform without one is read from the
+/// `CODE:` in front of its message, as before. An unknown code gets the
+/// message and remediation only.
 fn print_refusal<W: Write>(
     out: &mut W,
     blocked: &DeploymentBlockedError,
     injected: &[String],
     requested_compute: Option<&str>,
 ) -> Result<String> {
-    let message = blocked.message.trim();
-    let reason = if message.is_empty() {
+    let message = if blocked.sent_code().is_some() {
+        blocked.message_text()
+    } else {
+        blocked.message.trim()
+    };
+    let mut reason = if message.is_empty() {
         "the platform refused the deployment without saying why".to_string()
     } else {
         message.to_string()
     };
     writeln!(out, "Deployment refused by the platform:")?;
     writeln!(out, "  {}", reason)?;
+    if let Some(code) = blocked.sent_code() {
+        writeln!(out, "  Code: {}", code)?;
+        reason = format!("{} [{}]", reason, code);
+    }
     if let Some(remediation) = blocked.remediation.as_ref() {
         writeln!(out)?;
         print_remediation(out, remediation)?;
     }
-    if reason.starts_with("MICROVM_")
-        && requested_compute != Some("always-on")
-        && blocked.remediation.is_none()
-    {
-        writeln!(out)?;
-        writeln!(
-            out,
-            "  Scale to zero is not available for this deploy. Run it again with --compute always-on."
-        )?;
+    // The platform's own remediation names the redeploy; these lines stand in
+    // for it on a platform that sends none.
+    if blocked.remediation.is_none() && requested_compute != Some("always-on") {
+        let hint = match blocked.refusal_code() {
+            Some(MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL) => Some(
+                "A compliance-scoped application cannot scale to zero on a shared pool. Run it again with --compute always-on, or with --cluster-type dedicated to keep scale to zero.",
+            ),
+            Some(MICROVM_NOT_ENABLED) => Some(
+                "Scale to zero is not enabled on this platform yet. Run it again with --compute always-on.",
+            ),
+            _ if blocked.is_compute_refusal() => Some(
+                "Scale to zero is not available for this deploy. Run it again with --compute always-on.",
+            ),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            writeln!(out)?;
+            writeln!(out, "  {}", hint)?;
+        }
     }
     if !injected.is_empty() {
         writeln!(out)?;
@@ -366,6 +392,8 @@ impl ClusterOption {
 
 #[derive(Debug, Deserialize)]
 struct ClusterSelectionRequired {
+    #[serde(default)]
+    code: Option<String>,
     message: String,
     #[serde(rename = "clusterOptions")]
     cluster_options: Vec<ClusterOption>,
@@ -373,10 +401,126 @@ struct ClusterSelectionRequired {
 
 #[derive(Debug, Deserialize)]
 struct DeploymentBlockedError {
+    /// Machine-readable reason (`MICROVM_NOT_ENABLED`, ...). Newer platforms
+    /// send it on every refusal; older ones only put it in front of `message`.
+    #[serde(default)]
+    code: Option<String>,
     message: String,
+    #[serde(default)]
     details: Vec<DeploymentErrorDetail>,
     #[serde(default)]
     remediation: Option<DeployRemediation>,
+}
+
+/// Refusal codes the CLI acts on (the platform's `DeployRefusalCode`,
+/// forklaunch-platform #1903). Any other code is shown with the platform's
+/// message and remediation and otherwise left alone.
+const MISSING_CONFIGURATION: &str = "MISSING_CONFIGURATION";
+const MICROVM_NOT_ENABLED: &str = "MICROVM_NOT_ENABLED";
+const MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL: &str =
+    "MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL";
+
+impl DeploymentBlockedError {
+    /// The code the platform sent, if it sent one.
+    fn sent_code(&self) -> Option<&str> {
+        self.code
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+    }
+
+    /// The code to branch on: the platform's `code`, or, from a platform that
+    /// predates it, the `CODE:` its message starts with.
+    fn refusal_code(&self) -> Option<&str> {
+        self.sent_code().or_else(|| legacy_code(&self.message))
+    }
+
+    /// A scale-to-zero refusal: nothing to fill in, the compute choice is
+    /// what the platform will not take.
+    fn is_compute_refusal(&self) -> bool {
+        self.refusal_code()
+            .is_some_and(|c| c.starts_with("MICROVM_"))
+    }
+
+    /// Whether the refusal is one no variable can answer: any code but
+    /// `MISSING_CONFIGURATION` (known or not), or, from a platform without
+    /// codes, a scale-to-zero refusal.
+    fn is_not_about_variables(&self) -> bool {
+        match self.sent_code() {
+            Some(code) => code != MISSING_CONFIGURATION,
+            None => self.is_compute_refusal(),
+        }
+    }
+
+    /// The message without a leading `CODE:` that repeats the code.
+    fn message_text(&self) -> &str {
+        let message = self.message.trim();
+        self.refusal_code()
+            .and_then(|code| message.strip_prefix(code))
+            .and_then(|rest| rest.strip_prefix(':'))
+            .map(str::trim)
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(message)
+    }
+}
+
+/// `MICROVM_NOT_ENABLED` from `"MICROVM_NOT_ENABLED: Scale to zero ..."`: how
+/// platforms before the `code` field named a refusal.
+fn legacy_code(message: &str) -> Option<&str> {
+    let (head, _) = message.trim().split_once(':')?;
+    let is_code = head.len() > 2
+        && head.starts_with(|c: char| c.is_ascii_uppercase())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && head.contains('_');
+    is_code.then_some(head)
+}
+
+/// The top-level `code` of any JSON error body, for the debug line and the
+/// exit message of responses the CLI does not otherwise parse.
+fn body_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("code")?
+        .as_str()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+}
+
+/// An error body for the exit message: `message [CODE]` for a JSON body with
+/// a code, the body unchanged otherwise.
+fn describe_error_body(body: &str) -> String {
+    let Some(code) = body_code(body) else {
+        return body.to_string();
+    };
+    let message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.to_string());
+    format!("{} [{}]", message.trim(), code)
+}
+
+/// Whether a 428 refuses a placement that WAS chosen (`CLUSTER_UNAVAILABLE`,
+/// `UNKNOWN_CLUSTER_TYPE`) rather than asking for the first choice
+/// (`CLUSTER_SELECTION_REQUIRED`). Without a known code, the message prefix
+/// older platforms send decides.
+fn rejected_cluster_choice(code: Option<&str>, message: &str) -> bool {
+    match code {
+        Some("CLUSTER_UNAVAILABLE" | "UNKNOWN_CLUSTER_TYPE") => true,
+        Some("CLUSTER_SELECTION_REQUIRED") => false,
+        _ => message.starts_with("cluster_unavailable"),
+    }
+}
+
+/// ` [CODE]` for an exit message, empty without a code.
+fn code_suffix(code: Option<&str>) -> String {
+    code.map(|c| format!(" [{}]", c)).unwrap_or_default()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1543,9 +1687,20 @@ impl CliCommand for CreateCommand {
                 // Printing the same "this is the first deployment" header for both
                 // told a user who had already chosen at `app create` that they had
                 // never chosen, and silently dropped the server's explanation.
-                let rejected_choice = selection_required
-                    .message
-                    .starts_with("cluster_unavailable");
+                if std::env::var("FORKLAUNCH_DEBUG").is_ok() {
+                    eprintln!(
+                        "debug: cluster selection (428{}): {error_text}",
+                        selection_required
+                            .code
+                            .as_deref()
+                            .map(|c| format!(", code {c}"))
+                            .unwrap_or_default()
+                    );
+                }
+                let rejected_choice = rejected_cluster_choice(
+                    selection_required.code.as_deref(),
+                    &selection_required.message,
+                );
 
                 writeln!(stdout)?;
                 if rejected_choice {
@@ -1609,8 +1764,9 @@ impl CliCommand for CreateCommand {
                     .collect();
                 if available.is_empty() {
                     bail!(
-                        "No cluster options are available: {}",
-                        selection_required.message
+                        "No cluster options are available: {}{}",
+                        selection_required.message,
+                        code_suffix(selection_required.code.as_deref())
                     );
                 }
 
@@ -1670,7 +1826,12 @@ impl CliCommand for CreateCommand {
                 let error_text = response.text().unwrap_or_default();
 
                 if std::env::var("FORKLAUNCH_DEBUG").is_ok() {
-                    eprintln!("debug: deployment refused (400): {error_text}");
+                    match body_code(&error_text) {
+                        Some(code) => {
+                            eprintln!("debug: deployment refused (400, code {code}): {error_text}")
+                        }
+                        None => eprintln!("debug: deployment refused (400): {error_text}"),
+                    }
                 }
 
                 if let Ok(blocked_error) =
@@ -1686,9 +1847,10 @@ impl CliCommand for CreateCommand {
                             MAX_RETRIES
                         );
                         bail!(
-                            "Deployment still blocked after saving variables {} times: {}",
+                            "Deployment still blocked after saving variables {} times: {}{}",
                             MAX_RETRIES,
-                            blocked_error.message
+                            blocked_error.message,
+                            code_suffix(blocked_error.sent_code())
                         );
                     }
 
@@ -1722,8 +1884,9 @@ impl CliCommand for CreateCommand {
                             writeln!(stdout, "Set each variable, then redeploy:")?;
                             print_remediation(&mut stdout, remediation)?;
                             bail!(
-                                "Deployment blocked: {} environment variable(s) have no value.",
-                                remediation.unset_variables.len()
+                                "Deployment blocked: {} environment variable(s) have no value.{}",
+                                remediation.unset_variables.len(),
+                                code_suffix(blocked_error.sent_code())
                             );
                         }
 
@@ -1744,9 +1907,10 @@ impl CliCommand for CreateCommand {
                         }
 
                         bail!(
-                            "Deployment blocked due to missing environment variables. Set each with `forklaunch config set KEY=VALUE -e {} -r {} [-s <component>]`, then run deploy create again.",
+                            "Deployment blocked due to missing environment variables. Set each with `forklaunch config set KEY=VALUE -e {} -r {} [-s <component>]`, then run deploy create again.{}",
                             environment,
-                            region
+                            region,
+                            code_suffix(blocked_error.sent_code())
                         );
                     }
 
@@ -1993,7 +2157,7 @@ impl CliCommand for CreateCommand {
                     continue;
                 } else {
                     log_error!(stdout, "Deployment failed");
-                    bail!("Deployment failed: {}", error_text);
+                    bail!("Deployment failed: {}", describe_error_body(&error_text));
                 }
             } else if status.as_u16() == 409 {
                 let error_text = response
@@ -2004,7 +2168,7 @@ impl CliCommand for CreateCommand {
 
                 bail!(
                     "Deployment conflict: {}. Wait for the current deployment to complete or cancel it first.",
-                    error_text
+                    describe_error_body(&error_text)
                 );
             } else if status.as_u16() == 403 {
                 let error_text = response
@@ -2013,7 +2177,7 @@ impl CliCommand for CreateCommand {
 
                 log_error!(stdout, "Forbidden");
 
-                bail!("{}", error_text);
+                bail!("{}", describe_error_body(&error_text));
             } else {
                 let error_text = response
                     .text()
@@ -2023,7 +2187,7 @@ impl CliCommand for CreateCommand {
 
                 bail!(
                     "Failed to create deployment: {} (Status: {})",
-                    error_text,
+                    describe_error_body(&error_text),
                     status
                 );
             }
@@ -2495,5 +2659,238 @@ mod non_interactive_tests {
         let message = cluster_flag_required(&["org-shared"], true);
         assert!(message.contains("--cluster-type <org-shared>"));
         assert!(!message.contains("--compute"));
+    }
+}
+
+/// Refusals with the platform's machine-readable `code`, beside the same
+/// refusals from a platform that only puts the code in its message.
+#[cfg(test)]
+mod refusal_code_tests {
+    use super::*;
+
+    /// Today's body (no `code`): the code is read from the message.
+    const NOT_ENABLED_LEGACY: &str = r#"{"message":"MICROVM_NOT_ENABLED: Scale to zero is not enabled on this platform yet.","details":[]}"#;
+
+    /// The same refusal once the platform sends `code`.
+    const NOT_ENABLED_CODED: &str = r#"{"code":"MICROVM_NOT_ENABLED","message":"MICROVM_NOT_ENABLED: Scale to zero is not enabled on this platform yet.","details":[]}"#;
+
+    /// A code with a message that no longer starts with it: only `code` says
+    /// what the refusal is.
+    const COMPLIANCE_POOL_CODED: &str = r#"{"code":"MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL","message":"This application is scoped to HIPAA and runs on a shared pool. A scale-to-zero service on a shared pool uses the pool's network rules instead of the application's own, so it is not available there. Keep the service always on, or move the application to dedicated placement.","details":[]}"#;
+
+    const COMPLIANCE_POOL_LEGACY: &str = r#"{"message":"MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL: This application is scoped to HIPAA and runs on a shared pool. Keep the service always on, or move the application to dedicated placement.","details":[]}"#;
+
+    /// A code the CLI does not know, with a remediation.
+    const UNKNOWN_CODED: &str = r#"{
+        "code": "REGION_NOT_DEPLOYABLE",
+        "message": "Region us-west-1 no longer takes new placements.",
+        "details": [],
+        "remediation": {
+            "unsetVariables": [],
+            "summary": "Deploy to us-west-2 instead.",
+            "redeployCommand": "forklaunch deploy create --release 1.0.0 -e staging --region us-west-2",
+            "agentPrompt": "My ForkLaunch deploy was refused ..."
+        }
+    }"#;
+
+    /// A coded scale-to-zero refusal that also lists keys: the compute choice
+    /// is what stops it, so the CLI must not ask for the keys and resend.
+    const CODED_WITH_DETAILS: &str = r#"{
+        "code": "MICROVM_NOT_ENABLED",
+        "message": "Scale to zero is not enabled on this platform yet.",
+        "details": [{
+            "type": "service", "id": "s-1", "name": "records",
+            "missingKeys": [{ "key": "STRIPE_API_KEY" }]
+        }]
+    }"#;
+
+    /// A coded missing-config refusal still asks for the values.
+    const MISSING_CONFIG_CODED: &str = r#"{
+        "code": "MISSING_CONFIGURATION",
+        "message": "Deployment blocked due to missing configuration: service 'records' missing keys: STRIPE_API_KEY",
+        "details": [{
+            "type": "service", "id": "s-1", "name": "records",
+            "missingKeys": [{ "key": "STRIPE_API_KEY" }]
+        }]
+    }"#;
+
+    fn refuse(body: &str, compute: Option<&str>) -> (BlockedOutcome, String, String) {
+        let mut blocked: DeploymentBlockedError = serde_json::from_str(body).unwrap();
+        let outcome = classify_blocked(&mut blocked, &["records".to_string()]);
+        let mut out = Vec::new();
+        let reason = print_refusal(&mut out, &blocked, &[], compute).unwrap();
+        (outcome, String::from_utf8(out).unwrap(), reason)
+    }
+
+    #[test]
+    fn the_code_is_read_from_the_field_and_from_older_messages() {
+        let coded: DeploymentBlockedError = serde_json::from_str(NOT_ENABLED_CODED).unwrap();
+        assert_eq!(coded.sent_code(), Some(MICROVM_NOT_ENABLED));
+        assert_eq!(coded.refusal_code(), Some(MICROVM_NOT_ENABLED));
+        let legacy: DeploymentBlockedError = serde_json::from_str(NOT_ENABLED_LEGACY).unwrap();
+        assert_eq!(legacy.sent_code(), None);
+        assert_eq!(legacy.refusal_code(), Some(MICROVM_NOT_ENABLED));
+        // Prose with a colon is not a code.
+        assert_eq!(legacy_code("Unknown compute 'fast': valid are auto"), None);
+        assert_eq!(legacy_code("cluster_unavailable: no capacity"), None);
+    }
+
+    #[test]
+    fn a_coded_refusal_prints_and_exits_with_its_code() {
+        let (outcome, out, reason) = refuse(NOT_ENABLED_CODED, Some("scale-to-zero"));
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(out.contains("  Code: MICROVM_NOT_ENABLED"), "{out}");
+        // The code is not repeated in front of the message.
+        assert!(
+            out.contains("\n  Scale to zero is not enabled on this platform yet.\n"),
+            "{out}"
+        );
+        assert!(out.contains("--compute always-on"), "{out}");
+        assert_eq!(
+            reason,
+            "Scale to zero is not enabled on this platform yet. [MICROVM_NOT_ENABLED]"
+        );
+    }
+
+    #[test]
+    fn an_older_platform_without_code_gets_the_same_hint() {
+        let (outcome, out, reason) = refuse(NOT_ENABLED_LEGACY, Some("scale-to-zero"));
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(out.contains("--compute always-on"), "{out}");
+        assert!(!out.contains("Code:"), "{out}");
+        assert_eq!(
+            reason,
+            "MICROVM_NOT_ENABLED: Scale to zero is not enabled on this platform yet."
+        );
+    }
+
+    #[test]
+    fn the_compliance_pool_refusal_branches_on_code_not_message() {
+        for body in [COMPLIANCE_POOL_CODED, COMPLIANCE_POOL_LEGACY] {
+            let (outcome, out, _) = refuse(body, None);
+            assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+            assert!(out.contains("--compute always-on"), "{out}");
+            assert!(out.contains("--cluster-type dedicated"), "{out}");
+        }
+        let (_, _, reason) = refuse(COMPLIANCE_POOL_CODED, None);
+        assert!(
+            reason.ends_with("[MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL]"),
+            "{reason}"
+        );
+        let (_, out, _) = refuse(COMPLIANCE_POOL_CODED, Some("always-on"));
+        assert!(!out.contains("Run it again"), "{out}");
+    }
+
+    #[test]
+    fn an_unknown_code_shows_message_and_remediation_only() {
+        let (outcome, out, reason) = refuse(UNKNOWN_CODED, None);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(out.contains("Region us-west-1 no longer takes new placements."));
+        assert!(out.contains("Code: REGION_NOT_DEPLOYABLE"), "{out}");
+        assert!(out.contains("Deploy to us-west-2 instead."), "{out}");
+        assert!(out.contains("--region us-west-2"), "{out}");
+        assert!(!out.contains("--compute"), "{out}");
+        assert!(reason.ends_with("[REGION_NOT_DEPLOYABLE]"), "{reason}");
+    }
+
+    #[test]
+    fn a_compute_code_wins_over_listed_keys() {
+        let (outcome, out, _) = refuse(CODED_WITH_DETAILS, Some("scale-to-zero"));
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(out.contains("--compute always-on"), "{out}");
+    }
+
+    #[test]
+    fn a_coded_missing_config_refusal_still_asks_for_values() {
+        let mut blocked: DeploymentBlockedError =
+            serde_json::from_str(MISSING_CONFIG_CODED).unwrap();
+        assert_eq!(
+            classify_blocked(&mut blocked, &["records".to_string()]),
+            BlockedOutcome::NeedsValues
+        );
+        assert_eq!(code_suffix(blocked.sent_code()), " [MISSING_CONFIGURATION]");
+    }
+
+    #[test]
+    fn any_other_code_with_listed_keys_is_a_refusal_not_a_prompt() {
+        let body = r#"{
+            "code": "DATA_RESIDENCY_VIOLATION",
+            "message": "This application's data must stay in the EU.",
+            "details": [{
+                "type": "service", "id": "s-1", "name": "records",
+                "missingKeys": [{ "key": "STRIPE_API_KEY" }]
+            }]
+        }"#;
+        let (outcome, out, reason) = refuse(body, None);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(!out.contains("--compute"), "{out}");
+        assert!(reason.ends_with("[DATA_RESIDENCY_VIOLATION]"), "{reason}");
+        let (outcome, out, _) = refuse(
+            r#"{"code":"UNKNOWN_COMPUTE","message":"Unknown compute 'fast'. Valid: auto, scale-to-zero, always-on.","details":[]}"#,
+            Some("fast"),
+        );
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(!out.contains("Run it again"), "{out}");
+    }
+
+    #[test]
+    fn placement_codes_pick_the_cluster_choice_path() {
+        assert!(!rejected_cluster_choice(
+            Some("CLUSTER_SELECTION_REQUIRED"),
+            "cluster_selection_required"
+        ));
+        assert!(rejected_cluster_choice(
+            Some("CLUSTER_UNAVAILABLE"),
+            "No capacity left in us-east-1"
+        ));
+        assert!(rejected_cluster_choice(
+            Some("UNKNOWN_CLUSTER_TYPE"),
+            "Unknown clusterType 'huge'. Valid: platform-shared, org-shared, dedicated"
+        ));
+        // Older platforms: the message decides, as before.
+        assert!(rejected_cluster_choice(
+            None,
+            "cluster_unavailable: no capacity"
+        ));
+        assert!(!rejected_cluster_choice(None, "cluster_selection_required"));
+        let parsed: ClusterSelectionRequired = serde_json::from_str(
+            r#"{"code":"CLUSTER_UNAVAILABLE","message":"cluster_unavailable: no capacity","clusterOptions":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.code.as_deref(), Some("CLUSTER_UNAVAILABLE"));
+    }
+
+    #[test]
+    fn a_body_with_only_a_message_and_code_parses() {
+        let (outcome, out, reason) = refuse(
+            r#"{"code":"PLACEMENT_REQUIRED","message":"Choose a placement first."}"#,
+            None,
+        );
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(out.contains("Choose a placement first."));
+        assert_eq!(reason, "Choose a placement first. [PLACEMENT_REQUIRED]");
+    }
+
+    #[test]
+    fn other_error_bodies_carry_their_code_into_the_exit_message() {
+        assert_eq!(
+            describe_error_body(
+                r#"{"code":"DEPLOYMENT_IN_PROGRESS","message":"A deployment is running."}"#
+            ),
+            "A deployment is running. [DEPLOYMENT_IN_PROGRESS]"
+        );
+        assert_eq!(
+            body_code(r#"{"code":"MICROVM_NOT_ENABLED","message":"x"}"#).as_deref(),
+            Some("MICROVM_NOT_ENABLED")
+        );
+        // Plain-text and code-less bodies are unchanged.
+        assert_eq!(
+            describe_error_body("Release not found"),
+            "Release not found"
+        );
+        assert_eq!(
+            describe_error_body(r#"{"message":"nope","details":[]}"#),
+            r#"{"message":"nope","details":[]}"#
+        );
     }
 }
