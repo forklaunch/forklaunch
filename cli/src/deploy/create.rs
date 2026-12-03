@@ -189,7 +189,7 @@ fn classify_blocked(
         });
     }
     blocked.details.retain(|d| !d.missing_keys.is_empty());
-    if blocked.is_compute_refusal() {
+    if blocked.is_not_about_variables() {
         return BlockedOutcome::Refused { injected };
     }
     let actionable = blocked
@@ -412,8 +412,10 @@ struct DeploymentBlockedError {
     remediation: Option<DeployRemediation>,
 }
 
-/// Refusal codes the CLI acts on. Any other code is shown with the platform's
+/// Refusal codes the CLI acts on (the platform's `DeployRefusalCode`,
+/// forklaunch-platform #1903). Any other code is shown with the platform's
 /// message and remediation and otherwise left alone.
+const MISSING_CONFIGURATION: &str = "MISSING_CONFIGURATION";
 const MICROVM_NOT_ENABLED: &str = "MICROVM_NOT_ENABLED";
 const MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL: &str =
     "MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL";
@@ -438,6 +440,16 @@ impl DeploymentBlockedError {
     fn is_compute_refusal(&self) -> bool {
         self.refusal_code()
             .is_some_and(|c| c.starts_with("MICROVM_"))
+    }
+
+    /// Whether the refusal is one no variable can answer: any code but
+    /// `MISSING_CONFIGURATION` (known or not), or, from a platform without
+    /// codes, a scale-to-zero refusal.
+    fn is_not_about_variables(&self) -> bool {
+        match self.sent_code() {
+            Some(code) => code != MISSING_CONFIGURATION,
+            None => self.is_compute_refusal(),
+        }
     }
 
     /// The message without a leading `CODE:` that repeats the code.
@@ -492,6 +504,18 @@ fn describe_error_body(body: &str) -> String {
         })
         .unwrap_or_else(|| body.to_string());
     format!("{} [{}]", message.trim(), code)
+}
+
+/// Whether a 428 refuses a placement that WAS chosen (`CLUSTER_UNAVAILABLE`,
+/// `UNKNOWN_CLUSTER_TYPE`) rather than asking for the first choice
+/// (`CLUSTER_SELECTION_REQUIRED`). Without a known code, the message prefix
+/// older platforms send decides.
+fn rejected_cluster_choice(code: Option<&str>, message: &str) -> bool {
+    match code {
+        Some("CLUSTER_UNAVAILABLE" | "UNKNOWN_CLUSTER_TYPE") => true,
+        Some("CLUSTER_SELECTION_REQUIRED") => false,
+        _ => message.starts_with("cluster_unavailable"),
+    }
 }
 
 /// ` [CODE]` for an exit message, empty without a code.
@@ -1673,13 +1697,10 @@ impl CliCommand for CreateCommand {
                             .unwrap_or_default()
                     );
                 }
-                let rejected_choice = selection_required
-                    .code
-                    .as_deref()
-                    .is_some_and(|c| c.eq_ignore_ascii_case("cluster_unavailable"))
-                    || selection_required
-                        .message
-                        .starts_with("cluster_unavailable");
+                let rejected_choice = rejected_cluster_choice(
+                    selection_required.code.as_deref(),
+                    &selection_required.message,
+                );
 
                 writeln!(stdout)?;
                 if rejected_choice {
@@ -2661,7 +2682,7 @@ mod refusal_code_tests {
 
     /// A code the CLI does not know, with a remediation.
     const UNKNOWN_CODED: &str = r#"{
-        "code": "PLACEMENT_REGION_RETIRED",
+        "code": "REGION_NOT_DEPLOYABLE",
         "message": "Region us-west-1 no longer takes new placements.",
         "details": [],
         "remediation": {
@@ -2685,7 +2706,7 @@ mod refusal_code_tests {
 
     /// A coded missing-config refusal still asks for the values.
     const MISSING_CONFIG_CODED: &str = r#"{
-        "code": "DEPLOY_MISSING_CONFIGURATION",
+        "code": "MISSING_CONFIGURATION",
         "message": "Deployment blocked due to missing configuration: service 'records' missing keys: STRIPE_API_KEY",
         "details": [{
             "type": "service", "id": "s-1", "name": "records",
@@ -2765,11 +2786,11 @@ mod refusal_code_tests {
         let (outcome, out, reason) = refuse(UNKNOWN_CODED, None);
         assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
         assert!(out.contains("Region us-west-1 no longer takes new placements."));
-        assert!(out.contains("Code: PLACEMENT_REGION_RETIRED"), "{out}");
+        assert!(out.contains("Code: REGION_NOT_DEPLOYABLE"), "{out}");
         assert!(out.contains("Deploy to us-west-2 instead."), "{out}");
         assert!(out.contains("--region us-west-2"), "{out}");
         assert!(!out.contains("--compute"), "{out}");
-        assert!(reason.ends_with("[PLACEMENT_REGION_RETIRED]"), "{reason}");
+        assert!(reason.ends_with("[REGION_NOT_DEPLOYABLE]"), "{reason}");
     }
 
     #[test]
@@ -2787,10 +2808,56 @@ mod refusal_code_tests {
             classify_blocked(&mut blocked, &["records".to_string()]),
             BlockedOutcome::NeedsValues
         );
-        assert_eq!(
-            code_suffix(blocked.sent_code()),
-            " [DEPLOY_MISSING_CONFIGURATION]"
+        assert_eq!(code_suffix(blocked.sent_code()), " [MISSING_CONFIGURATION]");
+    }
+
+    #[test]
+    fn any_other_code_with_listed_keys_is_a_refusal_not_a_prompt() {
+        let body = r#"{
+            "code": "DATA_RESIDENCY_VIOLATION",
+            "message": "This application's data must stay in the EU.",
+            "details": [{
+                "type": "service", "id": "s-1", "name": "records",
+                "missingKeys": [{ "key": "STRIPE_API_KEY" }]
+            }]
+        }"#;
+        let (outcome, out, reason) = refuse(body, None);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(!out.contains("--compute"), "{out}");
+        assert!(reason.ends_with("[DATA_RESIDENCY_VIOLATION]"), "{reason}");
+        let (outcome, out, _) = refuse(
+            r#"{"code":"UNKNOWN_COMPUTE","message":"Unknown compute 'fast'. Valid: auto, scale-to-zero, always-on.","details":[]}"#,
+            Some("fast"),
         );
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        assert!(!out.contains("Run it again"), "{out}");
+    }
+
+    #[test]
+    fn placement_codes_pick_the_cluster_choice_path() {
+        assert!(!rejected_cluster_choice(
+            Some("CLUSTER_SELECTION_REQUIRED"),
+            "cluster_selection_required"
+        ));
+        assert!(rejected_cluster_choice(
+            Some("CLUSTER_UNAVAILABLE"),
+            "No capacity left in us-east-1"
+        ));
+        assert!(rejected_cluster_choice(
+            Some("UNKNOWN_CLUSTER_TYPE"),
+            "Unknown clusterType 'huge'. Valid: platform-shared, org-shared, dedicated"
+        ));
+        // Older platforms: the message decides, as before.
+        assert!(rejected_cluster_choice(
+            None,
+            "cluster_unavailable: no capacity"
+        ));
+        assert!(!rejected_cluster_choice(None, "cluster_selection_required"));
+        let parsed: ClusterSelectionRequired = serde_json::from_str(
+            r#"{"code":"CLUSTER_UNAVAILABLE","message":"cluster_unavailable: no capacity","clusterOptions":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.code.as_deref(), Some("CLUSTER_UNAVAILABLE"));
     }
 
     #[test]
