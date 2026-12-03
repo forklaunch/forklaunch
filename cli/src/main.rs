@@ -32,6 +32,7 @@ use openapi::OpenApiCommand;
 use org::OrgCommand;
 use payments::PaymentsCommand;
 use release::ReleaseCommand;
+use run::{RunCommand, ShellCommand};
 use score::ScoreCommand;
 use sms::SmsCommand;
 use sync::SyncCommand;
@@ -80,6 +81,7 @@ mod org;
 mod payments;
 mod prompt;
 mod release;
+mod run;
 mod sdk;
 mod sms;
 mod sync;
@@ -131,6 +133,8 @@ fn main() -> Result<()> {
     let sms = SmsCommand::new();
     let gateway = GatewayCommand::new();
     let release = ReleaseCommand::new();
+    let run = RunCommand::new();
+    let shell = ShellCommand::new();
     let sdk = SdkCommand::new();
     let whoami = WhoAmICommand::new();
     let version = VersionCommand::new();
@@ -181,6 +185,8 @@ fn main() -> Result<()> {
         .subcommand(sms.command())
         .subcommand(gateway.command())
         .subcommand(release.command())
+        .subcommand(run.command())
+        .subcommand(shell.command())
         .subcommand(login.command())
         .subcommand(model.command())
         .subcommand(logout.command())
@@ -233,6 +239,8 @@ fn main() -> Result<()> {
         Some(("sms", sub_matches)) => sms.handler(sub_matches),
         Some(("gateway", sub_matches)) => gateway.handler(sub_matches),
         Some(("release", sub_matches)) => release.handler(sub_matches),
+        Some(("run", sub_matches)) => run.handler(sub_matches),
+        Some(("shell", sub_matches)) => shell.handler(sub_matches),
         Some(("login", sub_matches)) => login.handler(sub_matches),
         Some(("model", sub_matches)) => model.handler(sub_matches),
         Some(("logout", sub_matches)) => logout.handler(sub_matches),

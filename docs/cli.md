@@ -67,6 +67,9 @@ is set (to anything but `0`/`false`). In that mode it never waits on a prompt:
   runtime files, `managed instance destroy`) or `--confirm-host`.
 - `sync` prompts are answered with `--prompts '{"<project>":{"<field>":"<value>"}}'`.
 - A deploy the platform refuses prints the platform's message and exits non-zero.
+- `run` (one command in a copy of a component with its environment's settings) needs
+  `--yes` for production and exits with the command's own exit code; `shell` needs a
+  terminal and points agents at `run`. See [run and shell](/docs/cli/run.md).
 
 A fresh app, start to finish, with no prompts:
 
@@ -195,5 +198,6 @@ For detailed information about specific commands:
 - [integrate](/docs/cli/integrate.md) - Link local app with platform
 - [release](/docs/cli/release.md) - Create and manage releases
 - [deploy](/docs/cli/deploy.md) - Deploy releases to environments
+- [run and shell](/docs/cli/run.md) - Run one command, or open a shell, in a throwaway copy of a component with its environment's settings
 
 
