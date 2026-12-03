@@ -12,14 +12,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/universal-sdk':
         specifier: ^1.4.2
         version: 1.4.2
@@ -103,14 +103,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-billing-base':
         specifier: workspace:^
         version: link:../implementations/billing/base
@@ -227,14 +227,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-billing-stripe':
         specifier: workspace:^
         version: link:../implementations/billing/stripe
@@ -351,14 +351,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-cac-base':
         specifier: workspace:^
         version: link:../implementations/cac/base
@@ -488,8 +488,8 @@ importers:
         specifier: workspace:^
         version: link:../sample-worker
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -500,14 +500,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.18)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.18)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/validator':
         specifier: ^1.3.1
         version: 1.3.1
@@ -558,14 +558,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-ecommerce-base':
         specifier: workspace:^
         version: link:../implementations/ecommerce/base
@@ -691,8 +691,8 @@ importers:
         specifier: workspace:^
         version: link:../monitoring
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/hyper-express-fork':
         specifier: ^6.18.1
         version: 6.18.1(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
@@ -803,8 +803,8 @@ importers:
         specifier: workspace:^
         version: link:../monitoring
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/implementation-iam-base':
         specifier: workspace:^
         version: link:../implementations/iam/base
@@ -900,8 +900,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-billing':
         specifier: workspace:^
         version: link:../../../interfaces/billing
@@ -946,8 +946,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/implementation-billing-base':
         specifier: workspace:^
         version: link:../base
@@ -1001,8 +1001,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-cac':
         specifier: workspace:^
         version: link:../../../interfaces/cac
@@ -1035,8 +1035,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-ecommerce':
         specifier: workspace:^
         version: link:../../../interfaces/ecommerce
@@ -1078,8 +1078,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/implementation-ecommerce-base':
         specifier: workspace:^
         version: link:../base
@@ -1124,8 +1124,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/implementation-ecommerce-base':
         specifier: workspace:^
         version: link:../base
@@ -1173,8 +1173,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-iam':
         specifier: workspace:^
         version: link:../../../interfaces/iam
@@ -1219,8 +1219,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-messaging':
         specifier: workspace:^
         version: link:../../../interfaces/messaging
@@ -1262,8 +1262,8 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/implementation-messaging-base':
         specifier: workspace:^
         version: link:../base
@@ -1311,8 +1311,8 @@ importers:
   implementations/mlse/base:
     dependencies:
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-mlse':
         specifier: workspace:^
         version: link:../../../interfaces/mlse
@@ -1339,8 +1339,8 @@ importers:
   implementations/worker/bullmq:
     dependencies:
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-worker':
         specifier: workspace:^
         version: link:../../../interfaces/worker
@@ -1382,8 +1382,8 @@ importers:
   implementations/worker/database:
     dependencies:
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-worker':
         specifier: workspace:^
         version: link:../../../interfaces/worker
@@ -1425,8 +1425,8 @@ importers:
   implementations/worker/kafka:
     dependencies:
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-worker':
         specifier: workspace:^
         version: link:../../../interfaces/worker
@@ -1468,8 +1468,8 @@ importers:
   implementations/worker/redis:
     dependencies:
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/interfaces-worker':
         specifier: workspace:^
         version: link:../../../interfaces/worker
@@ -1663,14 +1663,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-messaging-base':
         specifier: workspace:^
         version: link:../implementations/messaging/base
@@ -1784,14 +1784,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-messaging-twilio':
         specifier: workspace:^
         version: link:../implementations/messaging/twilio
@@ -1908,14 +1908,14 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)
       '@forklaunch/hyper-express':
-        specifier: ^2.2.2
-        version: 2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
+        specifier: ^2.2.3
+        version: 2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/implementation-mlse-base':
         specifier: workspace:^
         version: link:../implementations/mlse/base
@@ -2023,8 +2023,8 @@ importers:
   monitoring:
     dependencies:
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
     devDependencies:
       typescript:
         specifier: ^7.0.2
@@ -2039,8 +2039,8 @@ importers:
         specifier: workspace:^
         version: link:../monitoring
       '@forklaunch/core':
-        specifier: ^4.4.0
-        version: 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+        specifier: ^4.6.0
+        version: 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/implementation-worker-bullmq':
         specifier: workspace:^
         version: link:../implementations/worker/bullmq
@@ -2354,16 +2354,16 @@ packages:
     resolution: {integrity: sha512-rbAE25KUfjU/s3XHUdJgceoCP5dEOpMx85J04kF+QMdta73XkuG9JGHHinch+XIoKpBdqljin+KqURpJriSzLA==}
     engines: {node: '>=22.0.0'}
 
-  '@azure/msal-browser@5.30.0':
-    resolution: {integrity: sha512-o/ADxWxEFcVrE65a7ssOGuxnivq8lcy+2hSGlOOwtn0gGd6iiwl3q8/BMVRorYE81UB/r4B+8WGEUxWnqP7ryA==}
+  '@azure/msal-browser@5.31.0':
+    resolution: {integrity: sha512-r+t9JkRDkksyNfwmOIQwssJfgi5Br+WSd4yYqw/F+VqsfBpanENu8esgNl1aE1G/q3kyGPjH7YzJrmX6NUBcpw==}
     engines: {node: '>=0.8.0'}
 
-  '@azure/msal-common@16.17.0':
-    resolution: {integrity: sha512-rNvtEm7Axzj18neIk0C8kjr1ZXbJsHkWDqGedCfOiLVBjSCxWBcbJ26/I7g9owoeGKUoyrOgs73cIk7WxLd9qA==}
+  '@azure/msal-common@16.18.0':
+    resolution: {integrity: sha512-s8KSGftv9kpQDD4RpOPTdsyK3SjSIKdCNDfAjeWOQAKi/EkNZ0Bk9ePZS+rUdYXXSSuQH5n992+zOZFP60W+uw==}
     engines: {node: '>=0.8.0'}
 
-  '@azure/msal-node@7.2.3':
-    resolution: {integrity: sha512-eRIo5XuQAJrubo4514gEnmREKI35045LItjucOEK/YNQYj3LhEpYEbBdqjlu/wmd9Rcqp2c3GJ4ynFoEqby3sg==}
+  '@azure/msal-node@7.2.4':
+    resolution: {integrity: sha512-zJxXVdSuWgog5ZVKGfS/OqZqKGkNu/N55xHlyGYvwJzjgWJWqCg0zy9meOCa7CFG1npTGdX4bvtNS/zZ7tQdzg==}
     engines: {node: '>=20'}
 
   '@babel/code-frame@7.29.7':
@@ -3018,8 +3018,8 @@ packages:
   '@forklaunch/common@2.0.0':
     resolution: {integrity: sha512-Gf+Xek4qWy4eAjTjlokGYrIlFkNsB76+c8ZI7dVzBLa3sgdB614uY8xymt86ZVXavHCAcWar4p7DPnbNLwblNA==}
 
-  '@forklaunch/core@4.4.0':
-    resolution: {integrity: sha512-N0jzbaPn233817EUyDYAgZbQgSVqLS03N6ztYZ1r2oBvcgd5RMEHllhE9UTdI//IdDysbgjQY9YnBe2yUrz59w==}
+  '@forklaunch/core@4.6.0':
+    resolution: {integrity: sha512-kgGuYwCgNs/Qb9ewRYi7Ai/x+FNuINySbeGGOSpXGOuuuD3DmrBQC+PNvdzCyAeIG8dr1oaEy2Bv91OzrHhOFA==}
     hasBin: true
     peerDependencies:
       stripe: ^22.0.0
@@ -3027,8 +3027,8 @@ packages:
       stripe:
         optional: true
 
-  '@forklaunch/express@2.2.2':
-    resolution: {integrity: sha512-Piix8iOrTTThO3gY4QpikQZeaaiGLdJ0GU1SvfGFVpWcmZxne7UZ63L4Owa6apvHh/V0ZJcsMgRsh+0jozRP+g==}
+  '@forklaunch/express@2.2.3':
+    resolution: {integrity: sha512-o6JB5/qF30AraJocyh1FinGxjiMuCpWCLz8O3WpzGnV/9I/CiEVAqNzk51BtSkEqsvH/YjVQ6DExlMJQGKJUbg==}
 
   '@forklaunch/hyper-express-fork@6.18.1':
     resolution: {integrity: sha512-U8mP9vibNXj4FwmMXcEIqK+oJHXf5Pbn2EFaPBpjtjNiMDNcE+10cObaaGMbSJigjNVM5l38UP3xzF3/e+DWoA==}
@@ -3036,9 +3036,9 @@ packages:
     peerDependencies:
       uWebSockets.js: '*'
 
-  '@forklaunch/hyper-express@2.2.2':
-    resolution: {integrity: sha512-a6MwP5cMKddl7ygngiDbe3N1ydlkGcE5NaCalOgVKJcBE/FC+X7wYNE7CmglGan+QN+bIOwYwHwVx0JP9gmJew==}
-    version: 2.2.2
+  '@forklaunch/hyper-express@2.2.3':
+    resolution: {integrity: sha512-/cZm+54O/FW6XhVDRqzh/RZvwxgwS6RK6BkHglcnLuw0oqCxglfy6eAWGpBQdoCqbks8XvX/VOD2my3G9xeXXw==}
+    version: 2.2.3
     peerDependencies:
       uWebSockets.js: '*'
 
@@ -9058,8 +9058,8 @@ snapshots:
       '@azure/core-tracing': 1.4.0
       '@azure/core-util': 1.14.0(supports-color@8.1.1)
       '@azure/logger': 1.4.0(supports-color@8.1.1)
-      '@azure/msal-browser': 5.30.0
-      '@azure/msal-node': 7.2.3
+      '@azure/msal-browser': 5.31.0
+      '@azure/msal-node': 7.2.4
       open: 11.0.4
       tslib: 2.9.1
     transitivePeerDependencies:
@@ -9101,15 +9101,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@azure/msal-browser@5.30.0':
+  '@azure/msal-browser@5.31.0':
     dependencies:
-      '@azure/msal-common': 16.17.0
+      '@azure/msal-common': 16.18.0
 
-  '@azure/msal-common@16.17.0': {}
+  '@azure/msal-common@16.18.0': {}
 
-  '@azure/msal-node@7.2.3':
+  '@azure/msal-node@7.2.4':
     dependencies:
-      '@azure/msal-common': 16.17.0
+      '@azure/msal-common': 16.18.0
       jsonwebtoken: 9.0.3
 
   '@babel/code-frame@7.29.7':
@@ -9747,7 +9747,7 @@ snapshots:
 
   '@forklaunch/common@2.0.0': {}
 
-  '@forklaunch/core@4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)':
+  '@forklaunch/core@4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)':
     dependencies:
       '@asyncapi/parser': 3.6.6
       '@forklaunch/common': 2.0.0
@@ -9778,6 +9778,7 @@ snapshots:
       pino-http: 11.0.0
       pino-pretty: 13.2.0
       redis: 6.4.0(@opentelemetry/api@1.10.0)
+      undici: 8.14.0
       uuid: 14.0.3
       zod: 4.6.7
     optionalDependencies:
@@ -9803,10 +9804,10 @@ snapshots:
       - supports-color
       - sury
 
-  '@forklaunch/express@2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.18)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)':
+  '@forklaunch/express@2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.18)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)':
     dependencies:
       '@forklaunch/common': 2.0.0
-      '@forklaunch/core': 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+      '@forklaunch/core': 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/validator': 1.3.1
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@8.1.1)(zod@4.6.7)
       '@scalar/express-api-reference': 0.10.45
@@ -9844,10 +9845,10 @@ snapshots:
       - sury
       - zod
 
-  '@forklaunch/express@2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)':
+  '@forklaunch/express@2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(zod@4.6.7)':
     dependencies:
       '@forklaunch/common': 2.0.0
-      '@forklaunch/core': 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+      '@forklaunch/core': 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/validator': 1.3.1
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@8.1.1)(zod@4.6.7)
       '@scalar/express-api-reference': 0.10.45
@@ -9898,10 +9899,10 @@ snapshots:
       typed-emitter: 2.1.0
       uWebSockets.js: https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3
 
-  '@forklaunch/hyper-express@2.2.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)':
+  '@forklaunch/hyper-express@2.2.3(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(express@5.3.0(supports-color@8.1.1))(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)':
     dependencies:
       '@forklaunch/common': 2.0.0
-      '@forklaunch/core': 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+      '@forklaunch/core': 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/hyper-express-fork': 6.18.1(uWebSockets.js@https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3)
       '@forklaunch/validator': 1.3.1
       '@forklaunch/ws': 1.3.2(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
@@ -9941,7 +9942,7 @@ snapshots:
   '@forklaunch/infrastructure-redis@1.6.0(@opentelemetry/api@1.10.0)(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)':
     dependencies:
       '@forklaunch/common': 2.0.0
-      '@forklaunch/core': 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+      '@forklaunch/core': 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       redis: 6.4.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@aws-sdk/credential-providers'
@@ -9974,7 +9975,7 @@ snapshots:
       '@aws-sdk/s3-presigned-post': 3.1183.0
       '@aws-sdk/s3-request-presigner': 3.1183.0
       '@forklaunch/common': 2.0.0
-      '@forklaunch/core': 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+      '@forklaunch/core': 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
     transitivePeerDependencies:
       - '@aws-sdk/credential-providers'
       - '@cfworker/json-schema'
@@ -10044,7 +10045,7 @@ snapshots:
     dependencies:
       '@asyncapi/parser': 3.6.6
       '@forklaunch/common': 2.0.0
-      '@forklaunch/core': 4.4.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
+      '@forklaunch/core': 4.6.0(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(openapi-types@12.1.3)(stripe@22.6.2(@types/node@26.6.11))(supports-color@8.1.1)
       '@forklaunch/validator': 1.3.1
       '@types/ws': 8.18.2
       ws: 8.23.1

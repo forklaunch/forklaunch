@@ -1,5 +1,14 @@
 # @forklaunch/implementation-billing-stripe
 
+## 2.1.1
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.6.0, @forklaunch/express 2.2.3 and @forklaunch/hyper-express 2.2.3, so apps that install these packages get one copy of the framework. In core 4.6.0 a broken network connection (an HTTP/2 GOAWAY, ECONNRESET, ...) no longer exits the service, and a fresh service creates its schema on its first deploy.
+- Updated dependencies
+  - @forklaunch/implementation-billing-base@2.1.1
+  - @forklaunch/interfaces-billing@2.0.2
+
 ## 2.1.0
 
 ### Minor Changes

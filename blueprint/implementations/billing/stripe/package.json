@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-billing-stripe",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Stripe implementation for forklaunch billing",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.4.0",
+    "@forklaunch/core": "^4.6.0",
     "@forklaunch/implementation-billing-base": "workspace:^",
     "@forklaunch/interfaces-billing": "workspace:^",
     "@forklaunch/internal": "^1.2.38",
