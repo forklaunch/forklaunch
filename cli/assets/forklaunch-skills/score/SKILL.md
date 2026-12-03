@@ -38,6 +38,9 @@ report-card contract.
 | *(none)* | a readable terminal summary, followed by the remediation prompt — the default |
 | `--offline` | deterministic checks only: no upload, no auth, no cost (newer CLIs) |
 | `--no-share` | score online but skip minting the share link (newer CLIs) |
+| `--share scores\|full` | what the link shows: scores (default; no findings or code) or the full report |
+| `--share-expires never\|DAYS` | how long the link works; `never` is for scores links only (works until revoked); full links always expire, at most 30 days |
+| `--reshare <link>` | a new link to the card behind one of your own share links, without scoring again (takes `--share`, `--share-expires`) |
 | `--json` | the raw report card, for tooling (includes `remediationPrompt`) |
 | `--prompt` | print only the remediation prompt (no summary) |
 | `--prompt-scope not-met\|undecided\|both` | what the prompt covers: open findings and failed requirements, the requirements the reviewers could not decide (the agent first checks whether each is already met, makes it demonstrable if so, implements it if not), or both (default) |
