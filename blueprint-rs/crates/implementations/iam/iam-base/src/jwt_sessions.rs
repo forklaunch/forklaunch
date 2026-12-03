@@ -1,5 +1,6 @@
-//! Explicit RSA-signed session tokens. Stored token digests remain authoritative
-//! for IAM session validation, revocation, expiry and disabled-user checks.
+//! Explicitly signed session tokens: EdDSA (Ed25519) or RS256, chosen by the
+//! configured key. Stored token digests remain authoritative for IAM session
+//! validation, revocation, expiry and disabled-user checks.
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_iam_interface::User;
@@ -11,8 +12,12 @@ use serde::Serialize;
 /// `/api/auth/jwks`, the URL other services' `JWKS_PUBLIC_KEY_URL` points at.
 /// The private key is never exported by this type. Existing stored sessions are
 /// not implicitly revoked when the configuration changes.
+///
+/// The name predates Ed25519 support and is kept for compatibility: the
+/// issuer signs EdDSA when given an Ed25519 key and RS256 when given an RSA key.
 pub struct RsaJwtSessionIssuer {
     key: EncodingKey,
+    algorithm: Algorithm,
     jwks: serde_json::Value,
     key_id: String,
     issuer: String,
@@ -40,8 +45,9 @@ fn invalid() -> BlueprintError {
 }
 
 impl RsaJwtSessionIssuer {
-    /// Configures RS256 with explicit key ID, issuer and audience. A local signing
-    /// probe validates the RSA key before accepting the configuration.
+    /// Configures signing with explicit key ID, issuer and audience. An Ed25519
+    /// PKCS#8 key signs EdDSA; an RSA PKCS#8/PKCS#1 key signs RS256. A local
+    /// signing probe validates the key before accepting the configuration.
     ///
     /// # Errors
     /// Rejects malformed/unsupported keys, oversized/empty metadata and control
@@ -62,18 +68,25 @@ impl RsaJwtSessionIssuer {
         {
             return Err(invalid());
         }
-        let key = EncodingKey::from_rsa_pem(private_key_pem).map_err(|_| invalid())?;
+        let (key, algorithm, alg_name) = match EncodingKey::from_ed_pem(private_key_pem) {
+            Ok(key) => (key, Algorithm::EdDSA, "EdDSA"),
+            Err(_) => (
+                EncodingKey::from_rsa_pem(private_key_pem).map_err(|_| invalid())?,
+                Algorithm::RS256,
+                "RS256",
+            ),
+        };
         let mut jwk = serde_json::to_value(
-            jsonwebtoken::jwk::Jwk::from_encoding_key(&key, Algorithm::RS256)
-                .map_err(|_| invalid())?,
+            jsonwebtoken::jwk::Jwk::from_encoding_key(&key, algorithm).map_err(|_| invalid())?,
         )
         .map_err(|_| invalid())?;
         let public = jwk.as_object_mut().ok_or_else(invalid)?;
         public.insert("kid".into(), key_id.clone().into());
         public.insert("use".into(), "sig".into());
-        public.insert("alg".into(), "RS256".into());
+        public.insert("alg".into(), alg_name.into());
         let value = Self {
             key,
+            algorithm,
             jwks: serde_json::json!({ "keys": [jwk] }),
             key_id,
             issuer,
@@ -89,8 +102,9 @@ impl RsaJwtSessionIssuer {
         Ok(value)
     }
 
-    /// The public JWK set (`{"keys":[...]}`) for this signing key: RSA `n`/`e`,
-    /// `kid`, `use: sig` and `alg: RS256`. Never contains private material.
+    /// The public JWK set (`{"keys":[...]}`) for this signing key: Ed25519
+    /// `x` (`kty: OKP`, `alg: EdDSA`) or RSA `n`/`e` (`alg: RS256`), plus `kid`
+    /// and `use: sig`. Never contains private material.
     #[must_use]
     pub fn jwks(&self) -> &serde_json::Value {
         &self.jwks
@@ -98,7 +112,8 @@ impl RsaJwtSessionIssuer {
 
     /// Reads an optional, complete signing configuration from process variables.
     /// No variables selects opaque sessions. Partial configuration is an error.
-    /// `SESSION_JWT_PRIVATE_KEY_PEM` holds the PKCS#8/PKCS#1 PEM either verbatim
+    /// `SESSION_JWT_PRIVATE_KEY_PEM` holds the Ed25519 PKCS#8 PEM (EdDSA) or an
+    /// RSA PKCS#8/PKCS#1 PEM (RS256), either verbatim
     /// (multi-line) or base64-encoded on one line, the form `forklaunch init
     /// module iam-base` writes to `.env` so it survives dotenv and Compose.
     ///
@@ -142,7 +157,7 @@ impl RsaJwtSessionIssuer {
         if user.id.is_empty() || tenant_id.is_empty() || expires_at <= issued_at || user.disabled {
             return Err(invalid());
         }
-        let mut header = Header::new(Algorithm::RS256);
+        let mut header = Header::new(self.algorithm);
         header.kid = Some(self.key_id.clone());
         let claims = Claims {
             sub: &user.id,
@@ -286,5 +301,78 @@ pub(crate) mod tests {
         user.disabled = false;
         user.roles.push("x".repeat(6000));
         assert!(issuer.issue(&user, "tenant", &[], 1, 2).is_err());
+    }
+
+    /// A fresh Ed25519 key per run, PKCS#8 v1 PEM (the form `openssl genpkey
+    /// -algorithm ed25519` and the platform's ed25519-private-pem generator
+    /// write): the RFC 8410 prefix plus 32 random seed bytes. No key material
+    /// is committed.
+    fn ed25519_private_key() -> Vec<u8> {
+        use base64::Engine;
+        let mut der = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        der.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        der.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der)
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn ed25519_keys_sign_eddsa_and_the_jwks_verifies_them() {
+        let issuer = RsaJwtSessionIssuer::new(
+            &ed25519_private_key(),
+            "ed-key",
+            "https://issuer.fixture",
+            "fixture-api",
+        )
+        .unwrap();
+        let keys = issuer.jwks()["keys"].as_array().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0]["kty"], "OKP");
+        assert_eq!(keys[0]["crv"], "Ed25519");
+        assert_eq!(keys[0]["alg"], "EdDSA");
+        assert_eq!(keys[0]["kid"], "ed-key");
+        assert!(keys[0].get("d").is_none());
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let token = issuer
+            .issue(
+                &User::new("user-1", "unused"),
+                "tenant-a",
+                &[],
+                now,
+                now + 60,
+            )
+            .unwrap();
+        assert_eq!(
+            jsonwebtoken::decode_header(&token).unwrap().alg,
+            Algorithm::EdDSA
+        );
+        // Verified the way services verify: the published JWK, EdDSA pinned.
+        let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(keys[0].clone()).unwrap();
+        let mut validation = Validation::new(Algorithm::EdDSA);
+        validation.set_issuer(&["https://issuer.fixture"]);
+        validation.set_audience(&["fixture-api"]);
+        let claims = jsonwebtoken::decode::<Value>(
+            &token,
+            &DecodingKey::from_jwk(&jwk).unwrap(),
+            &validation,
+        )
+        .unwrap()
+        .claims;
+        assert_eq!(claims["sub"], "user-1");
+        // An RSA-only verifier refuses it.
+        assert!(
+            jsonwebtoken::decode::<Value>(
+                &token,
+                &DecodingKey::from_jwk(&jwk).unwrap(),
+                &Validation::new(Algorithm::RS256),
+            )
+            .is_err()
+        );
     }
 }

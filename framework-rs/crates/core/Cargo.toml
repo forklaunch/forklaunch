@@ -81,7 +81,7 @@ opentelemetry-appender-tracing = { version = "0.33", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"], optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"], optional = true }
 url = { version = "2", optional = true }
 
 aes-gcm = { version = "0.11", optional = true }

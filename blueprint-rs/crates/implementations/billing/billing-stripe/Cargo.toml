@@ -45,7 +45,7 @@ axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "io-util"] }
 forklaunch-core = {version = "=0.5.0", path = "../../../../../framework-rs/crates/core", features = ["auth", "encryption", "postgres", "rust-sdk", "codegen", "typescript"] }
 forklaunch-axum = { version = "=0.5.0", path = "../../../../../framework-rs/crates/axum", features = ["mcp", "remote-jwks"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json"] }
 jsonwebtoken = "11"
 
 [[example]]

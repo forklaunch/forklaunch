@@ -391,6 +391,12 @@ pub(super) const VARIABLE_SCOPES: &[&str] = &["application", "service"];
 /// invented — the same strings the platform's own `component_property` column is
 /// constrained to. Validating them here turns a typo into an instant local error rather
 /// than a template that provisions every instance with an empty variable.
+///
+/// The `*-pem` recipes are halves of a signing key pair. Two variables whose keys
+/// differ only by PRIVATE/PUBLIC (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`) get the two
+/// halves of ONE pair. `private-pem`/`public-pem` are RSA-2048 (kept for apps that
+/// only accept RSA); prefer `ed25519-*` for new keys whose verifier accepts EdDSA.
+/// `ml-dsa-65-*` is post-quantum (FIPS 204) but few JWT libraries verify it yet.
 pub(super) const GENERATOR_TYPES: &[&str] = &[
     "32-bytes-base64",
     "64-bytes-base64",
@@ -398,6 +404,10 @@ pub(super) const GENERATOR_TYPES: &[&str] = &[
     "key-material",
     "private-pem",
     "public-pem",
+    "ed25519-private-pem",
+    "ed25519-public-pem",
+    "ml-dsa-65-private-pem",
+    "ml-dsa-65-public-pem",
 ];
 
 /// One variable a template declares, as the control plane reports it.

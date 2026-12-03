@@ -344,6 +344,45 @@ Adds a new controller + route + schema + service to an existing service or worke
 - Must NOT be empty or contain spaces
 - Must be unique within the service
 
+### Signing keys and post-quantum readiness of generated apps
+
+What a NEW app gets by default, and what is still classical. Existing apps are not
+changed by a CLI upgrade: their keys and dependencies stay as they are.
+
+**Post-quantum (PQ) by default:**
+- **TLS key exchange, TypeScript.** Generated TypeScript services run on the Node 26
+  image (OpenSSL 3.5), whose default TLS 1.3 key exchange is the hybrid
+  `X25519MLKEM768` (classical X25519 plus ML-KEM-768). Nothing is configured: the
+  express SSL options set no `ecdhCurve`, so the default applies, and a peer without
+  ML-KEM falls back to X25519.
+- **TLS key exchange, Rust.** rustls with the aws-lc-rs provider offers
+  `X25519MLKEM768` first. Generated Rust crates use sqlx `tls-rustls-aws-lc-rs`
+  (not `tls-rustls`, which is the ring provider and has no ML-KEM; when ring is in
+  the build, sqlx picks it). Reqwest and the AWS SDK already used aws-lc-rs; with ring out of the build,
+  Redis's rustls connection gets aws-lc-rs too.
+  This reaches a new app once it is generated against a crate release after 0.5.0.
+
+**Classical, and why:**
+- **Session token signatures.** New Rust IAM modules get an **Ed25519 (EdDSA)**
+  development key (crate releases after 0.5.0; RSA-2048 before, because 0.5.0 signs
+  only RS256). TypeScript IAM (`iam-better-auth`) already signs EdDSA (Better Auth's
+  default). ML-DSA-65 (the PQ signature) is NOT the default: aws-lc-rs and Node 26 can
+  make ML-DSA keys, but no generated verifier can check an ML-DSA JWT yet (Rust
+  `jsonwebtoken` has no ML-DSA algorithm and Better Auth cannot sign one). Moving
+  session tokens to ML-DSA is the PQ migration step once those libraries support it;
+  the TypeScript verifier already accepts an `AKP` key that names its algorithm.
+  Every generated verifier keeps accepting RS*/PS*/ES*/EdDSA, because identity
+  providers sign with them.
+- **Production signing key.** Generate a separate one and keep it in your secret
+  store: `openssl genpkey -algorithm ed25519 | base64` (Ed25519, crate releases after
+  0.5.0) or `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | base64`.
+- **Field encryption** stays AES-256-GCM (a 256-bit key is already considered safe
+  against quantum attacks). New compliant fields (`CompliantField`, `seal`) use a
+  random IV; legacy encrypted columns keep their deterministic IV so equality lookups
+  on existing rows keep working.
+- **HMAC** request signing (HMAC-SHA256) is symmetric and unaffected.
+- **External tokens** (GitHub App, Azure Foundry) stay RS256: the provider requires it.
+
 ## Workspace Architecture
 
 ```
