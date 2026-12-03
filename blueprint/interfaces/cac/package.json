@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/interfaces-cac",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Computer-assisted coding interfaces for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {

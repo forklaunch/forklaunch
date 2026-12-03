@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-ecommerce-paypal",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "PayPal (and Venmo) implementation for forklaunch ecommerce",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
