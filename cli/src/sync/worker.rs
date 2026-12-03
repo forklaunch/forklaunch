@@ -23,7 +23,7 @@ use crate::{
         },
     },
     init::rust_project::{self, RustProjectKind},
-    prompt::{ArrayCompleter, prompt_for_confirmation},
+    prompt::{ArrayCompleter, confirmed_by_flag, prompt_for_confirmation},
 };
 
 #[derive(Debug)]
@@ -58,10 +58,12 @@ pub(crate) fn sync_worker_with_cache(
             log_warn!(stdout, "Worker directory not found, but exists in manifest");
 
             let mut line_editor = Editor::<ArrayCompleter, DefaultHistory>::new()?;
-            let should_cleanup = prompt_for_confirmation(
-                &mut line_editor,
-                &format!("Remove worker '{}' from all artifacts? (y/N) ", worker_name),
-            )?;
+            let should_cleanup = confirmed_by_flag(matches)
+                || prompt_for_confirmation(
+                    &mut line_editor,
+                    &format!("Remove worker '{}' from all artifacts? (y/N) ", worker_name),
+                    "--confirm",
+                )?;
 
             if !should_cleanup {
                 log_warn!(stdout, "Skipping cleanup");
@@ -255,7 +257,7 @@ pub(crate) fn sync_worker_with_cache(
 
 impl CliCommand for WorkerSyncCommand {
     fn command(&self) -> clap::Command {
-        use clap::Arg;
+        use clap::{Arg, ArgAction};
         command("worker", "Sync a specific worker to application artifacts")
             .arg(
                 Arg::new("name")
@@ -267,6 +269,14 @@ impl CliCommand for WorkerSyncCommand {
                     .short('p')
                     .long("path")
                     .help("The application path"),
+            )
+            .arg(
+                Arg::new("confirm")
+                    .short('c')
+                    .long("confirm")
+                    .visible_alias("yes")
+                    .action(ArgAction::SetTrue)
+                    .help("Remove a project whose directory is gone from every artifact without asking")
             )
             .arg(
                 Arg::new("prompts")

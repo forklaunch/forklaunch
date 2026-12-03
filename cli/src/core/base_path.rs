@@ -1,6 +1,5 @@
 use std::{
     env::current_dir,
-    io::IsTerminal,
     path::{MAIN_SEPARATOR, Path, PathBuf},
 };
 
@@ -61,7 +60,7 @@ pub(crate) fn prompt_base_path(
     // hang — confirmed via live /proc snapshot (state=R, no output). Fail fast with a clear,
     // actionable error instead of looping.
     if (!base_path.exists() || !check_base_path(&base_path, path_count))
-        && !std::io::stdin().is_terminal()
+        && !crate::core::interactive::is_interactive()
     {
         bail!(
             "base path '{}' does not exist (or has no forklaunch manifest above it) and stdin is \

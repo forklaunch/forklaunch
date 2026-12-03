@@ -56,6 +56,7 @@ impl CliCommand for LibraryCommand {
                 Arg::new("continue")
                     .short('c')
                     .long("continue")
+                    .visible_alias("yes")
                     .help("Delete without asking for confirmation")
                     .action(ArgAction::SetTrue),
             )
@@ -88,6 +89,7 @@ impl CliCommand for LibraryCommand {
                 && !prompt_for_confirmation(
                     &mut line_editor,
                     "Delete this storefront and its captured assets? (y/N) ",
+                    "--yes",
                 )?
             {
                 return Ok(());
@@ -101,6 +103,7 @@ impl CliCommand for LibraryCommand {
                 let continue_delete = prompt_for_confirmation(
                     &mut line_editor,
                     "This operation is irreversible. Do you want to continue? (y/N) ",
+                    "--yes",
                 )?;
                 if !continue_delete {
                     log_error!(stdout, "Deletion cancelled");
@@ -145,6 +148,7 @@ impl CliCommand for LibraryCommand {
             let continue_delete = prompt_for_confirmation(
                 &mut line_editor,
                 "This operation is irreversible. Do you want to continue? (y/N) ",
+                "--yes",
             )?;
 
             if !continue_delete {

@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    io::{IsTerminal, Write},
-};
+use std::{collections::HashMap, io::Write};
 
 use anyhow::{Result, bail};
 use clap::ArgMatches;
@@ -42,6 +39,24 @@ impl Completer for ArrayCompleter {
     }
 }
 
+/// How a user passes `matches_key` on the command line. Positional
+/// arguments are named `name` across the CLI; everything else is a long flag
+/// spelled like its id with `-` for `_`.
+pub(crate) fn flag_for_key(matches_key: &str, valid_options: Option<&[&str]>) -> String {
+    let flag = match matches_key {
+        "name" => "<name> (positional argument)".to_string(),
+        "new-name" => "-N <name>".to_string(),
+        "base_path" => "--path <dir>".to_string(),
+        other => format!("--{}", other.replace('_', "-")),
+    };
+    match valid_options {
+        Some(options) if !options.is_empty() && options.len() <= 8 => {
+            format!("{flag} <{}>", options.join("|"))
+        }
+        _ => flag,
+    }
+}
+
 pub(crate) fn prompt_without_validation(
     line_editor: &mut Editor<ArrayCompleter, DefaultHistory>,
     stdout: &mut StandardStream,
@@ -62,10 +77,17 @@ pub(crate) fn prompt_without_validation(
     )
 }
 
+/// A yes/no question answered with a line of text; "yes" is what `flag`
+/// says up front. Without a person it fails naming `flag`, so it never
+/// answers yes on anyone's behalf.
 pub(crate) fn prompt_for_confirmation(
     line_editor: &mut Editor<ArrayCompleter, DefaultHistory>,
     prompt: &str,
+    flag: &str,
 ) -> Result<bool> {
+    if !crate::core::interactive::is_interactive() {
+        return Err(crate::core::interactive::missing_flag(flag, prompt.trim()));
+    }
     let confirmation = line_editor.readline(prompt)?;
     Ok(confirmation.trim().to_lowercase().starts_with("y"))
 }
@@ -98,13 +120,11 @@ where
                 // validation-retry loop then spins at 100% CPU forever — a single
                 // `forklaunch init router` was observed pegging a core for tens of minutes.
                 // A required value can't be defaulted, so bail with an actionable message.
-                if !std::io::stdin().is_terminal() {
-                    bail!(
-                        "'{}' was not provided and stdin is not a TTY, so it cannot be \
-                         prompted for interactively. Pass it as a flag/argument when running \
-                         non-interactively (CI or a spawned process).",
-                        matches_key
-                    );
+                if !crate::core::interactive::is_interactive() {
+                    return Err(crate::core::interactive::missing_flag(
+                        &flag_for_key(matches_key, valid_options),
+                        prompt,
+                    ));
                 }
                 if let Some(options) = valid_options {
                     let completer = ArrayCompleter {
@@ -170,15 +190,14 @@ pub(crate) fn prompt_comma_separated_list(
             // stdin. An optional list (e.g. a router's infrastructure) simply has no
             // selection in that case — return empty so the command completes headlessly
             // instead of wedging; a required list cannot be defaulted, so bail.
-            if !std::io::stdin().is_terminal() {
+            if !crate::core::interactive::is_interactive() {
                 if is_optional {
                     return Ok(vec![]);
                 }
-                bail!(
-                    "'{}' was not provided and stdin is not a TTY for an interactive \
-                     selection. Pass it as a flag/argument when running non-interactively.",
-                    matches_key
-                );
+                return Err(crate::core::interactive::missing_flag(
+                    &flag_for_key(matches_key, Some(valid_options)),
+                    prompt_text,
+                ));
             }
             let completer = ArrayCompleter {
                 options: valid_options.iter().map(|&s| s.to_string()).collect(),
@@ -326,6 +345,7 @@ where
         }
     }
 
+    require_answer(matches_key, matches, prompt, project_name)?;
     prompt_with_validation(
         line_editor,
         stdout,
@@ -336,6 +356,33 @@ where
         validator,
         error_message,
     )
+}
+
+/// The `--prompts` JSON that answers `matches_key` for `project_name`.
+fn prompts_flag(project_name: &str, matches_key: &str) -> String {
+    format!("--prompts '{{\"{project_name}\":{{\"{matches_key}\":\"<value>\"}}}}'")
+}
+
+/// Sync-style prompts are answered by `--prompts` JSON, not by a flag of
+/// their own. Without a person, fail naming that JSON.
+fn require_answer(
+    matches_key: &str,
+    matches: &ArgMatches,
+    prompt: &str,
+    project_name: &str,
+) -> Result<()> {
+    let given = matches
+        .try_get_one::<String>(matches_key)
+        .ok()
+        .flatten()
+        .is_some();
+    if given || crate::core::interactive::is_interactive() {
+        return Ok(());
+    }
+    Err(crate::core::interactive::missing_flag(
+        &prompts_flag(project_name, matches_key),
+        prompt,
+    ))
 }
 
 pub(crate) fn prompt_without_validation_with_answers(
@@ -361,6 +408,7 @@ pub(crate) fn prompt_without_validation_with_answers(
         }
     }
 
+    require_answer(matches_key, matches, prompt, project_name)?;
     prompt_without_validation(
         line_editor,
         stdout,
@@ -402,6 +450,15 @@ pub(crate) fn prompt_comma_separated_list_with_answers(
         }
     }
 
+    if !is_optional
+        && matches
+            .try_get_many::<String>(matches_key)
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        require_answer(matches_key, matches, prompt_text, project_name)?;
+    }
     prompt_comma_separated_list(
         line_editor,
         matches_key,
@@ -411,4 +468,62 @@ pub(crate) fn prompt_comma_separated_list_with_answers(
         prompt_text,
         is_optional,
     )
+}
+
+/// Whether the command was told yes up front (`--confirm`/`--yes`). Safe on
+/// matches from a command that does not define the flag.
+pub(crate) fn confirmed_by_flag(matches: &ArgMatches) -> bool {
+    matches
+        .try_get_one::<bool>("confirm")
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or(false)
+}
+
+/// What a `change` command with no change flags fails with when nobody can
+/// pick from its menu: every option as the flag that sets it (`name` is
+/// `-N` everywhere; the rest are long flags).
+pub(crate) fn change_flags(options: &[&str]) -> String {
+    let flags: Vec<String> = options
+        .iter()
+        .map(|option| match *option {
+            "name" => "-N <name>".to_string(),
+            other => format!("--{other}"),
+        })
+        .collect();
+    format!("a change to make (one or more of {})", flags.join(", "))
+}
+
+#[cfg(test)]
+mod non_interactive_tests {
+    use super::*;
+
+    #[test]
+    fn prompt_keys_become_the_flags_that_answer_them() {
+        assert_eq!(
+            flag_for_key("database", Some(&["postgresql", "mongodb"])),
+            "--database <postgresql|mongodb>"
+        );
+        assert_eq!(flag_for_key("name", None), "<name> (positional argument)");
+        assert_eq!(flag_for_key("base_path", None), "--path <dir>");
+        assert_eq!(flag_for_key("http-framework", None), "--http-framework");
+    }
+
+    #[test]
+    fn sync_prompts_name_the_prompts_json() {
+        assert_eq!(
+            prompts_flag("records", "database"),
+            r#"--prompts '{"records":{"database":"<value>"}}'"#
+        );
+    }
+
+    #[test]
+    fn change_menus_name_every_change_flag() {
+        let message = change_flags(&["name", "database", "description"]);
+        assert!(
+            message.contains("-N <name>, --database, --description"),
+            "{message}"
+        );
+    }
 }

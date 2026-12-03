@@ -8,7 +8,6 @@
 
 use std::{
     fs::{create_dir_all, write},
-    io::IsTerminal,
     path::{Path, PathBuf},
 };
 
@@ -48,7 +47,7 @@ fn resolve_agent(matches: &ArgMatches) -> Result<String> {
     if let Some(agent) = matches.get_one::<String>("agent") {
         return Ok(agent.clone());
     }
-    if !std::io::stdin().is_terminal() {
+    if !crate::core::interactive::is_interactive() {
         return Ok(DEFAULT_AGENT.to_string());
     }
 

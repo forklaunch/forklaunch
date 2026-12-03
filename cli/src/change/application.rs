@@ -1968,7 +1968,7 @@ impl CliCommand for ApplicationCommand {
                 && !validate_name(name)
             {
                 anyhow::bail!(
-                    "Application name cannot be empty or include numbers or spaces. Please try again"
+                    "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                 );
             }
 
@@ -2041,6 +2041,10 @@ impl CliCommand for ApplicationCommand {
                 "license",
             ];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -2066,7 +2070,7 @@ impl CliCommand for ApplicationCommand {
             None,
             |input: &str| validate_name(input),
             |_| {
-                "Application name cannot be empty or include numbers or spaces. Please try again"
+                "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

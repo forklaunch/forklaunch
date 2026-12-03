@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -278,7 +278,7 @@ impl CliCommand for EmailRemoveCommand {
 
         let mut stdout = StandardStream::stdout(ColorChoice::Always);
         if !matches.get_flag("yes") {
-            if !std::io::stdin().is_terminal() {
+            if !crate::core::interactive::is_interactive() {
                 bail!(
                     "Refusing to remove the email sender for instance {} without a terminal. Pass --yes to confirm.",
                     id
