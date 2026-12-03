@@ -30,7 +30,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -116,6 +116,11 @@ pub(crate) struct RunDto {
     pub(crate) timeout_seconds: Option<u64>,
     #[serde(default)]
     pub(crate) error_message: Option<String>,
+    /// The argv (runs only); shown by `run status`, which needs the permission.
+    #[serde(default)]
+    pub(crate) command: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) requested_by: Option<String>,
     /// Set while the run waits for a second admin (approval-gated environments).
     #[serde(default)]
     pub(crate) approval_id: Option<String>,
@@ -248,8 +253,19 @@ fn application_id_from(matches: &ArgMatches) -> Result<String> {
 fn target_args(cmd: Command) -> Command {
     app_args(cmd.arg(
         Arg::new("component")
-            .required(true)
             .help("Component (service or worker) whose settings and image to use"),
+    )
+    .arg(
+        Arg::new("component-flag")
+            .long("component")
+            .value_name("NAME")
+            .help("The component, as a flag: for one named status, logs or stop (`forklaunch run --component status -e prod -- ...`)"),
+    )
+    .group(
+        ArgGroup::new("target")
+            .args(["component", "component-flag"])
+            .required(true)
+            .multiple(false),
     )
     .arg(
         Arg::new("environment")
@@ -308,10 +324,7 @@ impl RunRequest {
                 .get_one::<String>("environment")
                 .context("--environment is required")?
                 .clone(),
-            component: matches
-                .get_one::<String>("component")
-                .context("component is required")?
-                .clone(),
+            component: component_from(matches).context("component is required")?,
             region: matches.get_one::<String>("region").cloned(),
             release: matches.get_one::<String>("release").cloned(),
             timeout_seconds: matches.get_one::<u64>("timeout").copied(),
@@ -441,6 +454,19 @@ pub(crate) fn stop_run(auth: &AuthMode, application_id: &str, run_id: &str) -> R
     Ok(())
 }
 
+/// The component, given as the positional argument or as `--component`.
+pub(crate) fn component_from(matches: &ArgMatches) -> Option<String> {
+    matches
+        .get_one::<String>("component")
+        .or_else(|| matches.get_one::<String>("component-flag"))
+        .cloned()
+}
+
+/// Set while `session-manager-plugin` runs in the foreground: Ctrl-C then
+/// belongs to the remote shell (the terminal sends it to the plugin too), and
+/// this process must neither print nor exit.
+static PLUGIN_IN_FOREGROUND: AtomicBool = AtomicBool::new(false);
+
 /// What a Ctrl-C does: the first asks to stop the run on the platform (the
 /// poll loop sees the flag), a second quits at once without waiting.
 pub(crate) fn on_interrupt(flag: &AtomicBool) -> bool {
@@ -458,19 +484,32 @@ fn interrupt_flag() -> Arc<AtomicBool> {
     // Only one handler per process; a second command in the same process
     // (tests) keeps the first, which is harmless.
     let _ = ctrlc::set_handler(move || {
+        if PLUGIN_IN_FOREGROUND.load(Ordering::SeqCst) {
+            return;
+        }
         if on_interrupt(&handler_flag) {
             eprintln!(
                 "\n  Quit without waiting. The run may still be going: check it with `forklaunch run status <id>`, stop it with `forklaunch run stop <id>`."
             );
             std::process::exit(EXIT_CANCELLED);
         }
-        eprintln!("\n  Stopping the run... (press Ctrl-C again to quit at once)");
+        eprintln!("\n  Interrupted... (press Ctrl-C again to quit at once)");
     });
     flag
 }
 
+/// What Ctrl-C means while following a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnInterrupt {
+    /// The run is ours (`run`, `shell`): stop it on the platform.
+    StopRun,
+    /// Only watching (`run logs --follow`): stop watching, leave the run.
+    StopWatching,
+}
+
 /// Polls until the run ends (or, with `until_running`, until it is running),
 /// printing new output lines as they come.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     auth: &AuthMode,
     application_id: &str,
@@ -478,6 +517,7 @@ fn follow(
     print_lines: bool,
     until_running: bool,
     interrupted: &AtomicBool,
+    on_interrupt: OnInterrupt,
     all_lines: &mut Vec<String>,
 ) -> Result<RunDto> {
     let limit = Duration::from_secs(run.timeout_seconds.unwrap_or(3600)) + WAIT_GRACE;
@@ -515,6 +555,15 @@ fn follow(
             return Ok(run);
         }
         if interrupted.load(Ordering::SeqCst) {
+            if on_interrupt == OnInterrupt::StopWatching {
+                return Err(ExitWith::new(
+                    EXIT_CANCELLED,
+                    format!(
+                        "Stopped following. Run {} keeps going; stop it with `forklaunch run stop {}`.",
+                        run.id, run.id
+                    ),
+                ));
+            }
             eprintln!("  Stopping run {}...", run.id);
             let _ = stop_run(auth, application_id, &run.id);
             return Err(ExitWith::new(EXIT_CANCELLED, "Cancelled."));
@@ -686,6 +735,7 @@ impl CliCommand for RunCommand {
             !json_output,
             false,
             &interrupted,
+            OnInterrupt::StopRun,
             &mut lines,
         )?;
         let code = exit_code_for_run(&finished.status, finished.exit_code);
@@ -745,6 +795,13 @@ fn run_subcommand(name: &str, matches: &ArgMatches) -> Result<()> {
                 println!("{}", serde_json::to_string(&value)?);
             } else {
                 println!("{}", status_line(&run));
+                if let Some(command) = &run.command {
+                    // What an approver checks before approving.
+                    println!("  command: {}", serde_json::to_string(command)?);
+                }
+                if let Some(by) = &run.requested_by {
+                    println!("  requested by: {by}");
+                }
                 if let Some(notice) = approval_notice(&run) {
                     eprintln!("  {notice}");
                 }
@@ -766,6 +823,7 @@ fn run_subcommand(name: &str, matches: &ArgMatches) -> Result<()> {
                     true,
                     false,
                     &interrupted,
+                    OnInterrupt::StopWatching,
                     &mut lines,
                 )?;
                 let code = exit_code_for_run(&finished.status, finished.exit_code);
@@ -933,10 +991,7 @@ impl CliCommand for ShellCommand {
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
-        let component = matches
-            .get_one::<String>("component")
-            .cloned()
-            .unwrap_or_default();
+        let component = component_from(matches).unwrap_or_default();
         let environment = matches
             .get_one::<String>("environment")
             .cloned()
@@ -957,7 +1012,16 @@ impl CliCommand for ShellCommand {
 
         let interrupted = interrupt_flag();
         let mut lines = Vec::new();
-        let ready = follow(&auth, &app, run, false, true, &interrupted, &mut lines)?;
+        let ready = follow(
+            &auth,
+            &app,
+            run,
+            false,
+            true,
+            &interrupted,
+            OnInterrupt::StopRun,
+            &mut lines,
+        )?;
         if ready.status != "running" {
             let code = exit_code_for_run(&ready.status, ready.exit_code);
             return Err(ExitWith::new(
@@ -978,9 +1042,14 @@ impl CliCommand for ShellCommand {
             }
         };
         eprintln!("  Connected. Leave the shell (exit) to stop the copy.");
+        // Ctrl-C now belongs to the remote shell: this process ignores it
+        // until the plugin exits, then stops the copy as usual.
+        PLUGIN_IN_FOREGROUND.store(true, Ordering::SeqCst);
         let status = std::process::Command::new(SESSION_MANAGER_PLUGIN)
             .args(plugin_args(&session))
             .status();
+        PLUGIN_IN_FOREGROUND.store(false, Ordering::SeqCst);
+        interrupted.store(false, Ordering::SeqCst);
         drop(session);
         let stopped = stop_run(&auth, &app, &ready.id);
         let status = status.with_context(|| format!("Could not start {SESSION_MANAGER_PLUGIN}"))?;
@@ -1318,6 +1387,78 @@ mod tests {
         assert!(!on_interrupt(&flag));
         assert!(flag.load(Ordering::SeqCst));
         assert!(on_interrupt(&flag));
+    }
+
+    #[test]
+    fn a_component_named_like_a_subcommand_can_be_given_as_a_flag() {
+        let m = run_cmd()
+            .try_get_matches_from([
+                "run",
+                "--component",
+                "status",
+                "-e",
+                "production",
+                "--application-id",
+                "app",
+                "--",
+                "ls",
+            ])
+            .unwrap();
+        assert!(m.subcommand().is_none());
+        assert_eq!(component_from(&m).as_deref(), Some("status"));
+        // Not both, and not neither.
+        assert!(
+            run_cmd()
+                .try_get_matches_from(["run", "iam", "--component", "x", "-e", "p", "--", "ls"])
+                .is_err()
+        );
+        assert!(
+            run_cmd()
+                .try_get_matches_from(["run", "-e", "p", "--", "ls"])
+                .is_err()
+        );
+        let shell = shell_cmd()
+            .try_get_matches_from(["shell", "--component", "logs", "-e", "p"])
+            .unwrap();
+        assert_eq!(component_from(&shell).as_deref(), Some("logs"));
+    }
+
+    #[test]
+    fn status_shows_the_command_an_approver_must_read() {
+        let run = dto(json!({
+            "id": "run-1",
+            "status": "awaiting_approval",
+            "command": ["psql", "postgres://app:pw@db/x"],
+            "requestedBy": "user-alice"
+        }));
+        assert_eq!(
+            run.command.as_deref(),
+            Some(&["psql".to_string(), "postgres://app:pw@db/x".to_string()][..])
+        );
+        assert_eq!(run.requested_by.as_deref(), Some("user-alice"));
+    }
+
+    #[test]
+    fn ctrl_c_while_only_following_leaves_the_run_alone() {
+        // No server: StopWatching must return before any request is made
+        // (StopRun would call stop_run first).
+        let interrupted = AtomicBool::new(true);
+        let run = dto(json!({"id": "run-1", "status": "running"}));
+        let error = follow(
+            &AuthMode::Jwt,
+            "app",
+            run,
+            false,
+            false,
+            &interrupted,
+            OnInterrupt::StopWatching,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(exit_code_for(&error), EXIT_CANCELLED);
+        let text = error.to_string();
+        assert!(text.contains("keeps going"));
+        assert!(text.contains("forklaunch run stop run-1"));
     }
 
     #[test]

@@ -40,7 +40,7 @@ The command after `--` is sent as a list of arguments and run without a shell, s
 
 Only one run or shell per component, environment and region at a time, and at most three active in an organization (`TOO_MANY_ACTIVE_RUNS`).
 
-Ctrl-C stops the run on the platform and waits for it to end; a second Ctrl-C quits at once (the run then ends at its time limit, or with `forklaunch run stop <id>`).
+Ctrl-C stops the run on the platform and waits for it to end; a second Ctrl-C quits at once (the run then ends at its time limit, or with `forklaunch run stop <id>`). Inside `shell`, Ctrl-C goes to the remote shell; the copy is stopped when you leave the shell.
 
 ### Environments that require approval
 
@@ -58,7 +58,9 @@ forklaunch run logs <run id> [--follow] # output; --follow waits and exits with 
 forklaunch run stop <run id>            # stop it, or withdraw the request
 ```
 
-(A component literally named `status`, `logs` or `stop` cannot be run by name.)
+A component named `status`, `logs` or `stop` is given with `--component` instead of as the first word: `forklaunch run --component status -e production -- <command>` (the same works for `shell`).
+
+`run status` prints the full command and who asked: that is what an approver reads before approving (the approvals list in the dashboard shows only the program name and how many arguments it has, because every member can read that list). Ctrl-C in `run logs --follow` only stops following; the run keeps going.
 
 ### Exit codes
 
