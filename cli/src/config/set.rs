@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
-use super::{CliCommand, declared::confirm_if_undeclared, push::reconstruct_env_content};
+use super::{CliCommand, declared::confirm_if_undeclared, gate, push::reconstruct_env_content};
 use crate::{
     constants::{ERROR_FAILED_TO_SEND_REQUEST, get_platform_management_api_url},
     core::{
@@ -98,7 +98,7 @@ impl CliCommand for SetCommand {
             Arg::new("force")
                 .long("force")
                 .short('f')
-                .help("Set the variable even when no component declares it")
+                .help("Set the variable even when no component declares it, or at a scope the latest release does not read it from")
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -167,6 +167,19 @@ impl CliCommand for SetCommand {
             .get_one::<String>("service")
             .cloned()
             .unwrap_or_else(|| "application".to_string());
+
+        // Both checks ask the platform what the deploy reads; see gate.rs.
+        gate::require_deployable_environment(&app, environment, region, "set")?;
+        let requirements = gate::checkable_region(region)
+            .then(|| gate::fetch_requirements(&app, environment, region))
+            .flatten();
+        if let Some(requirements) = &requirements {
+            if !matches.get_flag("force") {
+                if let Some(message) = gate::scope_mismatch(key, &scope, requirements, "set") {
+                    bail!("{}", message);
+                }
+            }
+        }
 
         // The push endpoint is authoritative per scope: any var present in
         // the pushed scope but missing from the payload is cleared. So a
@@ -254,6 +267,24 @@ impl CliCommand for SetCommand {
             http_client::post(&push_url, body).with_context(|| ERROR_FAILED_TO_SEND_REQUEST)?;
 
         if response.status().is_success() {
+            // Stored is not the same as seen by the deploy: ask again.
+            if requirements.is_some() {
+                if let Some(after) = gate::fetch_requirements(&app, environment, region) {
+                    let missed = gate::still_unanswered(key, &scope, &after, &["set"]);
+                    if !missed.is_empty() {
+                        bail!(
+                            "Stored {} in scope '{}' for {} ({}), but the deploy still reads it as missing for {}. Run `forklaunch environment status -e {} -r {}` to see where the deploy reads each variable.",
+                            key,
+                            scope,
+                            environment,
+                            region,
+                            missed.join(", "),
+                            environment,
+                            region
+                        );
+                    }
+                }
+            }
             // "Added" versus "Updated" is the only signal that a name was
             // never seen before, and it was easy to miss as one word in one
             // line. Each outcome now says what it means on its own line.

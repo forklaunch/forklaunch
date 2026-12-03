@@ -1238,7 +1238,9 @@ impl CliCommand for ServiceCommand {
             if let Some(name) = name
                 && !validate_name(name)
             {
-                anyhow::bail!("Service name cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Service name must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             let to_kind = match matches.get_one::<String>("to").map(String::as_str) {
                 Some("worker") => Some(RustProjectKind::Worker),
@@ -1461,7 +1463,7 @@ impl CliCommand for ServiceCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Service name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Service name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

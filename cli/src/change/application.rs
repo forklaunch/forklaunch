@@ -1968,7 +1968,7 @@ impl CliCommand for ApplicationCommand {
                 && !validate_name(name)
             {
                 anyhow::bail!(
-                    "Application name cannot be empty or include numbers or spaces. Please try again"
+                    "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                 );
             }
 
@@ -2066,7 +2066,7 @@ impl CliCommand for ApplicationCommand {
             None,
             |input: &str| validate_name(input),
             |_| {
-                "Application name cannot be empty or include numbers or spaces. Please try again"
+                "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

@@ -1015,7 +1015,7 @@ impl CliCommand for ServiceCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Service name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Service name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

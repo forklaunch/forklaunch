@@ -142,7 +142,9 @@ impl CliCommand for LibraryCommand {
             if let Some(name) = name
                 && !validate_name(name)
             {
-                anyhow::bail!("Library name cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Library name must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             let changed_name = rust_project::change_rust_project(
                 &app_root_path,
@@ -224,7 +226,7 @@ impl CliCommand for LibraryCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Library name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Library name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

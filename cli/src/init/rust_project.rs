@@ -2914,7 +2914,7 @@ fn required_name(matches: &ArgMatches, label: &str) -> Result<String> {
                 if validate_name(name) {
                     Ok(())
                 } else {
-                    Err("Name cannot be empty or include numbers or spaces")
+                    Err("Name must start with a letter and use only letters, digits, '-' and '_'")
                 }
             })
             .interact_text()
@@ -2923,7 +2923,7 @@ fn required_name(matches: &ArgMatches, label: &str) -> Result<String> {
         bail!("Missing {label} name; pass it as a positional argument in non-interactive use");
     };
     if !validate_name(&name) {
-        bail!("{label} name cannot be empty or include numbers or spaces");
+        bail!("{label} name must start with a letter and use only letters, digits, '-' and '_'");
     }
     Ok(name)
 }

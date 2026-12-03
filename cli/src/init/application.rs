@@ -330,7 +330,26 @@ fn display_path(path: &Path) -> String {
 /// Skills are opt-in; init only says how to add them for the user's coding agent.
 pub(crate) const CONTEXT_HINT: &str = "  forklaunch context      add ForkLaunch skills for your coding agent (Claude Code, Codex, Cursor, ...)";
 
+/// pnpm workspaces pin a pnpm that the corepack bundled with older Node
+/// (0.33, Node 24.2) cannot start: it fails with `Cannot find module
+/// …/pnpm/<version>/bin/pnpm.cjs`, which reads as a broken scaffold.
+fn corepack_hint() -> String {
+    format!(
+        "\nNeeds pnpm {}. If `pnpm install` fails with \"Cannot find module …/pnpm.cjs\", your corepack is too old: run `npm i -g corepack@latest`.\n",
+        crate::constants::PNPM_VERSION
+    )
+}
+
 fn next_steps(app_root: &Path, workspace_root: &Path, runtime: &str) -> String {
+    let steps = next_steps_without_pnpm_hint(app_root, workspace_root, runtime);
+    if runtime == "bun" {
+        steps
+    } else {
+        steps + &corepack_hint()
+    }
+}
+
+fn next_steps_without_pnpm_hint(app_root: &Path, workspace_root: &Path, runtime: &str) -> String {
     let package_manager = if runtime == "bun" { "bun" } else { "pnpm" };
     let app = display_path(app_root);
     let workspace = display_path(workspace_root);
@@ -507,7 +526,7 @@ impl CliCommand for ApplicationCommand {
             None,
             |input: &str| validate_name(input),
             |_| {
-                "Application name cannot be empty or include numbers or spaces. Please try again"
+                "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -1654,6 +1673,15 @@ mod next_steps_tests {
         assert!(out.contains("forklaunch commands run here"), "{out}");
         assert!(out.contains("pnpm commands run here"), "{out}");
         assert!(out.contains("wrong directory"), "{out}");
+    }
+
+    #[test]
+    fn pnpm_apps_get_the_corepack_fix_and_bun_apps_do_not() {
+        let node = next_steps(Path::new("/tmp/a"), Path::new("/tmp/a"), "node");
+        assert!(node.contains("npm i -g corepack@latest"), "{node}");
+        assert!(node.contains(crate::constants::PNPM_VERSION), "{node}");
+        let bun = next_steps(Path::new("/tmp/a"), Path::new("/tmp/a"), "bun");
+        assert!(!bun.contains("corepack"), "{bun}");
     }
 
     #[test]

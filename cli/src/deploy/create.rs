@@ -139,6 +139,137 @@ fn print_remediation<W: Write>(stdout: &mut W, remediation: &DeployRemediation) 
     Ok(())
 }
 
+fn stdin_is_terminal() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdin())
+}
+
+/// What a 400 with a `DeploymentBlockedError` body leaves for the user to do.
+#[derive(Debug, PartialEq)]
+enum BlockedOutcome {
+    /// Variables the user can set, then the deploy is tried again.
+    NeedsValues,
+    /// Nothing the user can fill in: the platform refused for another reason
+    /// (`MICROVM_NOT_ENABLED` arrives with `details: []`), or every key it
+    /// named already has a value or is injected at deploy time. Sending the
+    /// same request again gets the same answer, so the deploy stops here.
+    /// `injected` names the keys dropped as platform-injected, if any.
+    Refused { injected: Vec<String> },
+}
+
+/// Drop the keys the platform injects at deploy time (inter-service and auth
+/// URLs) from the refusal, and say whether anything is left for the user.
+fn classify_blocked(
+    blocked: &mut DeploymentBlockedError,
+    project_names: &[String],
+) -> BlockedOutcome {
+    let mut injected = Vec::new();
+    for detail in &mut blocked.details {
+        detail.missing_keys.retain(|k| {
+            let platform_owned = is_pulumi_injected(&k.name, project_names);
+            if platform_owned && !injected.contains(&k.name) {
+                injected.push(k.name.clone());
+            }
+            !platform_owned
+        });
+    }
+    blocked.details.retain(|d| !d.missing_keys.is_empty());
+    let actionable = blocked
+        .details
+        .iter()
+        .flat_map(|d| &d.missing_keys)
+        .any(|k| !k.resolved);
+    if actionable {
+        BlockedOutcome::NeedsValues
+    } else {
+        BlockedOutcome::Refused { injected }
+    }
+}
+
+/// Print a refusal the user cannot answer by filling in variables: the
+/// platform's own message, its remediation if it sent one, and which keys (if
+/// any) were set aside as platform-injected. Returns the reason to exit with.
+fn print_refusal<W: Write>(
+    out: &mut W,
+    blocked: &DeploymentBlockedError,
+    injected: &[String],
+    requested_compute: Option<&str>,
+) -> Result<String> {
+    let message = blocked.message.trim();
+    let reason = if message.is_empty() {
+        "the platform refused the deployment without saying why".to_string()
+    } else {
+        message.to_string()
+    };
+    writeln!(out, "Deployment refused by the platform:")?;
+    writeln!(out, "  {}", reason)?;
+    if let Some(remediation) = blocked.remediation.as_ref() {
+        writeln!(out)?;
+        print_remediation(out, remediation)?;
+    }
+    if reason.starts_with("MICROVM_") && requested_compute != Some("always-on") {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  Scale to zero is not available for this deploy. Run it again with --compute always-on."
+        )?;
+    }
+    if !injected.is_empty() {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  The platform also listed {} variable(s) it injects itself at deploy time, which need no value from you: {}",
+            injected.len(),
+            injected.join(", ")
+        )?;
+        writeln!(
+            out,
+            "  If nothing else is missing, the refusal is a platform problem: retrying will not change it."
+        )?;
+    }
+    Ok(reason)
+}
+
+/// NODE_ENV when nobody is there to choose it. Production is the safe side:
+/// development mode in generated apps turns on verbose errors and dev tooling.
+const DEFAULT_NODE_ENV: &str = "production";
+
+#[derive(Debug, PartialEq)]
+enum NodeEnvChoice {
+    /// `--node-env` was given.
+    Flag(String),
+    /// The environment already has NODE_ENV; leave it alone.
+    Keep,
+    /// A person is at a terminal: ask.
+    Ask,
+    /// No one to ask (no terminal, HMAC worker, or a dry run): use
+    /// [`DEFAULT_NODE_ENV`].
+    Default,
+}
+
+fn node_env_choice(flag: Option<&str>, already_set: bool, can_ask: bool) -> NodeEnvChoice {
+    match (flag, already_set, can_ask) {
+        (Some(value), _, _) => NodeEnvChoice::Flag(value.to_string()),
+        (None, true, _) => NodeEnvChoice::Keep,
+        (None, false, true) => NodeEnvChoice::Ask,
+        (None, false, false) => NodeEnvChoice::Default,
+    }
+}
+
+/// The error for a first deploy that needs a cluster choice and has no
+/// terminal to make it on: name the flags that answer it.
+fn cluster_flag_required(available: &[&str], compute_given: bool) -> String {
+    let mut message = format!(
+        "This is the first deploy to this environment and region, and it needs a cluster choice. No terminal to ask on: re-run with --cluster-type <{}>",
+        available.join("|")
+    );
+    if !compute_given {
+        message.push_str(
+            " (and optionally --compute <auto|always-on|scale-to-zero>; auto is the default)",
+        );
+    }
+    message
+}
+
 /// What a placement means for isolation, as the control plane computes it.
 ///
 /// The server has always sent this; the CLI used to drop it on the floor and
@@ -783,7 +914,7 @@ impl CliCommand for CreateCommand {
                 Arg::new("node-env")
                     .long("node-env")
                     .value_parser(["production", "development"])
-                    .help("NODE_ENV for this deployment (production or development)"),
+                    .help("NODE_ENV for this deployment (production or development). Asked on the first deploy to an environment that has none; without a terminal it defaults to production"),
             )
             .arg(
                 Arg::new("force")
@@ -923,21 +1054,32 @@ impl CliCommand for CreateCommand {
                 .unwrap_or_default();
         let existing_node_env = existing_config.get("NODE_ENV").cloned();
 
-        let node_env = if let Some(flag) = matches.get_one::<String>("node-env") {
-            Some(flag.clone())
-        } else if existing_node_env.is_some() {
-            None
-        } else if !dry_run && !auth_mode.is_hmac() {
-            let options = ["production", "development"];
-            let selection = Select::with_theme(&ColorfulTheme::default())
-                .with_prompt("Is this a production or development deployment?")
-                .items(&options)
-                .default(0)
-                .interact()
-                .with_context(|| "Failed to read NODE_ENV selection")?;
-            Some(options[selection].to_string())
-        } else {
-            Some("production".to_string())
+        let node_env = match node_env_choice(
+            matches.get_one::<String>("node-env").map(String::as_str),
+            existing_node_env.is_some(),
+            !dry_run && !auth_mode.is_hmac() && stdin_is_terminal(),
+        ) {
+            NodeEnvChoice::Flag(value) => Some(value),
+            NodeEnvChoice::Keep => None,
+            NodeEnvChoice::Ask => {
+                let options = ["production", "development"];
+                let selection = Select::with_theme(&ColorfulTheme::default())
+                    .with_prompt("Is this a production or development deployment?")
+                    .items(&options)
+                    .default(0)
+                    .interact()
+                    .with_context(|| "Failed to read NODE_ENV selection (pass --node-env)")?;
+                Some(options[selection].to_string())
+            }
+            NodeEnvChoice::Default => {
+                if !dry_run && !auth_mode.is_hmac() {
+                    log_info!(
+                        stdout,
+                        "No terminal to ask on: NODE_ENV defaults to production (pass --node-env development to change it)"
+                    );
+                }
+                Some(DEFAULT_NODE_ENV.to_string())
+            }
         };
 
         if !dry_run {
@@ -1453,14 +1595,18 @@ impl CliCommand for CreateCommand {
                     );
                 }
 
-                if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                if !stdin_is_terminal() {
+                    // No safe default: the choice decides who shares the hosts
+                    // and what the app costs, so it must be stated.
                     bail!(
-                        "Cluster selection required. Re-run with --cluster-type <{}>",
-                        available
-                            .iter()
-                            .map(|o| o.cluster_type.as_str())
-                            .collect::<Vec<_>>()
-                            .join("|")
+                        "{}",
+                        cluster_flag_required(
+                            &available
+                                .iter()
+                                .map(|o| o.cluster_type.as_str())
+                                .collect::<Vec<_>>(),
+                            request_body.compute.is_some()
+                        )
                     );
                 }
 
@@ -1483,7 +1629,12 @@ impl CliCommand for CreateCommand {
                 // The same first deploy decides how the services run. Asked
                 // here because this is the one moment the CLI knows the
                 // deploy is a first one; `--compute` answers it up front.
-                if request_body.compute.is_none() {
+                if request_body.compute.is_none() && !stdin_is_terminal() {
+                    // Unreachable today (the cluster choice above needs a
+                    // terminal too), but if it ever is reached, `auto` is what
+                    // the control plane assumes for an omitted `compute`.
+                    request_body.compute = Some(COMPUTE_CHOICES[0].to_string());
+                } else if request_body.compute.is_none() {
                     let labels: Vec<&str> =
                         COMPUTE_PROMPT.iter().map(|(label, _)| *label).collect();
                     let picked = Select::with_theme(&ColorfulTheme::default())
@@ -1499,42 +1650,48 @@ impl CliCommand for CreateCommand {
             } else if status.as_u16() == 400 {
                 let error_text = response.text().unwrap_or_default();
 
+                if std::env::var("FORKLAUNCH_DEBUG").is_ok() {
+                    eprintln!("debug: deployment refused (400): {error_text}");
+                }
+
                 if let Ok(blocked_error) =
                     serde_json::from_str::<DeploymentBlockedError>(&error_text)
                 {
+                    // Only a round that saved variables earns another request:
+                    // resending an unchanged request gets the same answer.
                     retry_count += 1;
                     if retry_count > MAX_RETRIES {
-                        log_error!(stdout, "Deployment failed after {} retries", MAX_RETRIES);
-                        bail!(
-                            "Deployment failed after {} retries. Please check your environment variable configuration and try again.",
+                        log_error!(
+                            stdout,
+                            "Deployment still blocked after saving variables {} times",
                             MAX_RETRIES
+                        );
+                        bail!(
+                            "Deployment still blocked after saving variables {} times: {}",
+                            MAX_RETRIES,
+                            blocked_error.message
                         );
                     }
 
-                    // Filter out Pulumi-injected vars (inter-service URLs, auth URLs)
-                    // that the platform will auto-inject at deploy time
                     let project_names: Vec<String> =
                         manifest.projects.iter().map(|p| p.name.clone()).collect();
                     let mut blocked_error = blocked_error;
-                    for detail in &mut blocked_error.details {
-                        detail
-                            .missing_keys
-                            .retain(|k| !is_pulumi_injected(&k.name, &project_names));
-                    }
-                    blocked_error.details.retain(|d| !d.missing_keys.is_empty());
-
-                    // If all vars were Pulumi-injected, nothing left for the user
-                    if blocked_error.details.is_empty() {
-                        log_ok!(
-                            stdout,
-                            "All missing variables are Pulumi-injected — retrying deployment"
-                        );
+                    if let BlockedOutcome::Refused { injected } =
+                        classify_blocked(&mut blocked_error, &project_names)
+                    {
                         writeln!(stdout)?;
-                        retry_count += 1;
-                        continue;
+                        let reason = print_refusal(
+                            &mut stdout,
+                            &blocked_error,
+                            &injected,
+                            request_body.compute.as_deref(),
+                        )?;
+                        bail!("Deployment refused: {}", reason);
                     }
 
-                    if auth_mode.is_hmac() {
+                    // Nobody can fill in the template without a terminal: list
+                    // what is missing and how to set it, then stop.
+                    if auth_mode.is_hmac() || !stdin_is_terminal() {
                         writeln!(stdout)?;
                         log_error!(stdout, "Deployment blocked: {}", blocked_error.message);
 
@@ -1568,7 +1725,9 @@ impl CliCommand for CreateCommand {
                         }
 
                         bail!(
-                            "Deployment blocked due to missing environment variables. Set them via the platform UI or API before retrying."
+                            "Deployment blocked due to missing environment variables. Set each with `forklaunch config set KEY=VALUE -e {} -r {} [-s <component>]`, then run deploy create again.",
+                            environment,
+                            region
                         );
                     }
 
@@ -2069,5 +2228,200 @@ mod remediation_tests {
     fn older_platforms_without_remediation_still_parse() {
         let success: CreateDeploymentResponse = serde_json::from_str(r#"{"id":"d-1"}"#).unwrap();
         assert!(success.remediation.is_none());
+    }
+}
+
+/// Refusals recorded from real platform responses. The first is the body the
+/// staging platform sent on 2026-12-02 to a fresh app's first deploy, which
+/// the CLI used to resend three times and then blame on environment variables.
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    const MICROVM_NOT_ENABLED: &str = r#"{"message":"MICROVM_NOT_ENABLED: Scale to zero is not enabled on this platform yet.","details":[]}"#;
+
+    const UNKNOWN_COMPUTE: &str = r#"{"message":"Unknown compute 'fast'. Valid: auto, scale-to-zero, always-on.","details":[]}"#;
+
+    const ONLY_INJECTED: &str = r#"{
+        "message": "Deployment blocked due to missing configuration: service 'records' missing keys: RECORDS_URL",
+        "details": [{
+            "type": "service", "id": "s-1", "name": "records",
+            "missingKeys": [{ "key": "RECORDS_URL" }]
+        }]
+    }"#;
+
+    const ONLY_RESOLVED: &str = r#"{
+        "message": "Deployment blocked due to missing configuration",
+        "details": [{
+            "type": "service", "id": "s-1", "name": "records",
+            "missingKeys": [{ "key": "DB_HOST", "hasValue": true }]
+        }]
+    }"#;
+
+    const NEEDS_A_VALUE: &str = r#"{
+        "message": "Deployment blocked due to missing configuration: service 'records' missing keys: STRIPE_API_KEY, RECORDS_URL",
+        "details": [{
+            "type": "service", "id": "s-1", "name": "records",
+            "missingKeys": [{ "key": "STRIPE_API_KEY" }, { "key": "RECORDS_URL" }]
+        }]
+    }"#;
+
+    fn projects() -> Vec<String> {
+        vec!["records".to_string()]
+    }
+
+    fn outcome(body: &str) -> (DeploymentBlockedError, BlockedOutcome) {
+        let mut blocked: DeploymentBlockedError = serde_json::from_str(body).unwrap();
+        let outcome = classify_blocked(&mut blocked, &projects());
+        (blocked, outcome)
+    }
+
+    fn printed(
+        blocked: &DeploymentBlockedError,
+        injected: &[String],
+        compute: Option<&str>,
+    ) -> (String, String) {
+        let mut out = Vec::new();
+        let reason = print_refusal(&mut out, blocked, injected, compute).unwrap();
+        (String::from_utf8(out).unwrap(), reason)
+    }
+
+    #[test]
+    fn a_refusal_with_no_details_is_shown_not_retried() {
+        let (blocked, outcome) = outcome(MICROVM_NOT_ENABLED);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        let (out, reason) = printed(&blocked, &[], None);
+        assert_eq!(
+            reason,
+            "MICROVM_NOT_ENABLED: Scale to zero is not enabled on this platform yet."
+        );
+        assert!(out.contains("Deployment refused by the platform:"));
+        assert!(out.contains("MICROVM_NOT_ENABLED"));
+        assert!(!out.contains("Pulumi"), "{out}");
+        assert!(!out.contains("injects"), "{out}");
+    }
+
+    #[test]
+    fn a_scale_to_zero_refusal_names_the_flag_that_avoids_it() {
+        let (blocked, _) = outcome(MICROVM_NOT_ENABLED);
+        let (out, _) = printed(&blocked, &[], Some("scale-to-zero"));
+        assert!(out.contains("--compute always-on"), "{out}");
+        let (out, _) = printed(&blocked, &[], Some("always-on"));
+        assert!(!out.contains("--compute always-on"), "{out}");
+    }
+
+    #[test]
+    fn any_other_detail_free_refusal_is_shown_verbatim() {
+        let (blocked, outcome) = outcome(UNKNOWN_COMPUTE);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        let (out, reason) = printed(&blocked, &[], None);
+        assert!(reason.starts_with("Unknown compute 'fast'"));
+        assert!(!out.contains("--compute always-on"));
+    }
+
+    #[test]
+    fn platform_injected_keys_are_named_only_when_some_were_dropped() {
+        let (blocked, outcome) = outcome(ONLY_INJECTED);
+        let BlockedOutcome::Refused { injected } = outcome else {
+            panic!("only injected keys were missing; nothing is actionable");
+        };
+        assert_eq!(injected, vec!["RECORDS_URL".to_string()]);
+        let (out, _) = printed(&blocked, &injected, None);
+        assert!(out.contains("injects itself at deploy time"));
+        assert!(out.contains("RECORDS_URL"));
+    }
+
+    #[test]
+    fn keys_that_already_have_values_leave_nothing_to_fill_in() {
+        let (blocked, outcome) = outcome(ONLY_RESOLVED);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        let (out, _) = printed(&blocked, &[], None);
+        assert!(!out.contains("injects"));
+    }
+
+    #[test]
+    fn a_missing_value_is_still_asked_for() {
+        let (blocked, outcome) = outcome(NEEDS_A_VALUE);
+        assert_eq!(outcome, BlockedOutcome::NeedsValues);
+        let keys: Vec<&str> = blocked.details[0]
+            .missing_keys
+            .iter()
+            .map(|k| k.name.as_str())
+            .collect();
+        assert_eq!(keys, vec!["STRIPE_API_KEY"]);
+    }
+
+    #[test]
+    fn a_refusal_with_remediation_prints_it() {
+        let body = r#"{
+            "message": "Deployment blocked",
+            "details": [],
+            "remediation": {
+                "unsetVariables": [],
+                "redeployCommand": "forklaunch deploy create --release 1.0.0 -e staging --region us-east-1"
+            }
+        }"#;
+        let (blocked, outcome) = outcome(body);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        let (out, _) = printed(&blocked, &[], None);
+        assert!(out.contains("forklaunch deploy create --release 1.0.0"));
+    }
+
+    #[test]
+    fn an_empty_message_still_explains_itself() {
+        let (blocked, _) = outcome(r#"{"message":"","details":[]}"#);
+        let (_, reason) = printed(&blocked, &[], None);
+        assert!(reason.contains("without saying why"));
+    }
+}
+
+#[cfg(test)]
+mod non_interactive_tests {
+    use super::*;
+
+    #[test]
+    fn the_flag_always_wins() {
+        assert_eq!(
+            node_env_choice(Some("development"), true, false),
+            NodeEnvChoice::Flag("development".into())
+        );
+    }
+
+    #[test]
+    fn an_existing_value_is_kept() {
+        assert_eq!(node_env_choice(None, true, true), NodeEnvChoice::Keep);
+        assert_eq!(node_env_choice(None, true, false), NodeEnvChoice::Keep);
+    }
+
+    #[test]
+    fn a_person_is_asked_and_nobody_else_is() {
+        assert_eq!(node_env_choice(None, false, true), NodeEnvChoice::Ask);
+        assert_eq!(node_env_choice(None, false, false), NodeEnvChoice::Default);
+        assert_eq!(DEFAULT_NODE_ENV, "production");
+    }
+
+    #[test]
+    fn the_node_env_help_documents_the_default() {
+        let cmd = CreateCommand::new().command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "node-env")
+            .unwrap();
+        assert!(
+            arg.get_help()
+                .unwrap()
+                .to_string()
+                .contains("defaults to production")
+        );
+    }
+
+    #[test]
+    fn a_missing_cluster_choice_names_the_flags() {
+        let message = cluster_flag_required(&["platform-shared", "dedicated"], false);
+        assert!(message.contains("--cluster-type <platform-shared|dedicated>"));
+        assert!(message.contains("--compute"));
+        let message = cluster_flag_required(&["org-shared"], true);
+        assert!(message.contains("--cluster-type <org-shared>"));
+        assert!(!message.contains("--compute"));
     }
 }

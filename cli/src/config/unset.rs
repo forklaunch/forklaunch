@@ -21,7 +21,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use dialoguer::{Confirm, theme::ColorfulTheme};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
-use super::CliCommand;
+use super::{CliCommand, gate};
 use crate::{
     constants::{ERROR_FAILED_TO_SEND_REQUEST, get_platform_management_api_url},
     core::{
@@ -261,6 +261,18 @@ impl CliCommand for UnsetCommand {
             .unwrap_or_else(|| "application".to_string());
         let skip_confirm = matches.get_flag("yes");
 
+        // Both checks ask the platform what the deploy reads; see gate.rs.
+        gate::require_deployable_environment(&app, environment, region, "unset")?;
+        let requirements = gate::checkable_region(region)
+            .then(|| gate::fetch_requirements(&app, environment, region))
+            .flatten();
+        if let Some(message) = requirements
+            .as_ref()
+            .and_then(|requirements| gate::scope_mismatch(key, &scope, requirements, "unset"))
+        {
+            bail!("{}", message);
+        }
+
         // Read-only: used to resolve the component id behind a named scope and
         // to find out whether a value is about to be destroyed. Nothing from
         // this response is written back.
@@ -354,6 +366,25 @@ impl CliCommand for UnsetCommand {
         if !response.status().is_success() {
             let err_text = response.text()?;
             bail!("Failed to unset variable: {}", err_text);
+        }
+
+        // Stored is not the same as seen by the deploy: ask again.
+        if requirements.is_some() {
+            if let Some(after) = gate::fetch_requirements(&app, environment, region) {
+                let missed = gate::still_unanswered(key, &scope, &after, &["tombstoned", "set"]);
+                if !missed.is_empty() {
+                    bail!(
+                        "Marked {} unset in scope '{}' for {} ({}), but the deploy still requires it for {}. Run `forklaunch environment status -e {} -r {}` to see where the deploy reads each variable.",
+                        key,
+                        scope,
+                        environment,
+                        region,
+                        missed.join(", "),
+                        environment,
+                        region
+                    );
+                }
+            }
         }
 
         log_ok!(

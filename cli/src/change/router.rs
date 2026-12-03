@@ -542,7 +542,9 @@ impl CliCommand for RouterCommand {
                 .map(String::as_str)
                 .context("New router name is required for Rust router changes")?;
             if !validate_name(existing_name) || !validate_name(new_name) {
-                anyhow::bail!("Router names cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Router names must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             rust_project::change_rust_router(
                 &app_root_path,
@@ -645,7 +647,7 @@ impl CliCommand for RouterCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Router name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Router name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
