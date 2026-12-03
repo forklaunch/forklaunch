@@ -18,6 +18,10 @@ pub fn route(name: &str, mode: ValidationMode, profile: &str) -> RouteContract {
     route.options.body_parser.json_strict = false;
     if profile == "protected" {
         route.access = AccessLevel::Authenticated;
+        // Like the TypeScript fixture, which registers only public routes as MCP
+        // tools: a tool that needs a credential closes the MCP endpoint, and this
+        // fixture's authenticator accepts none.
+        route.options.mcp = false;
     }
     route
 }

@@ -15,7 +15,7 @@ let captured;
 const localRequire=name=>{
   if(name==='@aws-sdk/client-s3')return {S3Client:class{}};
   if(name==='@aws-sdk/s3-presigned-post')return {createPresignedPost:async(_client,options)=>{captured=options;return {url:'https://owned.example/bucket',fields:options.Fields};}};
-  if(name==='@aws-sdk/lib-storage'||name==='@aws-sdk/s3-request-presigner')return {};
+  if(name==='@aws-sdk/lib-storage'||name==='@aws-sdk/s3-request-presigner'||name==='@aws-sdk/client-sts')return {};
   if(name==='stream')return {Readable};
   throw new Error(`Unexpected runtime import ${name}`);
 };

@@ -11,12 +11,13 @@ const compiler=process.env.TSC_BIN??path.join(root,'framework/node_modules/.bin/
 const ts=require(require.resolve('typescript',{paths:[path.dirname(await realpath(compiler))]}));
 const cacheDtoExports={};vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'blueprint/implementations/billing/base/utils/cachedSessionDto.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:cacheDtoExports,Date});
 const clone=value=>value===undefined?undefined:structuredClone(value);
-function matches(row,where={}){return Object.entries(where).every(([key,value])=>value&&typeof value==='object'&&'$in'in value?value.$in.includes(row[key]):row[key]===value);}
+function matches(row,where={}){return Object.entries(where).every(([key,value])=>value&&typeof value==='object'?'$in'in value?value.$in.includes(row[key]):matches(row[key]??{},value):row[key]===value);}
 // Only ORM, cache and generic mapper boundaries are owned. Business rules execute
 // the repository's actual base classes; configured Stripe mappers are a separate gate.
 class EntityManager {
  constructor(){this.rows=new Map();}
  table(entity){if(!this.rows.has(entity))this.rows.set(entity,new Map());return this.rows.get(entity);}
+ fork(){return this;}
  async transactional(callback){return callback(this);}
  persist(row){this.table(row.entity).set(row.id,row);return{flush:async()=>{}};}
  async upsert(entityOrRow,data){if(data&&!this.table(entityOrRow).has(data.id))throw Error('Cannot insert an incomplete required billing row');const row=data?{...(this.table(entityOrRow).get(data.id)??{}),entity:entityOrRow,...clone(data)}:entityOrRow;this.persist(row);return row;}
@@ -38,8 +39,10 @@ const names=['Plan','Subscription','CheckoutSession','PaymentLink','BillingPorta
 const classes={};for(const name of names){const exports={};vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'blueprint/implementations/billing/base/services',name[0].toLowerCase()+name.slice(1)+'.service.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Date,require(spec){if(spec==='../utils/cachedSessionDto')return cacheDtoExports;if(spec==='@mikro-orm/core')return{EntityManager};if(spec==='@forklaunch/core/http')return{evaluateTelemetryOptions:()=>({enabled:{}})};if(spec==='@forklaunch/core/cache')return{createCacheKey:prefix=>id=>prefix+':'+id};if(spec.endsWith('/persistence/entities'))return entities;throw Error('Unexpected runtime import '+spec);}});classes[name]=exports['Base'+name+'Service'];}
 
 const Stripe=require(process.env.STRIPE_SDK_PATH??require.resolve('stripe',{paths:[path.dirname(await realpath(compiler))]}));
+// The wrappers' actual Stripe-id alias and payment-method helpers, over the real Stripe SDK's error classes.
+const providerIds={};vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'blueprint/implementations/billing/stripe/utils/providerIds.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:providerIds,require(spec){if(spec==='stripe')return{default:Stripe};throw Error('Unexpected providerIds runtime import '+spec);}});
 const wrappers={};
-for(const name of names){const exports={};vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'blueprint/implementations/billing/stripe/services',name[0].toLowerCase()+name.slice(1)+'.service.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Date,require(spec){if(spec==='@forklaunch/implementation-billing-base/services')return Object.fromEntries(names.map(n=>['Base'+n+'Service',classes[n]]));throw Error('Unexpected wrapper runtime import '+spec);}});wrappers[name]=exports['Stripe'+name+'Service'];}
+for(const name of names){const exports={};vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'blueprint/implementations/billing/stripe/services',name[0].toLowerCase()+name.slice(1)+'.service.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Date,require(spec){if(spec==='@forklaunch/implementation-billing-base/services')return Object.fromEntries(names.map(n=>['Base'+n+'Service',classes[n]]));if(spec==='../utils/providerIds')return providerIds;throw Error('Unexpected wrapper runtime import '+spec);}});wrappers[name]=exports['Stripe'+name+'Service'];}
 const exports={};vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'blueprint/implementations/billing/stripe/services/webhook.service.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Date,require(spec){if(spec.includes('billingProvider.enum'))return{BillingProviderEnum:{STRIPE:'stripe'}};throw Error('Unexpected webhook import '+spec);}});
 execFileSync('cargo',['build','--quiet','--manifest-path','blueprint-rs/Cargo.toml','-p','forklaunch-billing-stripe','--example','webhook_parity'],{cwd:root,stdio:'inherit',timeout:120000});
 const target=JSON.parse(execFileSync('cargo',['metadata','--no-deps','--format-version','1','--manifest-path','blueprint-rs/Cargo.toml'],{cwd:root,encoding:'utf8'})).target_directory;
