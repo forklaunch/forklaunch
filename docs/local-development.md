@@ -186,6 +186,16 @@ If you see errors after adding a new service, try these steps:
 
 ForkLaunch is designed to be modular. You can add new services and workers incrementally without touching existing components.
 
+### Base image pulls fail with 403, `denied` or `unauthorized`
+
+Generated Dockerfiles build `FROM public.ecr.aws/e6h0t2z8/...`, ForkLaunch's hardened base images. They are public and pull without a login. If you once ran `docker login public.ecr.aws`, Docker keeps sending that login, and after its token expires (12 hours) every pull from public.ecr.aws fails with `403 Forbidden`, `denied: Your authorization token has expired` or `unauthorized`. `forklaunch dev` and the generated container smoke print:
+
+```
+Docker has an expired login for public.ecr.aws; our base images are public, so run: docker logout public.ecr.aws
+```
+
+Run `docker logout public.ecr.aws` and build again.
+
 ## Next Steps
 
 - [Adding Projects](/docs/adding-projects.md): Add more services, workers, and libraries

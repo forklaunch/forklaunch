@@ -13,6 +13,7 @@ pub(crate) mod client_sdk;
 pub(crate) mod command;
 pub(crate) mod database;
 pub(crate) mod docker;
+pub(crate) mod docker_registry_login;
 pub(crate) mod email_sender;
 pub(crate) mod env;
 pub(crate) mod env_defaults;
