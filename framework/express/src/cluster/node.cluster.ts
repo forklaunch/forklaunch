@@ -1,5 +1,8 @@
 import { hashString } from '@forklaunch/common';
-import { ClusterConfig } from '@forklaunch/core/http';
+import {
+  ClusterConfig,
+  createProcessErrorHandlers
+} from '@forklaunch/core/http';
 import cluster, { Worker } from 'node:cluster';
 import fs from 'node:fs';
 import http, { IncomingMessage, ServerResponse } from 'node:http';
@@ -205,22 +208,13 @@ export function startNodeCluster<
       }
     }, 30000);
 
-    // Error handling
-    process.on('uncaughtException', (err) => {
-      openTelemetryCollector.error(
-        `Uncaught exception on worker ${process.pid}:`,
-        err
-      );
-      process.exit(1);
+    // Exit on every uncaught error except a broken network connection, which
+    // is logged with its stack and survives (capped at 20 a minute).
+    const processErrors = createProcessErrorHandlers(openTelemetryCollector, {
+      label: `on worker ${process.pid}`
     });
-
-    process.on('unhandledRejection', (reason) => {
-      openTelemetryCollector.error(
-        `Unhandled rejection on worker ${process.pid}:`,
-        reason
-      );
-      process.exit(1);
-    });
+    process.on('uncaughtException', processErrors.uncaughtException);
+    process.on('unhandledRejection', processErrors.unhandledRejection);
 
     const protocol = SSL_CONFIG ? 'https' : 'http';
     openTelemetryCollector.info(
