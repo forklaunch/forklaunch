@@ -325,7 +325,7 @@ pub(crate) const UWEBSOCKETS_VERSION: &str = "github:uNetworking/uWebSockets.js#
 // @forklaunch/implementation-billing-base
 pub(crate) const BILLING_BASE_VERSION: &str = "~2.1.1";
 // @forklaunch/implementation-billing-stripe
-pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.1.1";
+pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.1.2";
 // @forklaunch/implementation-ecommerce-base
 pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.1.1";
 // @forklaunch/implementation-ecommerce-paypal
@@ -427,7 +427,7 @@ pub(crate) const TYPES_QS_VERSION: &str = "^6.15.1";
 // pino
 pub(crate) const PINO_VERSION: &str = "^10.4.0";
 // ioredis
-pub(crate) const IOREDIS_VERSION: &str = "^6.1.0";
+pub(crate) const IOREDIS_VERSION: &str = "^6.1.1";
 // typedoc
 pub(crate) const TYPEDOC_VERSION: &str = "^0.28.20";
 
