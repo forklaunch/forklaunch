@@ -177,8 +177,19 @@ export class StripePaymentLinkService<
   }
 
   /**
+   * Remembers that the payment link Stripe calls `stripeId` (`plink_…`) is
+   * stored here under `localId`, for `localIdFor`. Links made through
+   * `createPaymentLink` are remembered already; the webhook calls this for a
+   * link made elsewhere that it stores from `payment_link.created`.
+   */
+  async rememberLocalId(stripeId: string, localId: string): Promise<void> {
+    await rememberLocalId(this.cache, 'payment_link', stripeId, localId);
+  }
+
+  /**
    * The local id of the payment link Stripe calls `stripeId` (`plink_…`), or
-   * undefined when this service did not create it (or no longer has it).
+   * undefined when this service does not hold it: it neither created it nor
+   * stored it from a `payment_link.created` event (or no longer has it).
    */
   async localIdFor(stripeId: string): Promise<string | undefined> {
     return localIdFor(

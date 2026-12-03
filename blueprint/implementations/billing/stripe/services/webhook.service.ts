@@ -292,19 +292,28 @@ export class StripeWebhookService<
           ) {
             break;
           }
-          await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
-            {
-              id: event.data.object.id,
-              amount:
-                event.data.object.line_items?.data.reduce<number>(
-                  (total, item) => total + item.amount_total,
-                  0
-                ) ?? 0,
-              paymentMethods: event.data.object
-                .payment_method_types as PaymentMethodEnum[],
-              status: 'CREATED' as StatusEnum[keyof StatusEnum],
-              currency: event.data.object.currency as CurrencyEnum
-            }
+          // A link made elsewhere (the Dashboard, the app's own Stripe
+          // calls). Stored with Stripe's object, as links made here are, and
+          // remembered by its plink_ id, so payment_link.updated finds it.
+          const stored =
+            await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
+              {
+                id: event.data.object.id,
+                amount:
+                  event.data.object.line_items?.data.reduce<number>(
+                    (total, item) => total + item.amount_total,
+                    0
+                  ) ?? 0,
+                paymentMethods: event.data.object
+                  .payment_method_types as PaymentMethodEnum[],
+                status: 'CREATED' as StatusEnum[keyof StatusEnum],
+                currency: event.data.object.currency as CurrencyEnum
+              },
+              event.data.object
+            );
+          await this.paymentLinkService.rememberLocalId(
+            event.data.object.id,
+            stored.id
           );
         }
         break;
@@ -319,18 +328,24 @@ export class StripeWebhookService<
           );
           break;
         }
-        await this.paymentLinkService.basePaymentLinkService.updatePaymentLink({
-          id: localId,
-          amount:
-            event.data.object.line_items?.data.reduce<number>(
-              (total, item) => total + item.amount_total,
-              0
-            ) ?? 0,
-          paymentMethods: event.data.object
-            .payment_method_types as PaymentMethodEnum[],
-          status: 'UPDATED' as StatusEnum[keyof StatusEnum],
-          currency: event.data.object.currency as CurrencyEnum
-        });
+        // With Stripe's object, as the service's own update passes it: the
+        // stored provider object stays Stripe's latest and keeps its plink_ id
+        // (mappers that require it reject an update without one).
+        await this.paymentLinkService.basePaymentLinkService.updatePaymentLink(
+          {
+            id: localId,
+            amount:
+              event.data.object.line_items?.data.reduce<number>(
+                (total, item) => total + item.amount_total,
+                0
+              ) ?? 0,
+            paymentMethods: event.data.object
+              .payment_method_types as PaymentMethodEnum[],
+            status: 'UPDATED' as StatusEnum[keyof StatusEnum],
+            currency: event.data.object.currency as CurrencyEnum
+          },
+          event.data.object
+        );
         break;
       }
 
