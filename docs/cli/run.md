@@ -33,12 +33,32 @@ forklaunch run <component> --environment <env> [--region <r>] [--release <id|lat
 | `--timeout` | Stop the container after this many seconds, 60 to 3600 (default 900) |
 | `-y, --yes`, `--production` | Confirm a production environment without asking: the command sees real data |
 | `--json` | Print nothing while it runs, then one JSON object: `id`, `status`, `exitCode`, `component`, `environment`, `region`, `releaseId`, `logs`, `errorMessage` |
-| `--detach` | Return as soon as the run is accepted and print its id |
+| `--detach` | Return as soon as the run is accepted and print its id (see `run status`, `run logs`, `run stop`) |
 | `--application-id` | Platform application id, when not run from the app's checkout |
 
 The command after `--` is sent as a list of arguments and run without a shell, so quoting and `;` mean nothing special. To use a shell, say so: `-- sh -c 'pnpm a && pnpm b'`.
 
-Only one run or shell per component, environment and region at a time.
+Only one run or shell per component, environment and region at a time, and at most three active in an organization (`TOO_MANY_ACTIVE_RUNS`).
+
+Ctrl-C stops the run on the platform and waits for it to end; a second Ctrl-C quits at once (the run then ends at its time limit, or with `forklaunch run stop <id>`).
+
+### Environments that require approval
+
+If the environment requires deployment approval, a run or shell needs a second person too. The CLI says so and waits:
+
+```
+  Waiting for approval: 'production' requires a second admin to approve runs and shells. Approval request 7c1e..., lapses at 2026-12-03T21:00:00Z. ...
+```
+
+Another admin (with the same permission) approves it under Deployment approvals in the dashboard; you cannot approve your own. The approval covers exactly that run: its component, region, release and command (or "shell"). Nothing starts before it, and the request lapses after an hour. With `--detach` the CLI prints the run id and returns; follow it later:
+
+```bash
+forklaunch run status <run id>          # status, and whether it waits for approval (--json)
+forklaunch run logs <run id> [--follow] # output; --follow waits and exits with the run's code
+forklaunch run stop <run id>            # stop it, or withdraw the request
+```
+
+(A component literally named `status`, `logs` or `stop` cannot be run by name.)
 
 ### Exit codes
 
@@ -48,8 +68,8 @@ Only one run or shell per component, environment and region at a time.
 | `124` | It hit `--timeout` and was stopped |
 | `130` | It was cancelled (Ctrl-C stops it on the platform too) |
 | `77` | Your role lacks the `environment:run` permission (`PERMISSION_REQUIRED`) |
-| `3` | The CLI stopped waiting; the platform never reported an end |
-| `1` | It could not start, or the platform refused it; the message has the reason and code (`RUN_IN_PROGRESS`, `RUN_NOT_SUPPORTED`, `REGION_REQUIRED`, `NOT_FOUND`, ...) |
+| `3` | The CLI stopped waiting: the platform never reported an end, or nobody approved it within the hour |
+| `1` | It could not start, or the platform refused it; the message has the reason and code (`RUN_IN_PROGRESS`, `TOO_MANY_ACTIVE_RUNS`, `RUN_NOT_SUPPORTED`, `REGION_REQUIRED`, `NOT_FOUND`, ...) |
 
 ### From an agent or CI
 
@@ -76,4 +96,6 @@ The connection is an AWS Session Manager session (ECS Exec) that the platform op
 | `run` | `environment:run` |
 | `shell` | `environment:shell` |
 
-The platform checks the permission on every request; HMAC credentials cannot use either command (`forklaunch login` first). Each run and shell is recorded with who asked, when, the component, environment, release and how long it lasted.
+The platform checks the permission on every request; HMAC credentials cannot use either command (`forklaunch login` first). Each run and shell is recorded in the environment's compliance audit log with who asked, who approved it (approval-gated environments), when, the component, environment, release and how long it lasted. A shell's session (what was typed and shown) is logged by AWS to the environment's run log group, kept 14 days. A run's output is kept with the run for 90 days and is not shown in the dashboard's log viewer.
+
+On your own AWS account (BYOC), the ForkLaunch deployment role needs the policy dated 2026-12-03 or later (it adds the ECS RunTask/StopTask/ExecuteCommand and run-log permissions): update the CloudFormation stack or Terraform module. A shell also needs the component's subnets to reach AWS Session Manager (a NAT gateway or an `ssmmessages` VPC endpoint); the platform refuses the shell with that reason otherwise.

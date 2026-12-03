@@ -14,6 +14,11 @@
 //!
 //! Both commands need a signed-in session: the platform checks the
 //! `environment:run` / `environment:shell` permission on every request.
+//!
+//! In an environment that requires deployment approval, the run (or shell)
+//! waits until a different admin approves it in the dashboard; the CLI says so
+//! and keeps waiting (`--detach` prints the run id and returns). A detached
+//! run is looked at later with `forklaunch run status|logs|stop <run id>`.
 
 use std::{
     io::{IsTerminal, Write},
@@ -111,8 +116,41 @@ pub(crate) struct RunDto {
     pub(crate) timeout_seconds: Option<u64>,
     #[serde(default)]
     pub(crate) error_message: Option<String>,
+    /// Set while the run waits for a second admin (approval-gated environments).
+    #[serde(default)]
+    pub(crate) approval_id: Option<String>,
+    #[serde(default)]
+    pub(crate) approval_expires_at: Option<String>,
+    #[serde(default)]
+    pub(crate) approved_by: Option<String>,
     #[serde(default)]
     pub(crate) logs: Option<RunLogs>,
+}
+
+pub(crate) const STATUS_AWAITING_APPROVAL: &str = "awaiting_approval";
+/// How long the CLI waits for a second admin before giving up (the platform
+/// lets the request lapse after an hour).
+const APPROVAL_WAIT: Duration = Duration::from_secs(65 * 60);
+
+/// What to tell the person while their run waits for a second admin.
+pub(crate) fn approval_notice(run: &RunDto) -> Option<String> {
+    if run.status != STATUS_AWAITING_APPROVAL {
+        return None;
+    }
+    Some(format!(
+        "Waiting for approval: '{}' requires a second admin to approve runs and shells. \
+         Approval request {}{}. Ask another admin to approve it under Deployment approvals in the dashboard \
+         (you cannot approve your own). Nothing starts until then. \
+         Check on it with `forklaunch run status {}`, cancel it with `forklaunch run stop {}`.",
+        run.environment,
+        run.approval_id.as_deref().unwrap_or("(id not reported)"),
+        run.approval_expires_at
+            .as_deref()
+            .map(|at| format!(", lapses at {at}"))
+            .unwrap_or_default(),
+        run.id,
+        run.id
+    ))
 }
 
 pub(crate) fn is_terminal_status(status: &str) -> bool {
@@ -183,8 +221,32 @@ pub(crate) fn refusal(kind: RunKind, status: u16, body: &str) -> anyhow::Error {
 }
 
 /// What `run` and `shell` share on the command line.
-fn target_args(cmd: Command) -> Command {
+fn app_args(cmd: Command) -> Command {
     cmd.arg(
+        Arg::new("application-id")
+            .long("application-id")
+            .help("Platform application id (default: from .forklaunch/manifest.toml)"),
+    )
+    .arg(
+        Arg::new("base_path")
+            .long("path")
+            .short('p')
+            .help("Path to application root (optional)"),
+    )
+}
+
+fn application_id_from(matches: &ArgMatches) -> Result<String> {
+    match matches.get_one::<String>("application-id") {
+        Some(id) => Ok(id.clone()),
+        None => {
+            let (_root, manifest) = require_manifest(matches)?;
+            require_integration(&manifest)
+        }
+    }
+}
+
+fn target_args(cmd: Command) -> Command {
+    app_args(cmd.arg(
         Arg::new("component")
             .required(true)
             .help("Component (service or worker) whose settings and image to use"),
@@ -221,18 +283,7 @@ fn target_args(cmd: Command) -> Command {
             .visible_alias("production")
             .action(ArgAction::SetTrue)
             .help("Confirm a production environment without asking. The command sees real data"),
-    )
-    .arg(
-        Arg::new("application-id")
-            .long("application-id")
-            .help("Platform application id (default: from .forklaunch/manifest.toml)"),
-    )
-    .arg(
-        Arg::new("base_path")
-            .long("path")
-            .short('p')
-            .help("Path to application root (optional)"),
-    )
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -249,19 +300,14 @@ pub(crate) struct RunRequest {
 
 impl RunRequest {
     fn from_matches(matches: &ArgMatches, command: Option<Vec<String>>) -> Result<Self> {
-        let application_id = match matches.get_one::<String>("application-id") {
-            Some(id) => id.clone(),
-            None => {
-                let (_root, manifest) = require_manifest(matches)?;
-                require_integration(&manifest)?
-            }
-        };
+        let application_id = application_id_from(matches)?;
         Ok(Self {
             application_id,
+            // As typed: the platform matches the name as given, then as stored.
             environment: matches
                 .get_one::<String>("environment")
                 .context("--environment is required")?
-                .to_lowercase(),
+                .clone(),
             component: matches
                 .get_one::<String>("component")
                 .context("component is required")?
@@ -395,14 +441,31 @@ pub(crate) fn stop_run(auth: &AuthMode, application_id: &str, run_id: &str) -> R
     Ok(())
 }
 
+/// What a Ctrl-C does: the first asks to stop the run on the platform (the
+/// poll loop sees the flag), a second quits at once without waiting.
+pub(crate) fn on_interrupt(flag: &AtomicBool) -> bool {
+    // true: this is the second one; quit now.
+    flag.swap(true, Ordering::SeqCst)
+}
+
 /// Ctrl-C sets this rather than ending the process, so the run is stopped
-/// on the platform first (and, for `shell`, the plugin handles its own).
+/// on the platform first (and, for `shell`, the plugin handles its own). A
+/// second Ctrl-C quits immediately; the run then ends at its own time limit
+/// or with `forklaunch run stop <id>`.
 fn interrupt_flag() -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
     let handler_flag = flag.clone();
     // Only one handler per process; a second command in the same process
     // (tests) keeps the first, which is harmless.
-    let _ = ctrlc::set_handler(move || handler_flag.store(true, Ordering::SeqCst));
+    let _ = ctrlc::set_handler(move || {
+        if on_interrupt(&handler_flag) {
+            eprintln!(
+                "\n  Quit without waiting. The run may still be going: check it with `forklaunch run status <id>`, stop it with `forklaunch run stop <id>`."
+            );
+            std::process::exit(EXIT_CANCELLED);
+        }
+        eprintln!("\n  Stopping the run... (press Ctrl-C again to quit at once)");
+    });
     flag
 }
 
@@ -418,10 +481,14 @@ fn follow(
     all_lines: &mut Vec<String>,
 ) -> Result<RunDto> {
     let limit = Duration::from_secs(run.timeout_seconds.unwrap_or(3600)) + WAIT_GRACE;
-    let started = Instant::now();
+    // The run's own clock starts once it is approved (if it needs approval).
+    let mut started = Instant::now();
     let mut after = 0u64;
     let mut last_status = run.status.clone();
     let mut failures = 0u32;
+    if let Some(notice) = approval_notice(&run) {
+        eprintln!("  {notice}");
+    }
     loop {
         if let Some(logs) = run.logs.take() {
             if print_lines {
@@ -435,6 +502,12 @@ fn follow(
             after = after.max(logs.next_seq);
         }
         if run.status != last_status {
+            if last_status == STATUS_AWAITING_APPROVAL {
+                started = Instant::now();
+                if let Some(by) = &run.approved_by {
+                    eprintln!("  Approved by {by}.");
+                }
+            }
             eprintln!("  [{}] {}", run.id, run.status);
             last_status = run.status.clone();
         }
@@ -446,7 +519,17 @@ fn follow(
             let _ = stop_run(auth, application_id, &run.id);
             return Err(ExitWith::new(EXIT_CANCELLED, "Cancelled."));
         }
-        if started.elapsed() > limit {
+        let waiting = run.status == STATUS_AWAITING_APPROVAL;
+        if waiting && started.elapsed() > APPROVAL_WAIT {
+            return Err(ExitWith::new(
+                crate::core::exit_code::EXIT_STILL_RUNNING,
+                format!(
+                    "Run {} was not approved in time; nothing was started. Ask again once another admin is available.",
+                    run.id
+                ),
+            ));
+        }
+        if !waiting && started.elapsed() > limit {
             return Err(ExitWith::new(
                 crate::core::exit_code::EXIT_STILL_RUNNING,
                 format!(
@@ -515,9 +598,39 @@ impl CliCommand for RunCommand {
                 .value_name("COMMAND")
                 .help("The command and its arguments, after `--`"),
         )
+        .subcommand_negates_reqs(true)
+        .args_conflicts_with_subcommands(true)
+        .subcommand(
+            app_args(command("status", "Show a run's status (and whether it waits for approval)"))
+                .arg(Arg::new("run_id").required(true).help("Run id"))
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print the run as JSON"),
+                ),
+        )
+        .subcommand(
+            app_args(command("logs", "Print a run's output"))
+                .arg(Arg::new("run_id").required(true).help("Run id"))
+                .arg(
+                    Arg::new("follow")
+                        .long("follow")
+                        .short('f')
+                        .action(ArgAction::SetTrue)
+                        .help("Keep printing until the run ends, then exit with its exit code"),
+                ),
+        )
+        .subcommand(
+            app_args(command("stop", "Stop a run or shell (or withdraw one waiting for approval)"))
+                .arg(Arg::new("run_id").required(true).help("Run id")),
+        )
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
+        if let Some((name, sub)) = matches.subcommand() {
+            return run_subcommand(name, sub);
+        }
         let argv: Vec<String> = matches
             .get_many::<String>("cmd")
             .context("a command is required after `--`")?
@@ -533,9 +646,22 @@ impl CliCommand for RunCommand {
             if json_output {
                 println!(
                     "{}",
-                    serde_json::to_string(&json!({"id": run.id, "status": run.status}))?
+                    serde_json::to_string(&json!({
+                        "id": run.id,
+                        "status": run.status,
+                        "approvalId": run.approval_id,
+                        "approvalExpiresAt": run.approval_expires_at,
+                    }))?
                 );
             } else {
+                if let Some(notice) = approval_notice(&run) {
+                    eprintln!("  {notice}");
+                } else {
+                    eprintln!(
+                        "  Run {} accepted. Follow it with `forklaunch run logs {} --follow`.",
+                        run.id, run.id
+                    );
+                }
                 println!("{}", run.id);
             }
             return Ok(());
@@ -597,6 +723,111 @@ impl CliCommand for RunCommand {
         };
         Err(ExitWith::new(code, message))
     }
+}
+
+/// `forklaunch run status|logs|stop <run id>`: a run started with --detach
+/// (or by someone else in the organization).
+fn run_subcommand(name: &str, matches: &ArgMatches) -> Result<()> {
+    let run_id = matches
+        .get_one::<String>("run_id")
+        .context("a run id is required")?
+        .clone();
+    let auth = require_session(RunKind::Run)?;
+    let application_id = application_id_from(matches)?;
+    match name {
+        "status" => {
+            let run = get_run(&auth, &application_id, &run_id, 0)?;
+            if matches.get_flag("json") {
+                let mut value = serde_json::to_value(&run)?;
+                if let Some(obj) = value.as_object_mut() {
+                    obj.remove("logs");
+                }
+                println!("{}", serde_json::to_string(&value)?);
+            } else {
+                println!("{}", status_line(&run));
+                if let Some(notice) = approval_notice(&run) {
+                    eprintln!("  {notice}");
+                }
+                if let Some(error) = &run.error_message {
+                    eprintln!("  {error}");
+                }
+            }
+            Ok(())
+        }
+        "logs" => {
+            if matches.get_flag("follow") {
+                let run = get_run(&auth, &application_id, &run_id, 0)?;
+                let interrupted = interrupt_flag();
+                let mut lines = Vec::new();
+                let finished = follow(
+                    &auth,
+                    &application_id,
+                    run,
+                    true,
+                    false,
+                    &interrupted,
+                    &mut lines,
+                )?;
+                let code = exit_code_for_run(&finished.status, finished.exit_code);
+                return if code == 0 {
+                    Ok(())
+                } else {
+                    Err(ExitWith::new(
+                        code,
+                        format!("Run {} ended {}.", finished.id, finished.status),
+                    ))
+                };
+            }
+            // Everything kept so far, page by page.
+            let mut after = 0u64;
+            let mut out = std::io::stdout().lock();
+            loop {
+                let run = get_run(&auth, &application_id, &run_id, after)?;
+                let Some(logs) = run.logs else { break };
+                if logs.truncated && after == 0 {
+                    eprintln!(
+                        "  (the oldest lines were dropped: the platform keeps the last 512 KB)"
+                    );
+                }
+                if logs.lines.is_empty() || logs.next_seq <= after {
+                    break;
+                }
+                for line in &logs.lines {
+                    let _ = writeln!(out, "{line}");
+                }
+                after = logs.next_seq;
+            }
+            let _ = out.flush();
+            Ok(())
+        }
+        "stop" => {
+            stop_run(&auth, &application_id, &run_id)?;
+            let run = get_run(&auth, &application_id, &run_id, 0)?;
+            println!("{}", status_line(&run));
+            Ok(())
+        }
+        other => bail!("Unknown `forklaunch run` subcommand: {other}"),
+    }
+}
+
+/// One line about a run: what, where, and how it stands.
+pub(crate) fn status_line(run: &RunDto) -> String {
+    let mut line = format!(
+        "{}  {} {} in {} ({})  {}",
+        run.id,
+        run.kind.as_deref().unwrap_or("run"),
+        run.component,
+        run.environment,
+        run.region,
+        run.status
+    );
+    if let Some(code) = run.exit_code {
+        line.push_str(&format!(" (exit {code})"));
+    }
+    if run.status == STATUS_AWAITING_APPROVAL {
+        line.push_str(" (waiting for a second admin)");
+    }
+    line
 }
 
 /// What the platform hands back for one shell: an ECS Exec (Session Manager)
@@ -1013,6 +1244,90 @@ mod tests {
         let params: Value = serde_json::from_str(&args[4]).unwrap();
         assert_eq!(params["Target"], "ecs:cluster_task_runtime");
         assert_eq!(args[5], "https://ecs.us-east-2.amazonaws.com");
+    }
+
+    fn dto(value: Value) -> RunDto {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_run_waiting_for_approval_says_so_and_how_to_follow_it() {
+        let run = dto(json!({
+            "id": "run-1",
+            "kind": "run",
+            "environment": "production",
+            "region": "us-east-2",
+            "component": "iam",
+            "status": "awaiting_approval",
+            "approvalId": "appr-9",
+            "approvalExpiresAt": "2026-12-03T21:00:00.000Z"
+        }));
+        let notice = approval_notice(&run).unwrap();
+        assert!(notice.contains("second admin"));
+        assert!(notice.contains("appr-9"));
+        assert!(notice.contains("2026-12-03T21:00:00.000Z"));
+        assert!(notice.contains("forklaunch run status run-1"));
+        assert!(notice.contains("forklaunch run stop run-1"));
+        assert!(status_line(&run).contains("waiting for a second admin"));
+        let running = dto(json!({"id": "run-1", "status": "running"}));
+        assert!(approval_notice(&running).is_none());
+        assert!(!is_terminal_status(STATUS_AWAITING_APPROVAL));
+    }
+
+    #[test]
+    fn status_logs_and_stop_take_a_run_id() {
+        for (sub, extra) in [("status", "--json"), ("logs", "--follow"), ("stop", "")] {
+            let mut args = vec!["run", sub, "run-123"];
+            if !extra.is_empty() {
+                args.push(extra);
+            }
+            let m = run_cmd().try_get_matches_from(args).unwrap();
+            let (name, sub_m) = m.subcommand().unwrap();
+            assert_eq!(name, sub);
+            assert_eq!(sub_m.get_one::<String>("run_id").unwrap(), "run-123");
+        }
+        // Without a run id they are refused, and a plain run still parses.
+        assert!(run_cmd().try_get_matches_from(["run", "status"]).is_err());
+        let m = run_cmd()
+            .try_get_matches_from(["run", "iam", "-e", "production", "--", "ls"])
+            .unwrap();
+        assert!(m.subcommand().is_none());
+    }
+
+    #[test]
+    fn the_environment_is_sent_as_typed() {
+        let m = run_cmd()
+            .try_get_matches_from([
+                "run",
+                "iam",
+                "-e",
+                "Production",
+                "--application-id",
+                "app",
+                "--",
+                "ls",
+            ])
+            .unwrap();
+        let request = RunRequest::from_matches(&m, Some(vec!["ls".into()])).unwrap();
+        assert_eq!(request.environment, "Production");
+    }
+
+    #[test]
+    fn a_second_interrupt_quits_at_once() {
+        let flag = AtomicBool::new(false);
+        assert!(!on_interrupt(&flag));
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(on_interrupt(&flag));
+    }
+
+    #[test]
+    fn too_many_active_runs_keeps_its_code() {
+        let error = refusal(
+            RunKind::Run,
+            429,
+            r#"{"code":"TOO_MANY_ACTIVE_RUNS","message":"at most 3"}"#,
+        );
+        assert!(error.to_string().contains("TOO_MANY_ACTIVE_RUNS"));
     }
 
     #[test]
