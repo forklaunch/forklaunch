@@ -19,7 +19,7 @@ use crate::{
     core::{
         command::command,
         env::extract_env_value,
-        env_scope::is_pulumi_injected,
+        env_scope::is_platform_supplied,
         hmac::AuthMode,
         http_client,
         validate::{require_active_account, require_integration, require_manifest, resolve_auth},
@@ -99,6 +99,10 @@ struct DeployRemediation {
     redeploy_command: String,
     #[serde(rename = "agentPrompt", default)]
     agent_prompt: Option<String>,
+    /// One line on what to do, for refusals that are not about variables
+    /// (a compute refusal names the redeploy with `--compute always-on`).
+    #[serde(default)]
+    summary: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +120,13 @@ struct UnsetVariable {
 /// Print the platform's list of unset variables, one command per line, so an
 /// agent (or a person) can set each one and redeploy without guessing scope.
 fn print_remediation<W: Write>(stdout: &mut W, remediation: &DeployRemediation) -> Result<()> {
+    if let Some(summary) = remediation
+        .summary
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        writeln!(stdout, "  {}", summary.trim())?;
+    }
     for var in &remediation.unset_variables {
         let owner = match &var.component {
             Some(component) => format!("{} '{}'", var.scope, component),
@@ -129,7 +140,11 @@ fn print_remediation<W: Write>(stdout: &mut W, remediation: &DeployRemediation) 
         writeln!(stdout, "  {} [{}]{}", var.key, owner, elsewhere)?;
         writeln!(stdout, "    {}", var.set_command)?;
     }
-    writeln!(stdout, "  Then redeploy:")?;
+    if remediation.unset_variables.is_empty() {
+        writeln!(stdout, "  Redeploy with:")?;
+    } else {
+        writeln!(stdout, "  Then redeploy:")?;
+    }
     writeln!(stdout, "    {}", remediation.redeploy_command)?;
     if let Some(prompt) = &remediation.agent_prompt {
         writeln!(stdout)?;
@@ -156,8 +171,9 @@ enum BlockedOutcome {
     Refused { injected: Vec<String> },
 }
 
-/// Drop the keys the platform injects at deploy time (inter-service and auth
-/// URLs) from the refusal, and say whether anything is left for the user.
+/// Drop the keys the platform supplies at deploy time (inter-service and auth
+/// URLs it injects, app-internal secrets it generates) from the refusal, and
+/// say whether anything is left for the user.
 fn classify_blocked(
     blocked: &mut DeploymentBlockedError,
     project_names: &[String],
@@ -165,7 +181,7 @@ fn classify_blocked(
     let mut injected = Vec::new();
     for detail in &mut blocked.details {
         detail.missing_keys.retain(|k| {
-            let platform_owned = is_pulumi_injected(&k.name, project_names);
+            let platform_owned = is_platform_supplied(&k.name, project_names);
             if platform_owned && !injected.contains(&k.name) {
                 injected.push(k.name.clone());
             }
@@ -206,7 +222,10 @@ fn print_refusal<W: Write>(
         writeln!(out)?;
         print_remediation(out, remediation)?;
     }
-    if reason.starts_with("MICROVM_") && requested_compute != Some("always-on") {
+    if reason.starts_with("MICROVM_")
+        && requested_compute != Some("always-on")
+        && blocked.remediation.is_none()
+    {
         writeln!(out)?;
         writeln!(
             out,
@@ -217,7 +236,7 @@ fn print_refusal<W: Write>(
         writeln!(out)?;
         writeln!(
             out,
-            "  The platform also listed {} variable(s) it injects itself at deploy time, which need no value from you: {}",
+            "  The platform also listed {} variable(s) it supplies itself at deploy time (injected or generated), which need no value from you: {}",
             injected.len(),
             injected.join(", ")
         )?;
@@ -2327,8 +2346,61 @@ mod refusal_tests {
         };
         assert_eq!(injected, vec!["RECORDS_URL".to_string()]);
         let (out, _) = printed(&blocked, &injected, None);
-        assert!(out.contains("injects itself at deploy time"));
+        assert!(out.contains("supplies itself at deploy time"));
         assert!(out.contains("RECORDS_URL"));
+    }
+
+    /// Platform #1891: a compute refusal carries a remediation with no
+    /// variables, a summary and the redeploy to run instead.
+    const MICROVM_WITH_REMEDIATION: &str = r#"{
+        "message": "MICROVM_NOT_ENABLED: Scale to zero is not enabled on this platform yet.",
+        "details": [],
+        "remediation": {
+            "unsetVariables": [],
+            "summary": "Scale to zero is not available here. Deploy with compute always-on instead.",
+            "redeployCommand": "forklaunch deploy create --release 1.0.0 -e staging --region us-east-1 --compute always-on",
+            "agentPrompt": "My ForkLaunch deploy was refused ..."
+        }
+    }"#;
+
+    #[test]
+    fn a_compute_refusal_prints_the_summary_and_the_redeploy() {
+        let (blocked, outcome) = outcome(MICROVM_WITH_REMEDIATION);
+        assert_eq!(outcome, BlockedOutcome::Refused { injected: vec![] });
+        let (out, reason) = printed(&blocked, &[], Some("scale-to-zero"));
+        assert!(reason.starts_with("MICROVM_NOT_ENABLED"));
+        assert!(
+            out.contains("Deploy with compute always-on instead."),
+            "{out}"
+        );
+        assert!(out.contains("Redeploy with:"), "{out}");
+        assert!(out.contains("--compute always-on"), "{out}");
+        assert!(!out.contains("Then redeploy"), "{out}");
+        // The platform's own redeploy replaces the CLI's generic hint.
+        assert!(
+            !out.contains("Run it again with --compute always-on"),
+            "{out}"
+        );
+    }
+
+    /// One-service app (12-02 seed): the generated secrets are the platform's
+    /// to supply, so they never send the user to a template.
+    #[test]
+    fn platform_generated_secrets_are_not_asked_for() {
+        let body = r#"{
+            "message": "Deployment blocked due to missing configuration: service 'records' missing keys: ENCRYPTION_KEY, HMAC_SECRET_KEY",
+            "details": [{
+                "type": "service", "id": "s-1", "name": "records",
+                "missingKeys": [{ "key": "ENCRYPTION_KEY" }, { "key": "HMAC_SECRET_KEY" }]
+            }]
+        }"#;
+        let (_, outcome) = outcome(body);
+        assert_eq!(
+            outcome,
+            BlockedOutcome::Refused {
+                injected: vec!["ENCRYPTION_KEY".into(), "HMAC_SECRET_KEY".into()]
+            }
+        );
     }
 
     #[test]
