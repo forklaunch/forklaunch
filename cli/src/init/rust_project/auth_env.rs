@@ -1,17 +1,27 @@
 //! Session auth wiring shared by generated Rust services, kept to the auth
 //! variables so other compose generators stay independent:
 //!
-//! - the Rust IAM module signs RS256 session JWTs (`SESSION_JWT_*`) and its
+//! - the Rust IAM module signs session JWTs (`SESSION_JWT_*`), EdDSA with the
+//!   Ed25519 key generated here (RS256 with an RSA key an app supplies), and its
 //!   one-shot `<iam>-seed` service runs `--seed` after migrations;
 //! - every JWT verifier pins one shared `JWT_ISSUER`/`JWT_AUDIENCE`;
 //! - custom services verify IAM sessions through `JWKS_PUBLIC_KEY_URL` once an
 //!   IAM module exists, and every Rust HTTP service reads `CORS_ORIGINS`;
 //! - each service's `.env.local` gets the host-side JWKS URL and issuer/audience.
 //!
-//! Development values (a fresh RSA key, key id, issuer, audience and seed
+//! Development values (a fresh signing key, key id, issuer, audience and seed
 //! password) are written to the git-ignored root `.env` by `local_runtime`.
+//!
+//! Signing algorithm: Ed25519 (EdDSA) for new applications once the pinned
+//! blueprint crates sign with it (every release after 0.5.0); RSA-2048 before.
+//! Every generated verifier (TypeScript and Rust) already accepts EdDSA, RS*
+//! and PS*. ML-DSA-65 (post-quantum, FIPS 204) is NOT generated: aws-lc-rs can
+//! make the key, but no generated verifier can check an ML-DSA JWT yet
+//! (`jsonwebtoken` has no ML-DSA algorithm, and Better Auth cannot sign one).
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::Ed25519KeyPair;
 use base64::Engine;
 use indexmap::IndexMap;
 
@@ -337,12 +347,36 @@ pub(super) fn local_value(name: &str, app: &str) -> Option<String> {
     }
 }
 
-/// A 2048-bit RSA PKCS#8 key as PEM, base64-encoded so it fits one `.env` line.
-/// Generated with aws-lc-rs (the crypto backend the CLI already links).
+/// Whether blueprint crates `version` sign sessions with Ed25519 keys: every
+/// release after 0.5.0. 0.5.0 and earlier accept only RSA.
+fn blueprint_signs_eddsa(version: &str) -> bool {
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect();
+    parts.as_slice() > [0, 5, 0].as_slice()
+}
+
+/// A PKCS#8 private key as PEM, base64-encoded so it fits one `.env` line:
+/// Ed25519 (PKCS#8 v1, the form `jsonwebtoken` publishes a JWK for) when the
+/// pinned blueprint crates sign EdDSA, else 2048-bit RSA. Generated with
+/// aws-lc-rs (the crypto backend the CLI already links).
 fn development_key() -> String {
-    let key = KeyPair::generate(KeySize::Rsa2048).expect("Failed to generate an RSA key");
-    let der: Pkcs8V1Der<'static> = key.as_der().expect("Failed to encode the RSA key");
-    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    development_key_for(crate::core::cargo_toml::BLUEPRINT_VERSION)
+}
+
+fn development_key_for(blueprint_version: &str) -> String {
+    let der: Vec<u8> = if blueprint_signs_eddsa(blueprint_version) {
+        Ed25519KeyPair::generate_pkcs8v1(&SystemRandom::new())
+            .expect("Failed to generate an Ed25519 key")
+            .as_ref()
+            .to_vec()
+    } else {
+        let key = KeyPair::generate(KeySize::Rsa2048).expect("Failed to generate an RSA key");
+        let der: Pkcs8V1Der<'static> = key.as_der().expect("Failed to encode the RSA key");
+        der.as_ref().to_vec()
+    };
+    let body = base64::engine::general_purpose::STANDARD.encode(&der);
     let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
     for line in body.as_bytes().chunks(64) {
         pem.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
@@ -656,7 +690,11 @@ services:
         let der = base64::engine::general_purpose::STANDARD
             .decode(body)
             .unwrap();
-        assert!(KeyPair::from_pkcs8(&der).is_ok());
+        if blueprint_signs_eddsa(crate::core::cargo_toml::BLUEPRINT_VERSION) {
+            assert!(Ed25519KeyPair::from_pkcs8(&der).is_ok());
+        } else {
+            assert!(KeyPair::from_pkcs8(&der).is_ok());
+        }
         assert_ne!(
             local_value("IAM_SESSION_JWT_PRIVATE_KEY_PEM", "app").unwrap(),
             key
@@ -674,5 +712,48 @@ services:
         assert_eq!(password.len(), 24);
         assert_ne!(local_value(SEED_PASSWORD, "app").unwrap(), password);
         assert_eq!(local_value("OTHER", "app"), None);
+    }
+
+    fn pem_der(encoded: &str) -> Vec<u8> {
+        let pem = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+        )
+        .unwrap();
+        let body: String = pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap()
+    }
+
+    #[test]
+    fn signing_key_follows_the_pinned_blueprint_release() {
+        assert!(!blueprint_signs_eddsa("0.4.0"));
+        assert!(!blueprint_signs_eddsa("0.5.0"));
+        assert!(blueprint_signs_eddsa("0.5.1"));
+        assert!(blueprint_signs_eddsa("0.6.0"));
+        assert!(blueprint_signs_eddsa("1.0.0"));
+
+        // After 0.5.0: Ed25519, PKCS#8 v1 (16-byte header + 32-byte seed),
+        // which jsonwebtoken signs EdDSA with and publishes as an OKP JWK.
+        let der = pem_der(&development_key_for("0.6.0"));
+        assert_eq!(der.len(), 48);
+        let key = Ed25519KeyPair::from_pkcs8(&der).unwrap();
+        let message = b"header.payload";
+        let signature = key.sign(message);
+        use aws_lc_rs::signature::{ED25519, KeyPair as _, UnparsedPublicKey};
+        assert!(
+            UnparsedPublicKey::new(&ED25519, key.public_key().as_ref())
+                .verify(message, signature.as_ref())
+                .is_ok()
+        );
+
+        // 0.5.0 and earlier only sign RS256: keep RSA-2048 for them.
+        let der = pem_der(&development_key_for("0.5.0"));
+        assert!(KeyPair::from_pkcs8(&der).is_ok());
     }
 }

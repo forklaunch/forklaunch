@@ -21,7 +21,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 forklaunch-core = { version = "=0.5.0", path = "../../../../../framework-rs/crates/core", features = ["domain"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json", "migrate", "macros"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "migrate", "macros"], optional = true }
 
 tokio = { version = "1", default-features = false, features = ["sync"], optional = true }
 base16ct = { version = "1", features = ["alloc"] }

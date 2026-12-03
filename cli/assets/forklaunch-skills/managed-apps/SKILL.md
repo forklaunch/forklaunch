@@ -191,8 +191,12 @@ longer matches what was already deployed.
 
 **Generator recipes** (`--generator`), which are the platform's own
 `generateKeyMaterial` vocabulary — a typo resolves to nothing:
-`32-bytes-base64`, `64-bytes-base64`, `hex-key`, `key-material`, `private-pem`,
-`public-pem`.
+`32-bytes-base64`, `64-bytes-base64`, `hex-key`, `key-material`, and signing key
+halves: `private-pem`/`public-pem` (RSA-2048), `ed25519-private-pem`/`ed25519-public-pem`
+(EdDSA, prefer for new keys) and `ml-dsa-65-private-pem`/`ml-dsa-65-public-pem`
+(post-quantum, FIPS 204; only if the app's verifier accepts ML-DSA). Two variables whose
+keys differ only by PRIVATE/PUBLIC (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`) get the two
+halves of one key pair, so the public key verifies what the private key signs.
 
 **Scope** (`--scope`, default `application`):
 - `application` reaches **every service** in the deployed app.

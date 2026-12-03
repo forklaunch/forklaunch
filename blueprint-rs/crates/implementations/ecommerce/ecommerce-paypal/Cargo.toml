@@ -24,7 +24,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 forklaunch-core = { version = "=0.5.0", path = "../../../../../framework-rs/crates/core", features = ["postgres", "encryption"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json"] }
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"] }
 axum = "0.8"

@@ -279,7 +279,8 @@ fn cargo_with_backend(
         sqlx.insert("default-features", false.into());
         sqlx.insert(
             "features",
-            toml_edit::Array::from_iter(["runtime-tokio", "tls-rustls", "postgres"]).into(),
+            toml_edit::Array::from_iter(["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"])
+                .into(),
         );
         cargo["dependencies"]["sqlx"] = toml_edit::value(sqlx);
     }
@@ -826,7 +827,7 @@ forklaunch-core = {{ package = "forklaunch-core", path = "{relative}/crates/core
 apalis = {{}}
 apalis-core = {{}}
 apalis-postgres = {{}}
-sqlx = {{ default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }}
+sqlx = {{ default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid"] }}
 tokio = {{ features = ["macros", "rt-multi-thread", "signal", "time"] }}
 serde = {{ features = ["derive"] }}
 serde_json = {{}}
