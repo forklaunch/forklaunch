@@ -1,5 +1,16 @@
 # @forklaunch/implementation-billing-stripe
 
+## 2.1.0
+
+### Minor Changes
+
+- 2c5cc35: Stripe webhooks for checkout sessions and payment links now reach the right records. Events carry Stripe's id (`cs_…`, `plink_…`) while records are keyed by a local id, so `checkout.session.completed` / `expired` could never find their session (and failed on every delivery), `payment_link.updated` never matched, and `payment_link.created` (also sent for links this service made) stored every link twice. The services now remember Stripe's id at creation (`localIdFor(stripeId)`: cache alias, then the stored row's `providerFields.id` with the database backup on); the webhook settles by the local id and skips objects this service did not create. Payment link and checkout session reads fall back to the database backup once the cache entry expires (it lasts an hour; links live for months, sessions 24 hours). When payment methods are chosen, requests opt out of Stripe Managed Payments (`managed_payments: { enabled: false }`, unless the caller set it), which otherwise refuses `payment_method_types` on accounts where it is on by default. Stripe's own error (type, code, message) is logged when a payment link or checkout session is refused.
+
+### Patch Changes
+
+- Updated dependencies [2c5cc35]
+  - @forklaunch/implementation-billing-base@2.1.0
+
 ## 2.0.1
 
 ### Patch Changes
