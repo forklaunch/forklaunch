@@ -22,7 +22,7 @@ function loadSync(absolute,imports,cache){
  if(cache.has(file))return cache.get(file);
  const compiled=ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
  const exports={};cache.set(file,exports);
- vm.runInNewContext(compiled,{exports,require(spec){if(spec in imports)return imports[spec];if(spec.startsWith('.'))return loadSync(path.resolve(path.dirname(file),spec.replace(/\.js$/,'')),imports,cache);return external(spec);},fetch:fetcher,Buffer,Headers,URL,URLSearchParams,Response,FormData,Blob,TextEncoder,TextDecoder,structuredClone,crypto:globalThis.crypto,console});
+ vm.runInNewContext(compiled,{exports,require(spec){if(spec in imports)return imports[spec];if(spec.startsWith('.'))return loadSync(path.resolve(path.dirname(file),spec.replace(/\.js$/,'')),imports,cache);return external(spec);},fetch:fetcher,Buffer,Headers,URL,URLSearchParams,Response,FormData,Blob,TextEncoder,TextDecoder,structuredClone,crypto:globalThis.crypto,console,process:{env:process.env}});
  return exports;
 }
 async function load(file,imports={}) {

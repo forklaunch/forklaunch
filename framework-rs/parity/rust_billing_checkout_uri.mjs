@@ -159,6 +159,8 @@ for (const flavor of ['zod', 'typebox']) {
     assert.deepEqual(payloads[0], {
       mode: 'subscription',
       payment_method_types: ['card'],
+      // chosen payment methods opt the request out of Stripe Managed Payments
+      managed_payments: { enabled: false },
       currency: 'USD',
       success_url: undefined,
       cancel_url: undefined
