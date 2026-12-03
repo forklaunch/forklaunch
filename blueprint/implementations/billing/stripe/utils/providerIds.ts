@@ -14,8 +14,10 @@ import Stripe from 'stripe';
  */
 export type ProviderKind = 'checkout_session' | 'payment_link';
 
+// Not `${kind}…`: the base services list their records by the `${kind}` key
+// prefix (listPaymentLinks with no ids), and an alias there reads as a record.
 const aliasKey = (kind: ProviderKind, stripeId: string) =>
-  `${kind}_by_provider_id:${stripeId}`;
+  `stripe_id_alias:${kind}:${stripeId}`;
 
 export async function rememberLocalId(
   cache: TtlCache,
