@@ -83,7 +83,8 @@ for (const flavor of ['zod', 'typebox']) {
     let writes = 0,
       allocations = 0,
       persists = 0;
-    const calls = [];
+    const calls = [],
+      aliases = [];
     const provider = {
       id: 'plink_owned',
       object: 'payment_link',
@@ -112,8 +113,14 @@ for (const flavor of ['zod', 'typebox']) {
       em,
       {
         getTtlMilliseconds: () => 60000,
-        async putRecord() {
-          writes++;
+        async putRecord({ key, value }) {
+          // The Stripe-id alias (Stripe events name the link by its plink_ id)
+          // is written beside the record, never under the records' prefix.
+          if (key.startsWith('stripe_id_alias:')) aliases.push([key, value]);
+          else {
+            assert.match(key, /^payment_link:/);
+            writes++;
+          }
         }
       },
       {},
@@ -144,6 +151,7 @@ for (const flavor of ['zod', 'typebox']) {
       );
       assert.equal(calls.length, 0);
       assert.equal(writes, 0);
+      assert.equal(aliases.length, 0);
       assert.equal(allocations, 0);
       cases++;
     }
@@ -170,15 +178,23 @@ for (const flavor of ['zod', 'typebox']) {
       );
       const result = await service.createPaymentLink(dto);
       assert.deepEqual(result.stripeFields, provider);
+      // Choosing payment methods opts the request out of Stripe Managed
+      // Payments, which otherwise refuses payment_method_types.
       assert.deepEqual(calls.at(-1), {
         ...stripeFields,
         payment_method_types: ['card'],
+        managed_payments: { enabled: false },
         currency: 'USD'
       });
+      assert.deepEqual(aliases.at(-1), [
+        'stripe_id_alias:payment_link:plink_owned',
+        result.id
+      ]);
       cases++;
     }
     assert.equal(persists, backup ? 2 : 0);
     assert.equal(writes, 2);
+    assert.equal(aliases.length, 2);
   }
 }
 console.log(

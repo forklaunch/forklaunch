@@ -63,6 +63,12 @@ add('Subscription','createSubscription',{...sub,id:'org-sub',partyId:'org_fixtur
 add('BillingPortal','createBillingPortalSession',{...portal,stripeFields:{metadata:{failure:'reject'}}});
 add('CheckoutSession','createCheckoutSession',{...checkout,successRedirectUri:undefined,cancelRedirectUri:undefined,stripeFields:{line_items:[{price:'price_fixture',quantity:1}],success_url:'must-be-erased',cancel_url:'must-be-erased'}});
 add('PaymentLink','createPaymentLink',link);add('PaymentLink','updatePaymentLink',{id:'plink_4',stripeFields:{payment_method_types:['must-be-erased']}});
+// Choosing payment methods opts the request out of Stripe Managed Payments
+// (managed_payments[enabled]=false) unless the caller's own Stripe fields set
+// managed_payments; with no methods chosen nothing is added and the caller's
+// payment_method_types, if any, is sent as given.
+add('CheckoutSession','createCheckoutSession',{...checkout,stripeFields:{...checkout.stripeFields,managed_payments:{enabled:true}}});add('CheckoutSession','createCheckoutSession',{...checkout,paymentMethods:[]});add('CheckoutSession','createCheckoutSession',{...checkout,paymentMethods:[],stripeFields:{...checkout.stripeFields,payment_method_types:['caller_choice']}});
+add('PaymentLink','createPaymentLink',{...link,stripeFields:{...link.stripeFields,managed_payments:{enabled:true}}});add('PaymentLink','createPaymentLink',{...link,paymentMethods:[]});add('PaymentLink','createPaymentLink',{...link,paymentMethods:[],stripeFields:{...link.stripeFields,payment_method_types:['caller_choice']}});
 let counts={},records=new Map(),captured=[];
 const server=http.createServer(async(request,response)=>{
  let raw='';for await(const chunk of request)raw+=chunk;const url=new URL(request.url,'http://fixture'),fields=new URLSearchParams(request.method==='GET'?url.search:raw);
@@ -103,5 +109,10 @@ try{for(const backup of [false,true]){
  for(let i=0;i<actual.length;i++){const result=actual[i].ok;if(result?.expiresAt&&actions[i].service!=='Inspect'){assert.ok(Math.abs(new Date(result.expiresAt).getTime()-Date.now()-300000)<10000,'native provider session expiry must remain five minutes');}}
  for(let i=0;i<actual.length;i++){assert.deepEqual(normalize(nativeNames(actual[i])),expected[i],JSON.stringify({backup,index:i,action:actions[i]}));count++;}
  assert.deepEqual(captured,officialRequests,'provider effects must match actual TS service wrappers');
+ for(const resource of ['/v1/checkout/sessions','/v1/payment_links']){const creates=officialRequests.filter(request=>request.method==='POST'&&request.path===resource).map(request=>Object.fromEntries(request.fields));
+  assert.ok(creates.some(fields=>fields['payment_method_types[0]']==='card'&&fields['managed_payments[enabled]']==='false'),resource+' opts out of Managed Payments when methods are chosen');
+  assert.ok(creates.some(fields=>fields['payment_method_types[0]']==='card'&&fields['managed_payments[enabled]']==='true'),resource+' keeps the caller managed_payments setting');
+  assert.ok(creates.some(fields=>!('payment_method_types[0]' in fields)&&!('managed_payments[enabled]' in fields)),resource+' adds nothing when no methods are chosen');
+  assert.ok(creates.some(fields=>fields['payment_method_types[0]']==='caller_choice'&&!('managed_payments[enabled]' in fields)),resource+' sends the caller payment_method_types as given');}
  }}finally{await new Promise(resolve=>server.close(resolve));}
 console.log(`PASS ${count} actual TypeScript/Rust Stripe billing service operations over official SDK transport: plans, subscriptions, checkout, payment links, portal and cache/backup lifecycle`);
