@@ -140,7 +140,7 @@ fn print_remediation<W: Write>(stdout: &mut W, remediation: &DeployRemediation) 
 }
 
 fn stdin_is_terminal() -> bool {
-    std::io::IsTerminal::is_terminal(&std::io::stdin())
+    crate::core::interactive::is_interactive()
 }
 
 /// What a 400 with a `DeploymentBlockedError` body leaves for the user to do.

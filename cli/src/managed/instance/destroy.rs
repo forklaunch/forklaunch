@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -72,7 +72,7 @@ impl CliCommand for DestroyCommand {
             // Refuse rather than prompt when there is no terminal to prompt on. A
             // dialoguer prompt against a closed stdin would hang CI, which the repo has
             // been bitten by before — every flag here must be supplyable non-interactively.
-            if !std::io::stdin().is_terminal() {
+            if !crate::core::interactive::is_interactive() {
                 bail!(
                     "refusing to destroy instance '{}' without confirmation — stdin is not a terminal, so re-run with --confirm",
                     id

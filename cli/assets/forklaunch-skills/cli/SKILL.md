@@ -79,11 +79,40 @@ Use this skill when the user asks to:
 
 ForkLaunch is a TypeScript-first backend framework with incremental adoption, optional static typing, and code-driven architecture. The CLI provides powerful commands for managing modular monolith applications with services, workers, and libraries.
 
-## CRITICAL: Supply ALL Arguments or the CLI Hangs
+## CRITICAL: Supply ALL Arguments
 
-**The ForkLaunch CLI will drop into interactive mode if ANY required argument is missing.** Interactive mode blocks indefinitely when run from scripts, CI, or AI assistants — the process will hang waiting for stdin input that never comes.
+**Run without a terminal, the CLI never prompts.** Any argument you leave out either takes its documented default or stops the command at once with one line naming the flag to pass, e.g. `missing --path <dir>; no terminal to ask (...)`. Read that line, add the flag, run again. Destructive commands never assume yes: pass `--yes`/`--confirm` deliberately.
 
-**YOU MUST supply every required flag on the command line. There is no way to skip interactive mode other than providing all arguments.**
+### Using the CLI from an agent
+
+Coding agents, CI and scripts run the CLI with no terminal. The CLI treats a run as
+non-interactive when stdin is not a terminal, or `CI` or `FORKLAUNCH_NONINTERACTIVE`
+is set (to anything but `0`/`false`). In that mode it never waits on a prompt:
+
+- A prompt with a safe, documented default uses it (`deploy create`: `NODE_ENV`
+  is `production`, `--compute` is `auto`; `release create`: local packaging;
+  a pinned CLI version is installed and the command re-runs with it).
+- Any other prompt fails at once with one line naming what to pass:
+  `missing --node-env <production|development>; no terminal to ask (...)`.
+- Destructive or irreversible prompts never default to yes. Pass `--yes`
+  (`delete`, `eject`, `infra delete|stop`, `environment delete`, `config unset`,
+  `org members remove`), `--confirm` (`sync`, `change` when it must purge
+  runtime files, `managed instance destroy`) or `--confirm-host`.
+- `sync` prompts are answered with `--prompts '{"<project>":{"<field>":"<value>"}}'`.
+- A deploy the platform refuses prints the platform's message and exits non-zero.
+
+A fresh app, start to finish, with no prompts:
+
+```bash
+forklaunch init application my-app --path ./my-app -o src/modules -d postgresql -v zod \
+  -f prettier -l oxlint -F express -r node -t vitest -D "My app" -A "Me" -L MIT
+cd my-app
+forklaunch init service records -d postgresql -D "Records" -p .
+forklaunch app create --name my-app --description "My app" --path .
+forklaunch release create --version 0.1.0 --local --yes
+forklaunch deploy create --release 0.1.0 -e staging --region us-east-1 \
+  --create-environment --node-env production --cluster-type platform-shared
+```
 
 **The `--path` flag** specifies where to scaffold. It defaults to the current working directory but should always be explicit when running from a script or AI assistant.
 
@@ -132,7 +161,7 @@ bun install
 # CORRECT — init a service with all flags
 forklaunch init service billing --path ./src/modules --database postgresql --description "Billing service"
 
-# WRONG — missing required flags, will hang in interactive mode
+# WRONG — missing required flags: fails at once naming the first missing flag
 forklaunch init application my-app  # missing --database, --runtime, --modules, --formatter, --linter, --test-framework, etc.
 ```
 

@@ -39,6 +39,12 @@ their HTTP layer into `api/http`, as TypeScript modules copy their controllers.
 
 ## Deploying without a terminal
 
+No command waits on a prompt without a terminal: a run is non-interactive when
+stdin is not a terminal or `CI` / `FORKLAUNCH_NONINTERACTIVE` is set. A prompt
+then takes its documented default or fails with one line naming the flag to
+pass; destructive prompts need `--yes`/`--confirm`. See "Using the CLI from an
+agent" in `docs/cli.md`.
+
 `forklaunch deploy create` asks on a first deploy only when someone is at a
 terminal. From a script or an agent (no TTY):
 

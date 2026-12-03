@@ -200,6 +200,10 @@ impl CliCommand for LibraryCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "description"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)

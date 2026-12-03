@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{IsTerminal, Write},
+    io::Write,
 };
 
 use anyhow::{Context, Result, bail};
@@ -325,7 +325,7 @@ fn confirm_replace(
     }
 
     let machine = matches!(AuthMode::detect(), AuthMode::Hmac { .. });
-    if machine || !std::io::stdin().is_terminal() {
+    if machine || !crate::core::interactive::is_interactive() {
         bail!(
             "--replace would unset {} key(s) and nobody is here to confirm. Re-run with --yes to proceed, or drop --replace to merge (only keys in the file change).",
             planned.len()

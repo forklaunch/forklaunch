@@ -14,7 +14,7 @@
 //! endpoints the deploy flow already uses, which upsert only the keys they are
 //! given and never sweep.
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -321,7 +321,7 @@ impl CliCommand for UnsetCommand {
                 );
 
                 if !skip_confirm {
-                    if !std::io::stdin().is_terminal() {
+                    if !crate::core::interactive::is_interactive() {
                         bail!(
                             "refusing to destroy the stored value of {} without confirmation — re-run with --yes if that is intended",
                             key

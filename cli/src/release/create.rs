@@ -121,7 +121,7 @@ use std::{thread::sleep, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgMatches, Command};
-use dialoguer::{Confirm, Select, theme::ColorfulTheme};
+use dialoguer::{Select, theme::ColorfulTheme};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use termcolor::{Color, ColorChoice, StandardStream, WriteColor};
@@ -424,6 +424,14 @@ impl CliCommand for CreateCommand {
         // Determine release mode: local (default) or git
         let local_mode = match resolve_release_mode(flag_local, flag_git, auto_yes) {
             Some(mode) => mode,
+            // Nobody to ask: local is the documented default.
+            None if !crate::core::interactive::is_interactive() => {
+                log_info!(
+                    stdout,
+                    "No terminal to ask: packaging locally (pass --git to release from git)"
+                );
+                true
+            }
             None => {
                 let options = [
                     "Package locally (upload code directly)",
@@ -490,10 +498,9 @@ impl CliCommand for CreateCommand {
             );
 
             if !auto_yes {
-                let confirmed = Confirm::with_theme(&ColorfulTheme::default())
-                    .with_prompt("Continue?")
-                    .default(true)
-                    .interact()?;
+                // Releasing the checked-out commit changes nothing locally;
+                // without a person it goes ahead, as `--yes` would.
+                let confirmed = crate::core::interactive::confirm("Continue?", true)?;
 
                 if !confirmed {
                     bail!("Release cancelled by user");

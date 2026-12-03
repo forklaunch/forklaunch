@@ -2901,7 +2901,7 @@ fn library_smoke_test_rs(crate_module: &str) -> String {
 fn required_name(matches: &ArgMatches, label: &str) -> Result<String> {
     let name = if let Some(name) = matches.get_one::<String>("name") {
         name.clone()
-    } else if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+    } else if crate::core::interactive::is_interactive() && std::io::stderr().is_terminal() {
         let description = if matches!(label, "service" | "worker" | "library") {
             format!("Rust {label} crate name")
         } else {

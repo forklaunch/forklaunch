@@ -213,6 +213,7 @@ pub(crate) fn run_mutation(req: MutationRequest) -> Result<()> {
     }
 
     if !req.skip_confirm {
+        crate::core::interactive::require_interactive("--yes", "Apply this change?")?;
         let confirmed = Confirm::with_theme(&ColorfulTheme::default())
             .with_prompt("Apply this change?")
             .default(false)

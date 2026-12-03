@@ -142,6 +142,7 @@ pub fn sync_all_projects(
             prompt_for_confirmation(
                 &mut line_editor,
                 "Remove these orphaned projects from all artifacts? (y/N) ",
+                "--confirm",
             )?
         };
 
@@ -302,6 +303,7 @@ pub fn sync_all_projects(
                         project_name,
                         project_type.to_string()
                     ),
+                    "--confirm",
                 )?
             };
 
@@ -488,6 +490,7 @@ impl CliCommand for SyncAllCommand {
             Arg::new("confirm")
                 .short('c')
                 .long("confirm")
+                .visible_alias("yes")
                 .action(ArgAction::SetTrue)
                 .help("Skip confirmation prompts"),
         )

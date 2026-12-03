@@ -4,7 +4,7 @@ use reqwest::{
     blocking::{Client, Response},
 };
 use serde_json::Value;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::time::Duration;
 
 use termcolor::{ColorChoice, StandardStream, WriteColor};
@@ -114,7 +114,7 @@ fn handle_auth_failure_and_retry(
 
             // No terminal means nobody can complete the device flow; a
             // clear error beats a login prompt that hangs a CI job.
-            if !std::io::stdin().is_terminal() {
+            if !crate::core::interactive::is_interactive() {
                 anyhow::bail!(
                     "Authentication expired and no terminal is attached. Run `forklaunch login` (or `forklaunch login --token <token>`) and retry"
                 );
