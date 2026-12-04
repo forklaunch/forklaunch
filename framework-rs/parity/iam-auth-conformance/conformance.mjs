@@ -23,6 +23,11 @@
 //                                baseline only: a psql command line for the reference Better Auth
 //                                database (e.g. "docker exec -i iamc-pg psql -U postgresql -d db").
 //                                Implements the verify-email hook for the reference, which has no hooks.
+//   IAM_CONFORMANCE_EMAIL_MOCK_URL
+//                                base URL of the ForkLaunch gateway mock the service sends email through
+//                                (framework/core bin/gateway-mock, GET /__mock/email/messages). Set it
+//                                when the service has the email gateway configured; leave it unset when
+//                                it has none, and the suite checks that email features are disabled.
 //   IAM_CONFORMANCE_REPORT       optional path; writes a JSON report with every result
 //   IAM_CONFORMANCE_VERBOSE=1    print request/response details for failures
 import { execFileSync } from 'node:child_process';
@@ -49,6 +54,7 @@ const SECRET = env.IAM_CONFORMANCE_SECRET;
 const GOOGLE_CLIENT_ID = env.IAM_GOOGLE_CLIENT_ID;
 const HOOKS_TOKEN = env.IAM_CONFORMANCE_HOOKS_TOKEN;
 const REFERENCE_PSQL = env.IAM_CONFORMANCE_REFERENCE_PSQL;
+const EMAIL_MOCK = env.IAM_CONFORMANCE_EMAIL_MOCK_URL?.replace(/\/+$/, '');
 const VERBOSE = env.IAM_CONFORMANCE_VERBOSE === '1';
 const SECURE = new URL(SERVICE).protocol === 'https:';
 const COOKIE_PREFIX = SECURE ? '__Secure-better-auth.' : 'better-auth.';
@@ -192,6 +198,28 @@ function splitSigned(cookieValue) {
   return { raw, token: raw.slice(0, dot), signature: raw.slice(dot + 1) };
 }
 
+// ---------------------------------------------------------------- email (gateway mock)
+async function mailbox(address) {
+  const res = await fetch(`${EMAIL_MOCK}/__mock/email/messages?to=${encodeURIComponent(address)}`);
+  if (!res.ok) throw new Error(`gateway mock answered ${res.status}`);
+  return res.json();
+}
+async function nextMessage(address, before, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const messages = await mailbox(address);
+    if (messages.length > before) return messages.at(-1);
+    if (Date.now() > deadline) throw new Error(`no new email to ${address} within ${timeoutMs} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+function linkIn(message) {
+  const body = `${message.text ?? ''}\n${message.html ?? ''}`;
+  const match = body.match(new RegExp(`${BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^\\s"'<>]+`));
+  expect(match, `email must contain a link under ${BASE}: ${body.slice(0, 300)}`);
+  return match[0];
+}
+
 // ---------------------------------------------------------------- test hooks
 const hooks = {
   available: Boolean(HOOKS_TOKEN),
@@ -203,6 +231,14 @@ const hooks = {
     return res.body;
   },
   async verifyEmail(address) {
+    if (EMAIL_MOCK) {
+      // The public path: ask for a verification email and follow its link.
+      const before = (await mailbox(address)).length;
+      status(await new Actor('verify-mail').post('/send-verification-email', { email: address }), 200);
+      const message = await nextMessage(address, before);
+      status(await new Actor('verify-link').get(linkIn(message).replace(BASE, '').replace(/&callbackURL=[^&]*/, '')), 200);
+      return { status: true };
+    }
     if (HOOKS_TOKEN) return this.call('POST', '/verify-email', { email: address });
     if (REFERENCE_PSQL) {
       // Reference Better Auth has no hooks; flip the column directly (baseline runs only).
@@ -212,7 +248,7 @@ const hooks = {
       });
       return { status: true };
     }
-    throw new Skip('needs the verify-email hook (IAM_CONFORMANCE_HOOKS_TOKEN) or IAM_CONFORMANCE_REFERENCE_PSQL');
+    throw new Skip('needs IAM_CONFORMANCE_EMAIL_MOCK_URL, the verify-email hook (IAM_CONFORMANCE_HOOKS_TOKEN) or IAM_CONFORMANCE_REFERENCE_PSQL');
   },
   async seedUser(user) {
     if (!HOOKS_TOKEN) throw new Skip('needs the seed-user hook (IAM_CONFORMANCE_HOOKS_TOKEN)');
@@ -232,6 +268,9 @@ const CANONICAL_PBKDF2 = /^\$pbkdf2-sha256\$i=600000\$[A-Za-z0-9+/]{22}\$[A-Za-z
 // A verified email takes effect for sessions created after the change; sign in
 // again, as a user does after following a verification link.
 async function verifyAndSignIn(actor, address) {
+  const first = await actor.post('/sign-in/email', { email: address, password: PASSWORD });
+  status(first, 200);
+  if (first.body.user.emailVerified === true) return;
   await hooks.verifyEmail(address);
   status(await actor.post('/sign-in/email', { email: address, password: PASSWORD }), 200);
 }
@@ -456,6 +495,95 @@ await check('user.update', 'wire', 'POST /update-user changes additional fields'
   status(res, 200);
   const session = await owner.get('/get-session');
   eq(session.body.user.firstName, 'Augusta', 'firstName after update');
+});
+
+// ---- email verification and password reset (through the ForkLaunch email gateway)
+const RESET_MESSAGE = 'If this email exists in our system, check your email for the reset link';
+await check('email.disabled', 'wire', 'without an email gateway, send-verification-email and request-password-reset are disabled (400)', async () => {
+  if (EMAIL_MOCK) throw new Skip('IAM_CONFORMANCE_EMAIL_MOCK_URL is set (gateway configured)');
+  errorBody(await anon.post('/send-verification-email', { email: email('owner') }), 'VERIFICATION_EMAIL_NOT_ENABLED', 400);
+  errorBody(await anon.post('/request-password-reset', { email: email('owner') }), 'RESET_PASSWORD_DISABLED', 400);
+  errorBody(await anon.get('/verify-email', { query: { token: 'not-a-token' } }), 'INVALID_TOKEN', 401);
+  errorBody(await anon.post('/reset-password', { newPassword: NEW_PASSWORD, token: 'x'.repeat(24) }), 'INVALID_TOKEN', 400);
+});
+await check('email.signup-sends-verification', 'wire', 'with the gateway, sign-up sends a verification email whose link carries an HS256 token', async () => {
+  need(EMAIL_MOCK, 'IAM_CONFORMANCE_EMAIL_MOCK_URL');
+  const who = new Actor('verifier');
+  const res = await who.post('/sign-up/email', { email: email('verifier'), password: PASSWORD, name: 'Vera Fier', firstName: 'Vera', lastName: 'Fier' });
+  status(res, 200);
+  const message = await nextMessage(email('verifier'), 0);
+  eq(message.to, [email('verifier')], 'recipient');
+  eq(message.tags?.kind, 'email-verification', 'message tag kind');
+  const link = new URL(linkIn(message));
+  eq(link.pathname, `${BASE_PATH}/verify-email`, 'link path');
+  eq(link.searchParams.get('callbackURL'), '/', 'default callbackURL');
+  const token = link.searchParams.get('token');
+  eq(decodeProtectedHeader(token), { alg: 'HS256' }, 'verification token header');
+  const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+  eq([payload.email, payload.userId, payload.exp - payload.iat], [email('verifier'), res.body.user.id, 3600], 'token claims');
+  if (SECRET) await jwtVerify(token, new TextEncoder().encode(SECRET), { algorithms: ['HS256'] });
+  state.verifier = { actor: who, id: res.body.user.id };
+});
+await check('email.send-verification', 'wire', 'send-verification-email: {status:true} for anyone; session email must match; callbackURL is carried', async () => {
+  need(EMAIL_MOCK, 'IAM_CONFORMANCE_EMAIL_MOCK_URL');
+  const { actor } = need(state.verifier, 'email.signup-sends-verification');
+  const unknown = await anon.post('/send-verification-email', { email: email('nobody') });
+  eq([unknown.status, unknown.body], [200, { status: true }], 'unknown address answers the same');
+  eq((await mailbox(email('nobody'))).length, 0, 'nothing is sent to an unknown address');
+  errorBody(await actor.post('/send-verification-email', { email: email('someone-else') }), 'EMAIL_MISMATCH', 400);
+  errorBody(await actor.post('/send-verification-email', { email: email('verifier'), callbackURL: 'https://evil.example/x' }), 'INVALID_CALLBACK_URL', 403);
+  const before = (await mailbox(email('verifier'))).length;
+  const res = await actor.post('/send-verification-email', { email: email('verifier'), callbackURL: `${ORIGIN}/verified` });
+  eq([res.status, res.body], [200, { status: true }], 'body');
+  const link = new URL(linkIn(await nextMessage(email('verifier'), before)));
+  eq(link.searchParams.get('callbackURL'), `${ORIGIN}/verified`, 'callbackURL in link');
+  state.verifier.link = link;
+});
+await check('email.verify', 'wire', 'verify-email: bad token is 401 or redirects with ?error; a good link verifies and redirects; repeat is idempotent', async () => {
+  const { actor, link } = need(state.verifier?.link && state.verifier, 'email.send-verification');
+  errorBody(await anon.get('/verify-email', { query: { token: 'not-a-token' } }), 'INVALID_TOKEN', 401);
+  const bad = await anon.get('/verify-email', { query: { token: 'not-a-token', callbackURL: `${ORIGIN}/v` } });
+  status(bad, 302);
+  eq(bad.headers.get('location'), `${ORIGIN}/v?error=INVALID_TOKEN`, 'error redirect');
+  errorBody(await anon.get('/verify-email', { query: { token: 'x', callbackURL: 'https://evil.example/v' } }), 'INVALID_CALLBACK_URL', 403);
+  const good = await anon.get(link.pathname.slice(BASE_PATH.length) + link.search);
+  status(good, 302);
+  eq(good.headers.get('location'), `${ORIGIN}/verified`, 'redirect to callbackURL');
+  const again = await anon.get('/verify-email', { query: { token: link.searchParams.get('token') } });
+  eq([again.status, again.body], [200, { status: true, user: null }], 'already verified');
+  eq((await actor.get('/get-session')).body.user.emailVerified, true, 'existing session sees emailVerified');
+  errorBody(await actor.post('/send-verification-email', { email: email('verifier') }), 'EMAIL_ALREADY_VERIFIED', 400);
+});
+await check('email.password-reset', 'wire', 'request-password-reset mails a single-use 24-char token; the link redirects with ?token; reset-password sets the password', async () => {
+  need(EMAIL_MOCK, 'IAM_CONFORMANCE_EMAIL_MOCK_URL');
+  const { actor } = need(state.verifier, 'email.signup-sends-verification');
+  const redirectTo = `${ORIGIN}/reset`;
+  const unknown = await anon.post('/request-password-reset', { email: email('nobody'), redirectTo });
+  eq([unknown.status, unknown.body], [200, { status: true, message: RESET_MESSAGE }], 'unknown address answers the same');
+  errorBody(await anon.post('/request-password-reset', { email: email('verifier'), redirectTo: 'https://evil.example/r' }), 'INVALID_REDIRECT_URL', 403);
+  const before = (await mailbox(email('verifier'))).length;
+  const res = await anon.post('/request-password-reset', { email: email('verifier'), redirectTo });
+  eq([res.status, res.body], [200, { status: true, message: RESET_MESSAGE }], 'body');
+  const message = await nextMessage(email('verifier'), before);
+  eq(message.tags?.kind, 'password-reset', 'message tag kind');
+  const link = new URL(linkIn(message));
+  const token = link.pathname.split('/').pop();
+  expect(/^[A-Za-z0-9]{24}$/.test(token), `reset token is 24 alphanumerics, got ${token}`);
+  eq(link.pathname, `${BASE_PATH}/reset-password/${token}`, 'link path');
+  eq(link.searchParams.get('callbackURL'), redirectTo, 'callbackURL');
+  const follow = await anon.get(`/reset-password/${token}`, { query: { callbackURL: redirectTo } });
+  status(follow, 302);
+  eq(follow.headers.get('location'), `${redirectTo}?token=${token}`, 'redirect with token');
+  const bogus = await anon.get('/reset-password/bogusbogusbogus', { query: { callbackURL: redirectTo } });
+  eq([bogus.status, bogus.headers.get('location')], [302, `${redirectTo}?error=INVALID_TOKEN`], 'bogus token redirect');
+  errorBody(await anon.post('/reset-password', { newPassword: 'short', token }), 'PASSWORD_TOO_SHORT', 400);
+  const done = await anon.post('/reset-password', { newPassword: NEW_PASSWORD, token });
+  eq([done.status, done.body], [200, { status: true }], 'reset');
+  errorBody(await anon.post('/reset-password', { newPassword: NEW_PASSWORD, token }), 'INVALID_TOKEN', 400);
+  errorBody(await anon.post('/reset-password', { newPassword: NEW_PASSWORD }), 'INVALID_TOKEN', 400);
+  errorBody(await anon.post('/sign-in/email', { email: email('verifier'), password: PASSWORD }), 'INVALID_EMAIL_OR_PASSWORD', 401);
+  status(await new Actor('after-reset').post('/sign-in/email', { email: email('verifier'), password: NEW_PASSWORD }), 200);
+  expect((await actor.get('/get-session')).body?.session, 'reset does not revoke existing sessions');
 });
 
 // ---- JWT
