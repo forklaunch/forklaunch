@@ -183,7 +183,88 @@ fn rewrite_in_place(root: &Path, source: &str) -> Result<Option<String>> {
         let index = local_crates(Path::new(path));
         localize_item(document.as_item_mut(), &index, &mut changed);
     }
+    if !selection_has_fips(&config) {
+        drop_generated_fips(&mut document, &mut changed);
+    }
     Ok(changed.then(|| document.to_string()))
+}
+
+/// The first published framework release whose `forklaunch-core` has the
+/// `fips` feature.
+const FIPS_RELEASE: [u64; 3] = [0, 5, 2];
+
+fn release_has_fips(version: &str) -> bool {
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect();
+    parts.as_slice() >= FIPS_RELEASE.as_slice()
+}
+
+/// Whether the selected framework's `forklaunch-core` has the `fips` feature:
+/// a local checkout when its manifest declares it, a published release from
+/// [`FIPS_RELEASE`] on.
+fn selection_has_fips(config: &Value) -> bool {
+    if let Some(path) = config.get("path").and_then(Value::as_str) {
+        return read_to_string(Path::new(path).join("crates/core/Cargo.toml"))
+            .ok()
+            .and_then(|source| toml::from_str::<Value>(&source).ok())
+            .is_some_and(|manifest| {
+                manifest
+                    .get("features")
+                    .and_then(|features| features.get("fips"))
+                    .is_some()
+            });
+    }
+    config
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(release_has_fips)
+}
+
+/// Whether the application's selected framework can build `--features fips`.
+/// Applications without a selection get the published release.
+pub(crate) fn framework_has_fips(root: &Path) -> bool {
+    match forklaunch_state::framework(root) {
+        Some(config) => selection_has_fips(&config),
+        None => release_has_fips(RELEASE_VERSION),
+    }
+}
+
+/// Remove the generated `fips` feature (a single forward to a ForkLaunch
+/// crate's `fips`) from a manifest whose selected framework predates it: Cargo
+/// rejects a feature naming one the dependency does not have, even when the
+/// feature is never enabled. `forklaunch sync` adds it back once the selection
+/// has it. A `fips` feature the application wrote itself is left alone.
+fn drop_generated_fips(document: &mut toml_edit::DocumentMut, changed: &mut bool) {
+    let Some(features) = document
+        .get_mut("features")
+        .and_then(toml_edit::Item::as_table_like_mut)
+    else {
+        return;
+    };
+    let generated = features
+        .get("fips")
+        .and_then(toml_edit::Item::as_array)
+        .is_some_and(|forwards| {
+            forwards.len() == 1
+                && forwards
+                    .get(0)
+                    .and_then(toml_edit::Value::as_str)
+                    .is_some_and(|forward| {
+                        super::FIPS_FORWARDS
+                            .iter()
+                            .any(|name| forward == format!("{name}/fips"))
+                    })
+        });
+    if !generated {
+        return;
+    }
+    features.remove("fips");
+    *changed = true;
+    if features.is_empty() {
+        document.remove("features");
+    }
 }
 
 /// Package name → crate directory for a local framework checkout and its
@@ -375,6 +456,43 @@ fn rewrite_value(value: &mut Value, config: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The generated `fips` forward survives only on a framework that has the
+    /// feature; a `fips` the application wrote itself is never removed.
+    #[test]
+    fn generated_fips_feature_follows_the_selection() {
+        let root = tempfile::tempdir().unwrap();
+        create_dir_all(root.path().join(".forklaunch")).unwrap();
+        let select = |version: &str| {
+            write(
+                root.path().join(".forklaunch/manifest.toml"),
+                format!("[framework]\nversion = '{version}'\nblueprint_version = '{version}'\n"),
+            )
+            .unwrap();
+        };
+        let source = "[package]\nname = 'api'\n\n[features]\n# FIPS\nfips = [\"forklaunch-core/fips\"]\n\n[dependencies]\nforklaunch-core = { path = '../../.forklaunch/framework-rs/crates/core' }\n";
+        select("0.5.1");
+        let before: Value = toml::from_str(&render(root.path(), source).unwrap()).unwrap();
+        assert!(before.get("features").is_none());
+        assert_eq!(
+            before["dependencies"]["forklaunch-core"]["version"].as_str(),
+            Some("=0.5.1")
+        );
+        let own = source.replace(
+            "[\"forklaunch-core/fips\"]",
+            "[\"forklaunch-core/fips\", \"mine\"]",
+        );
+        let kept: Value = toml::from_str(&render(root.path(), &own).unwrap()).unwrap();
+        assert_eq!(kept["features"]["fips"].as_array().unwrap().len(), 2);
+        select("0.5.2");
+        let after: Value = toml::from_str(&render(root.path(), source).unwrap()).unwrap();
+        assert_eq!(
+            after["features"]["fips"][0].as_str(),
+            Some("forklaunch-core/fips")
+        );
+        assert!(framework_has_fips(root.path()));
+        assert!(release_has_fips("0.6.0") && release_has_fips("1.0.0"));
+        assert!(!release_has_fips("0.5.1") && !release_has_fips("0.4.9"));
+    }
     #[test]
     fn registry_mode_preserves_features_and_aliases() {
         let root = tempfile::tempdir().unwrap();
