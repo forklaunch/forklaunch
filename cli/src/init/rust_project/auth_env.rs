@@ -1,8 +1,9 @@
 //! Session auth wiring shared by generated Rust services, kept to the auth
 //! variables so other compose generators stay independent:
 //!
-//! - the Rust IAM module signs session JWTs (`SESSION_JWT_*`), EdDSA with the
-//!   Ed25519 key generated here (RS256 with an RSA key an app supplies), and its
+//! - the Rust IAM module signs session JWTs (`SESSION_JWT_*`), ML-DSA-65 with
+//!   the key generated here (EdDSA or RS256 with an Ed25519 or RSA key an app
+//!   supplies), and its
 //!   one-shot `<iam>-seed` service runs `--seed` after migrations;
 //! - every JWT verifier pins one shared `JWT_ISSUER`/`JWT_AUDIENCE`;
 //! - custom services verify IAM sessions through `JWKS_PUBLIC_KEY_URL` once an
@@ -12,16 +13,21 @@
 //! Development values (a fresh signing key, key id, issuer, audience and seed
 //! password) are written to the git-ignored root `.env` by `local_runtime`.
 //!
-//! Signing algorithm: Ed25519 (EdDSA) for new applications once the pinned
-//! blueprint crates sign with it (every release after 0.5.0); RSA-2048 before.
-//! Every generated verifier (TypeScript and Rust) already accepts EdDSA, RS*
-//! and PS*. ML-DSA-65 (post-quantum, FIPS 204) is NOT generated: aws-lc-rs can
-//! make the key, but no generated verifier can check an ML-DSA JWT yet
-//! (`jsonwebtoken` has no ML-DSA algorithm, and Better Auth cannot sign one).
+//! Signing algorithm for new applications follows the pinned blueprint crates:
+//! - after 0.5.1: ML-DSA-65 (post-quantum, FIPS 204; JOSE per RFC 9964). The
+//!   pinned framework (after 0.5.1) verifies it in every generated Rust
+//!   service, and TypeScript services verify it through jose on Node 26.
+//!   Tokens are about 5 KB: bearer headers only, never cookies.
+//! - 0.5.1: Ed25519 (EdDSA). The 2026 NSA advisory flags Ed25519 for
+//!   replacement, which is why it is no longer the default.
+//! - 0.5.0 and earlier: RSA-3072 (RS256), the only key those crates parse.
+//!
+//! Every generated verifier keeps accepting EdDSA, RS*, PS* and ES256/ES384,
+//! so existing applications and their keys keep working unchanged.
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair, KeySize};
-use aws_lc_rs::signature::Ed25519KeyPair;
+use aws_lc_rs::signature::{Ed25519KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::Engine;
 use indexmap::IndexMap;
 
@@ -347,32 +353,49 @@ pub(super) fn local_value(name: &str, app: &str) -> Option<String> {
     }
 }
 
-/// Whether blueprint crates `version` sign sessions with Ed25519 keys: every
-/// release after 0.5.0. 0.5.0 and earlier accept only RSA.
-fn blueprint_signs_eddsa(version: &str) -> bool {
+fn version_after(version: &str, floor: [u64; 3]) -> bool {
     let parts: Vec<u64> = version
         .split('.')
         .map(|part| part.parse().unwrap_or(0))
         .collect();
-    parts.as_slice() > [0, 5, 0].as_slice()
+    parts.as_slice() > floor.as_slice()
+}
+
+/// Whether blueprint crates `version` sign sessions with Ed25519 keys: every
+/// release after 0.5.0. 0.5.0 and earlier accept only RSA.
+fn blueprint_signs_eddsa(version: &str) -> bool {
+    version_after(version, [0, 5, 0])
+}
+
+/// Whether blueprint crates `version` sign sessions with ML-DSA-65 keys:
+/// every release after 0.5.1.
+fn blueprint_signs_ml_dsa(version: &str) -> bool {
+    version_after(version, [0, 5, 1])
 }
 
 /// A PKCS#8 private key as PEM, base64-encoded so it fits one `.env` line:
-/// Ed25519 (PKCS#8 v1, the form `jsonwebtoken` publishes a JWK for) when the
-/// pinned blueprint crates sign EdDSA, else 2048-bit RSA. Generated with
+/// ML-DSA-65 (PKCS#8 v1, seed form) when the pinned blueprint crates sign it,
+/// else Ed25519 (PKCS#8 v1, the form `jsonwebtoken` publishes a JWK for) when
+/// they sign EdDSA, else 3072-bit RSA. Generated with
 /// aws-lc-rs (the crypto backend the CLI already links).
 fn development_key() -> String {
     development_key_for(crate::core::cargo_toml::BLUEPRINT_VERSION)
 }
 
 fn development_key_for(blueprint_version: &str) -> String {
-    let der: Vec<u8> = if blueprint_signs_eddsa(blueprint_version) {
+    let der: Vec<u8> = if blueprint_signs_ml_dsa(blueprint_version) {
+        PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+            .and_then(|key| key.to_pkcs8v1())
+            .expect("Failed to generate an ML-DSA-65 key")
+            .as_ref()
+            .to_vec()
+    } else if blueprint_signs_eddsa(blueprint_version) {
         Ed25519KeyPair::generate_pkcs8v1(&SystemRandom::new())
             .expect("Failed to generate an Ed25519 key")
             .as_ref()
             .to_vec()
     } else {
-        let key = KeyPair::generate(KeySize::Rsa2048).expect("Failed to generate an RSA key");
+        let key = KeyPair::generate(KeySize::Rsa3072).expect("Failed to generate an RSA key");
         let der: Pkcs8V1Der<'static> = key.as_der().expect("Failed to encode the RSA key");
         der.as_ref().to_vec()
     };
@@ -690,7 +713,9 @@ services:
         let der = base64::engine::general_purpose::STANDARD
             .decode(body)
             .unwrap();
-        if blueprint_signs_eddsa(crate::core::cargo_toml::BLUEPRINT_VERSION) {
+        if blueprint_signs_ml_dsa(crate::core::cargo_toml::BLUEPRINT_VERSION) {
+            assert!(PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &der).is_ok());
+        } else if blueprint_signs_eddsa(crate::core::cargo_toml::BLUEPRINT_VERSION) {
             assert!(Ed25519KeyPair::from_pkcs8(&der).is_ok());
         } else {
             assert!(KeyPair::from_pkcs8(&der).is_ok());
@@ -737,23 +762,40 @@ services:
         assert!(blueprint_signs_eddsa("0.5.1"));
         assert!(blueprint_signs_eddsa("0.6.0"));
         assert!(blueprint_signs_eddsa("1.0.0"));
+        assert!(!blueprint_signs_ml_dsa("0.5.1"));
+        assert!(blueprint_signs_ml_dsa("0.5.2"));
+        assert!(blueprint_signs_ml_dsa("0.6.0"));
 
-        // After 0.5.0: Ed25519, PKCS#8 v1 (16-byte header + 32-byte seed),
-        // which jsonwebtoken signs EdDSA with and publishes as an OKP JWK.
+        // After 0.5.1: ML-DSA-65, PKCS#8 v1 seed form, which iam-base signs
+        // ML-DSA-65 with and publishes as an AKP JWK.
         let der = pem_der(&development_key_for("0.6.0"));
+        let key = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &der).unwrap();
+        let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        let message = b"header.payload";
+        key.sign(message, &mut signature).unwrap();
+        use aws_lc_rs::signature::{ED25519, KeyPair as _, ML_DSA_65, UnparsedPublicKey};
+        assert!(
+            UnparsedPublicKey::new(&ML_DSA_65, key.public_key().as_ref())
+                .verify(message, &signature)
+                .is_ok()
+        );
+
+        // 0.5.1: Ed25519, PKCS#8 v1 (16-byte header + 32-byte seed),
+        // which jsonwebtoken signs EdDSA with and publishes as an OKP JWK.
+        let der = pem_der(&development_key_for("0.5.1"));
         assert_eq!(der.len(), 48);
         let key = Ed25519KeyPair::from_pkcs8(&der).unwrap();
         let message = b"header.payload";
         let signature = key.sign(message);
-        use aws_lc_rs::signature::{ED25519, KeyPair as _, UnparsedPublicKey};
         assert!(
             UnparsedPublicKey::new(&ED25519, key.public_key().as_ref())
                 .verify(message, signature.as_ref())
                 .is_ok()
         );
 
-        // 0.5.0 and earlier only sign RS256: keep RSA-2048 for them.
+        // 0.5.0 and earlier only sign RS256: RSA, 3072 bits.
         let der = pem_der(&development_key_for("0.5.0"));
-        assert!(KeyPair::from_pkcs8(&der).is_ok());
+        let key = KeyPair::from_pkcs8(&der).unwrap();
+        assert_eq!(key.public_modulus_len(), 384);
     }
 }

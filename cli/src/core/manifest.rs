@@ -433,6 +433,27 @@ pub(crate) struct ProjectMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) privileged: Option<bool>,
+    /// Seconds ECS waits after SIGTERM before it kills the service's container
+    /// (its `stopTimeout`), for a service that drains long work on shutdown.
+    /// The platform keeps it within what ECS accepts (at most 120 s while the
+    /// task can run on Fargate). Optional — absent means the AWS default, 30 s.
+    #[serde(
+        rename = "stopTimeout",
+        alias = "stop_timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) stop_timeout: Option<u32>,
+    /// The service holds ECS task scale-in protection while it works, so a
+    /// rolling deploy waits for in-flight work; the platform grants its task
+    /// role `ecs:UpdateTaskProtection`. Optional — absent means false.
+    #[serde(
+        rename = "taskProtection",
+        alias = "task_protection",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) task_protection: Option<bool>,
 }
 
 /// A port a project serves beyond its main HTTP port, declared as
