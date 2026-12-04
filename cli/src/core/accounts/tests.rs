@@ -417,3 +417,66 @@ fn what_an_older_cli_did_to_the_pointer_is_put_right() {
         Some("first@example.com")
     );
 }
+
+fn account(name: &str, org: Option<&str>, logged_in: bool) -> AccountInfo {
+    AccountInfo {
+        name: Some(name.to_string()),
+        is_default: false,
+        logged_in,
+        identity: Identity {
+            organization_id: org.map(str::to_string),
+            ..Identity::default()
+        },
+        applications: Vec::new(),
+    }
+}
+
+#[test]
+fn wrong_account_hint_names_the_account_signed_in_to_the_apps_organization() {
+    let accounts = [
+        account("forklaunch", Some("org-a"), true),
+        account("new-project", Some("org-b"), true),
+        account("stale", Some("org-b"), false),
+    ];
+    let hint = wrong_account_hint("org-b", Some("forklaunch"), Some("org-a"), &accounts).unwrap();
+    assert_eq!(
+        hint,
+        "This application belongs to organization org-b, but account 'forklaunch' is signed in to org-a. \
+         Account 'new-project' is: rerun with `--account new-project`, or run \
+         `forklaunch account bind new-project` here to always use it for this application."
+    );
+}
+
+#[test]
+fn wrong_account_hint_is_silent_when_the_login_matches_or_nothing_is_known() {
+    let accounts = [account("a", Some("org-a"), true)];
+    assert_eq!(
+        wrong_account_hint("org-a", Some("a"), Some("org-a"), &accounts),
+        None
+    );
+    assert_eq!(wrong_account_hint("org-z", None, None, &accounts), None);
+}
+
+#[test]
+fn wrong_account_hint_says_when_no_login_fits() {
+    let accounts = [account("a", Some("org-a"), true)];
+    let hint = wrong_account_hint("org-z", None, Some("org-a"), &accounts).unwrap();
+    assert!(
+        hint.contains("but the default login is signed in to org-a"),
+        "{hint}"
+    );
+    assert!(
+        hint.contains("`forklaunch login --account <name>` adds one"),
+        "{hint}"
+    );
+}
+
+#[test]
+fn wrong_account_hint_lists_several_fitting_accounts() {
+    let accounts = [
+        account("one", Some("org-z"), true),
+        account("two", Some("org-z"), true),
+    ];
+    let hint = wrong_account_hint("org-z", Some("a"), Some("org-a"), &accounts).unwrap();
+    assert!(hint.contains("These accounts are: one, two."), "{hint}");
+}
