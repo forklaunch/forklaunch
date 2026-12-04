@@ -176,7 +176,19 @@ async fn directory_adoption_makes_one_set_of_users_and_organizations() {
     )
     .await
     .unwrap();
+    // A start with the wrong TENANT_ID adopts an empty directory; it gives way
+    // to the real tenant's adoption below.
+    let wrong = TenantContext::new("wrong-tenant").unwrap();
+    let empty = auth.adopt_directory(&wrong).await.unwrap().unwrap();
+    assert!(empty.moved_nothing(), "{empty:?}");
     let report = auth.adopt_directory(&tenant).await.unwrap().unwrap();
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("wrong-tenant")),
+        "{report:?}"
+    );
     assert_eq!(
         (
             report.users,

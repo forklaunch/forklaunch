@@ -33,7 +33,7 @@ pub(crate) const DEFAULT_MEMBER_ROLE: &str = "viewer";
 /// What an adoption moved, stored with the adoption record and printed by the
 /// service on the start that performed it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AdoptionReport {
     pub directory_tenant: String,
     /// Directory and login organizations now in `fl_iam_organizations`.
@@ -49,6 +49,14 @@ pub struct AdoptionReport {
     /// Anything a person may want to look at: merges, kept mixed-case emails,
     /// skipped disabled logins, dropped non-platform permissions.
     pub notes: Vec<String>,
+}
+
+impl AdoptionReport {
+    /// No user or organization was moved, so nothing depends on this adoption.
+    #[must_use]
+    pub const fn moved_nothing(&self) -> bool {
+        self.users == 0 && self.organizations == 0
+    }
 }
 
 /// A login user of the directory tenant (`PostgresIamService`, `iam --seed`).
@@ -570,30 +578,35 @@ impl PostgresDirectoryStore {
         };
         let directory_tenant = tenant.id();
         let mut tx = pool.begin().await.map_err(db_error)?;
+        // One lock per database: there is one auth namespace to adopt into.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("forklaunch:iam-directory:{directory_tenant}"))
+            .bind("forklaunch:iam-auth-directory-adoption")
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
 
         // ---- already adopted?
         set_tenant(&mut tx, AUTH_NAMESPACE).await?;
-        let adopted: Option<String> = sqlx::query_scalar(
-            "SELECT directory_tenant FROM fl_iam_auth_directory WHERE tenant_id=$1",
+        let adopted: Option<(String, Json<AdoptionReport>)> = sqlx::query_as(
+            "SELECT directory_tenant,report FROM fl_iam_auth_directory WHERE tenant_id=$1",
         )
         .bind(AUTH_NAMESPACE)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_error)?;
-        match adopted.as_deref() {
-            Some(existing) if existing == directory_tenant => return Ok(None),
+        // An earlier adoption that moved nothing (a start with the wrong
+        // TENANT_ID, or before anything existed) gives way to this tenant's;
+        // one that moved users or organizations is final.
+        let replaced = match adopted {
+            Some((existing, _)) if existing == directory_tenant => return Ok(None),
+            Some((existing, Json(report))) if report.moved_nothing() => Some(existing),
             Some(_) => {
                 return Err(adoption_error(
                     "The auth service already adopted another directory tenant; one directory tenant per database",
                 ));
             }
-            None => {}
-        }
+            None => None,
+        };
         let mut snapshot = Snapshot::default();
         let auth_users: Vec<(String, String)> =
             sqlx::query_as("SELECT id,email FROM fl_iam_users WHERE tenant_id=$1")
@@ -697,7 +710,7 @@ impl PostgresDirectoryStore {
                 .push(LoginOrganization { id, name, slug });
         }
 
-        let plan = plan(directory_tenant, &snapshot)?;
+        let mut plan = plan(directory_tenant, &snapshot)?;
 
         // ---- write the auth rows.
         set_tenant(&mut tx, AUTH_NAMESPACE).await?;
@@ -804,8 +817,15 @@ impl PostgresDirectoryStore {
             .await
             .map_err(db_error)?;
         }
+        if let Some(existing) = replaced {
+            plan.report.notes.push(format!(
+                "replaced the earlier adoption of directory tenant {existing}, which moved nothing"
+            ));
+        }
         sqlx::query(
-            "INSERT INTO fl_iam_auth_directory (tenant_id,directory_tenant,report) VALUES ($1,$2,$3)",
+            "INSERT INTO fl_iam_auth_directory (tenant_id,directory_tenant,report) VALUES ($1,$2,$3) \
+             ON CONFLICT (tenant_id) DO UPDATE SET directory_tenant=EXCLUDED.directory_tenant, \
+             adopted_at=now(), report=EXCLUDED.report",
         )
         .bind(AUTH_NAMESPACE)
         .bind(directory_tenant)
