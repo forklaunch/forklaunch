@@ -5,6 +5,7 @@ import {
   hashPassword as betterAuthHashPassword,
   verifyPassword as betterAuthVerifyPassword
 } from 'better-auth/crypto';
+import type { JWKOptions } from 'better-auth/plugins/jwt';
 
 /**
  * FIPS 140 support for the IAM service.
@@ -13,8 +14,9 @@ import {
  * Better Auth's two non-approved defaults:
  *  - Ed25519 JWT signing keys (EdDSA), and
  *  - scrypt password hashing.
- * So a FIPS process signs with ES256 and hashes passwords with
- * PBKDF2-HMAC-SHA256, both through the validated module. A process that is
+ * Session JWTs are ES384 in every mode (see auth.ts), so a FIPS process only
+ * has to replace a stored Ed25519 key, and hashes passwords with
+ * PBKDF2-HMAC-SHA256 through the validated module. A process that is
  * not in FIPS mode keeps Better Auth's defaults exactly.
  *
  * Read from node:crypto directly rather than @forklaunch/core's isFipsMode so
@@ -116,26 +118,27 @@ export async function verifyPassword({
 }
 
 /**
- * The JWT plugin's key options. Outside FIPS mode: none (Better Auth's EdDSA
- * default, unchanged).
+ * The JWT plugin's key options. Session JWTs are ES384 (ECDSA P-384,
+ * FIPS-approved) in every mode; `keyPairConfig` is that primary key config.
+ * Outside FIPS mode that is all.
  *
- * In FIPS mode new keys are ES256. Listing EdDSA under `keyPairConfigs` is
- * what makes Better Auth mint a fresh ES256 key when only an EdDSA key is
- * stored (see better-auth plugins/jwt/sign resolveSigningKey: the latest key
- * is skipped when its alg differs from the primary and is one of the extra
- * configs). The old key stays published in the JWKS, so tokens it signed
- * still verify where Ed25519 is available until they expire.
+ * In FIPS mode a stored Ed25519 key cannot sign at all. Listing EdDSA under
+ * `keyPairConfigs` is what makes Better Auth mint a fresh ES384 key when only
+ * an EdDSA key is stored (see better-auth plugins/jwt/sign resolveSigningKey:
+ * the latest key is skipped when its alg differs from the primary and is one
+ * of the extra configs). The old key stays published in the JWKS, so tokens it
+ * signed still verify where Ed25519 is available until they expire.
  *
  * The private key is stored without Better Auth's own XChaCha20 wrapping
  * (pure JS, outside the validated module): the `jwks.privateKey` column is
  * already encrypted by the framework with AES-256-GCM (compliance 'pci'),
  * which in a FIPS process runs in the validated module.
  */
-export function jwksOptions() {
-  if (!isFipsMode()) return undefined;
+export function jwksOptions(keyPairConfig: JWKOptions) {
+  if (!isFipsMode()) return { keyPairConfig };
   return {
-    keyPairConfig: { alg: 'ES256' as const },
-    keyPairConfigs: [{ alg: 'EdDSA' as const }],
+    keyPairConfig,
+    keyPairConfigs: [{ alg: 'EdDSA' } as JWKOptions],
     disablePrivateKeyEncryption: true
   };
 }

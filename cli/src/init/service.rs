@@ -61,15 +61,16 @@ use crate::{
                 MESSAGING_INTERFACES_VERSION, MESSAGING_TWILIO_VERSION, MIKRO_ORM_CLI_VERSION,
                 MIKRO_ORM_CORE_VERSION, MIKRO_ORM_DATABASE_VERSION, MIKRO_ORM_MIGRATIONS_VERSION,
                 MIKRO_ORM_SEEDER_VERSION, MLSE_BASE_VERSION, MLSE_INTERFACES_VERSION,
-                OPENTELEMETRY_API_VERSION, OXLINT_TSGOLINT_VERSION, OXLINT_VERSION, PINO_VERSION,
-                PRETTIER_VERSION, PROJECT_BUILD_SCRIPT, PROJECT_DOCS_SCRIPT, PROJECT_SEED_SCRIPT,
-                SQLITE3_VERSION, STRIPE_VERSION, TESTING_VERSION, TSX_VERSION, TYPEBOX_VERSION,
-                TYPEDOC_VERSION, TYPES_EXPRESS_SERVE_STATIC_CORE_VERSION, TYPES_EXPRESS_VERSION,
-                TYPES_JEST_VERSION, TYPES_QS_VERSION, TYPES_UUID_VERSION,
-                TYPESCRIPT_ESLINT_VERSION, UNIVERSAL_SDK_VERSION, UUID_VERSION,
-                UWEBSOCKETS_VERSION, VALIDATOR_VERSION, WORKER_INTERFACES_VERSION,
-                WORKER_REDIS_VERSION, ZOD_VERSION, project_cac_refresh_code_sets_script,
-                project_clean_script, project_dev_local_script, project_dev_local_worker_script,
+                NOBLE_HASHES_VERSION, OPENTELEMETRY_API_VERSION, OXLINT_TSGOLINT_VERSION,
+                OXLINT_VERSION, PINO_VERSION, PRETTIER_VERSION, PROJECT_BUILD_SCRIPT,
+                PROJECT_DOCS_SCRIPT, PROJECT_SEED_SCRIPT, SQLITE3_VERSION, STRIPE_VERSION,
+                TESTING_VERSION, TSX_VERSION, TYPEBOX_VERSION, TYPEDOC_VERSION,
+                TYPES_EXPRESS_SERVE_STATIC_CORE_VERSION, TYPES_EXPRESS_VERSION, TYPES_JEST_VERSION,
+                TYPES_QS_VERSION, TYPES_UUID_VERSION, TYPESCRIPT_ESLINT_VERSION,
+                UNIVERSAL_SDK_VERSION, UUID_VERSION, UWEBSOCKETS_VERSION, VALIDATOR_VERSION,
+                WORKER_INTERFACES_VERSION, WORKER_REDIS_VERSION, ZOD_VERSION,
+                project_cac_refresh_code_sets_script, project_clean_script,
+                project_dev_local_script, project_dev_local_worker_script,
                 project_dev_server_script, project_dev_worker_client_script, project_format_script,
                 project_lint_fix_script, project_lint_script, project_migrate_script,
                 project_mlse_scripts, project_retention_enforce_script,
@@ -458,6 +459,32 @@ fn add_service_to_artifacts(
     Ok(rendered_templates)
 }
 
+/// Dependencies a service needs that have no dedicated `ProjectDependencies`
+/// field.
+fn service_additional_deps(
+    is_mlse: bool,
+    is_better_auth: bool,
+) -> indexmap::IndexMap<String, String> {
+    let mut deps = indexmap::IndexMap::new();
+    // implementation-mlse-base takes the Anthropic SDK as an optional peer;
+    // the mlse app offers LLM_PROVIDER=claude, so it installs the SDK itself
+    if is_mlse {
+        deps.insert(
+            "@anthropic-ai/sdk".to_string(),
+            ANTHROPIC_SDK_VERSION.to_string(),
+        );
+    }
+    // iam-better-auth's fipsCrypto util checks pre-FIPS scrypt password
+    // hashes with @noble/hashes (node:crypto's scrypt is refused in FIPS mode)
+    if is_better_auth {
+        deps.insert(
+            "@noble/hashes".to_string(),
+            NOBLE_HASHES_VERSION.to_string(),
+        );
+    }
+    deps
+}
+
 pub(crate) fn generate_service_package_json(
     manifest_data: &ServiceManifestData,
     base_path: &Path,
@@ -828,17 +855,10 @@ pub(crate) fn generate_service_package_json(
                 },
                 pino: Some(PINO_VERSION.to_string()),
                 ioredis: Some(IOREDIS_VERSION.to_string()),
-                // implementation-mlse-base takes the Anthropic SDK as an
-                // optional peer; the mlse app offers LLM_PROVIDER=claude, so
-                // it installs the SDK itself
-                additional_deps: if manifest_data.is_mlse {
-                    indexmap::IndexMap::from([(
-                        "@anthropic-ai/sdk".to_string(),
-                        ANTHROPIC_SDK_VERSION.to_string(),
-                    )])
-                } else {
-                    indexmap::IndexMap::new()
-                },
+                additional_deps: service_additional_deps(
+                    manifest_data.is_mlse,
+                    manifest_data.is_better_auth,
+                ),
             }
         }),
         dev_dependencies: Some(if let Some(dev_dependencies) = dev_dependencies_override {
@@ -1093,5 +1113,35 @@ impl CliCommand for ServiceCommand {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn better_auth_services_get_noble_hashes() {
+        let deps = service_additional_deps(false, true);
+        assert_eq!(
+            deps.get("@noble/hashes").map(String::as_str),
+            Some(NOBLE_HASHES_VERSION)
+        );
+        assert!(!deps.contains_key("@anthropic-ai/sdk"));
+    }
+
+    #[test]
+    fn mlse_services_get_the_anthropic_sdk() {
+        let deps = service_additional_deps(true, false);
+        assert_eq!(
+            deps.get("@anthropic-ai/sdk").map(String::as_str),
+            Some(ANTHROPIC_SDK_VERSION)
+        );
+        assert!(!deps.contains_key("@noble/hashes"));
+    }
+
+    #[test]
+    fn other_services_get_no_additional_deps() {
+        assert!(service_additional_deps(false, false).is_empty());
     }
 }

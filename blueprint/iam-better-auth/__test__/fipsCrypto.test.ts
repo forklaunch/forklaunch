@@ -21,8 +21,10 @@ afterEach(() => {
   fips.on = false;
 });
 
+const ES384 = { alg: 'ES384' } as unknown as Parameters<typeof jwksOptions>[0];
+
 describe('outside FIPS mode (Better Auth defaults, unchanged)', () => {
-  it('hashes with scrypt and keeps the EdDSA default', async () => {
+  it('hashes with scrypt and signs with the ES384 key config only', async () => {
     expect(isFipsMode()).toBe(false);
     const hash = await hashPassword('correct horse');
     expect(hash).toMatch(/^[0-9a-f]+:[0-9a-f]+$/);
@@ -30,7 +32,7 @@ describe('outside FIPS mode (Better Auth defaults, unchanged)', () => {
       true
     );
     expect(await verifyPassword({ hash, password: 'wrong' })).toBe(false);
-    expect(jwksOptions()).toBeUndefined();
+    expect(jwksOptions(ES384)).toEqual({ keyPairConfig: { alg: 'ES384' } });
   });
 });
 
@@ -63,10 +65,10 @@ describe('in FIPS mode', () => {
     expect(await verifyPassword({ hash, password: 'portable' })).toBe(true);
   });
 
-  it('signs with ES256 and mints a new key over a stored EdDSA one', () => {
+  it('signs with ES384 and mints a new key over a stored EdDSA one', () => {
     fips.on = true;
-    expect(jwksOptions()).toEqual({
-      keyPairConfig: { alg: 'ES256' },
+    expect(jwksOptions(ES384)).toEqual({
+      keyPairConfig: { alg: 'ES384' },
       keyPairConfigs: [{ alg: 'EdDSA' }],
       disablePrivateKeyEncryption: true
     });

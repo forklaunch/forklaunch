@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/interfaces-mlse",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Medical literature search interfaces for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -50,7 +50,7 @@
   },
   "devDependencies": {
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2"
   },
