@@ -1,6 +1,7 @@
 //! Broker-backed, tenant-scoped Kafka delivery. Consumer offsets and retry/dead
 //! letter publications commit together. External application effects remain
 //! at-least-once and must be idempotent. No database lease semantics are implied.
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_core::persistence::TenantContext;
@@ -21,7 +22,6 @@ use rdkafka::{
     producer::{FutureProducer, FutureRecord, Producer},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
@@ -656,6 +656,7 @@ impl KafkaWorker {
         H: JobHandler,
         F: Future<Output = ()> + Send,
     {
+        forklaunch_core::fips::enforce();
         config.validate()?;
         let _drain_on_exit = DrainOnExit(control);
         tokio::pin!(shutdown);

@@ -1,9 +1,9 @@
 use super::PostgresCookieStore;
 use forklaunch_core::auth::oidc::PendingAuthorization;
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[derive(Serialize, Deserialize)]
 struct Envelope {

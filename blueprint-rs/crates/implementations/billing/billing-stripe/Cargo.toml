@@ -8,6 +8,8 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 default = []
 stripe-client = []
 postgres-reconciliation = ["forklaunch-billing-base/postgres"]
@@ -18,13 +20,11 @@ typescript-routing = ["http", "forklaunch-axum/typescript-routing"]
 bound-checkout = ["http", "postgres-identity"]
 
 [dependencies]
-forklaunch-core = { version = "=0.5.1", path = "../../../../../framework-rs/crates/core", features = ["http", "domain", "provider-http", "stripe-webhook", "instance-gateway"] }
+forklaunch-core = { version = "=0.5.1", path = "../../../../../framework-rs/crates/core", features = ["http", "domain", "provider-http", "stripe-webhook", "instance-gateway", "crypto"] }
 forklaunch-billing-base = { version = "=0.5.1", path = "../billing-base" }
 chrono = "0.4"
 forklaunch-billing-interface = { version = "=0.5.1", path = "../../../interfaces/billing-interface" }
 
-hmac = "0.13"
-sha2 = "0.11"
 subtle = "2"
 
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
@@ -41,6 +41,8 @@ form_urlencoded = { version = "1", optional = true }
 tokio = { version = "1", features = ["time"], optional = true }
 
 [dev-dependencies]
+hmac = "0.13"
+sha2 = "0.11"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "io-util"] }
 forklaunch-core = {version = "=0.5.1", path = "../../../../../framework-rs/crates/core", features = ["auth", "encryption", "postgres", "rust-sdk", "codegen", "typescript"] }
