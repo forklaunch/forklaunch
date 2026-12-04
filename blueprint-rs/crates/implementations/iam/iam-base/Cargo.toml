@@ -49,7 +49,8 @@ regex = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
-# ML-DSA-65 session signing (jsonwebtoken has no ML-DSA algorithm).
+# AWS-LC: auth crypto (FIPS module with `fips`) and ML-DSA-65 session
+# signing (jsonwebtoken has no ML-DSA algorithm).
 aws-lc-rs = { version = "1.19", optional = true }
 base16ct = { version = "1", features = ["alloc"] }
 axum = { version = "0.8", optional = true }
@@ -59,7 +60,6 @@ base64 = "0.22"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
 tracing = { version = "0.1", optional = true }
 tower-http = { version = "0.7", features = ["cors"], optional = true }
-aws-lc-rs = { version = "1.19", optional = true }
 percent-encoding = { version = "2", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"], optional = true }
 url = { version = "2", optional = true }

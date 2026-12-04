@@ -952,6 +952,7 @@ mod tests {
                     description: escape_toml_string(kind.description()),
                     crate_module: "test_module".into(),
                     stripe: false,
+                    auth: true,
                     post_quantum_jwt,
                 };
                 let config =
@@ -1089,6 +1090,9 @@ mod tests {
                 crate_module: "iam".into(),
                 stripe: false,
                 auth,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
             };
             let files = module_templates(dir, "iam", BuiltinModule::Iam, &data, true);
             move |relative: &str| {
