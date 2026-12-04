@@ -27,10 +27,29 @@ use futures_util::stream;
 pub trait AgentIdentity {
     /// The verified user id; `None` rejects the request as unauthenticated.
     fn agent_user_id(&self) -> Option<String>;
+    /// The verified tenant (organization) the caller is signed in to, when the
+    /// app has tenants. An approval can only be decided in the tenant it was
+    /// issued in.
+    fn agent_tenant_id(&self) -> Option<String> {
+        None
+    }
 }
 impl AgentIdentity for AuthenticatedSession {
     fn agent_user_id(&self) -> Option<String> {
         Some(self.principal.subject.clone()).filter(|subject| !subject.is_empty())
+    }
+    /// `activeOrganizationId`, else `organizationId`: the claims the
+    /// TypeScript runtime's tenant context reads, in the same order.
+    fn agent_tenant_id(&self) -> Option<String> {
+        ["activeOrganizationId", "organizationId"]
+            .iter()
+            .find_map(|claim| {
+                self.claims
+                    .get(*claim)
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|tenant| !tenant.is_empty())
+            })
+            .map(str::to_owned)
     }
 }
 
@@ -74,10 +93,10 @@ where
             (None, _) => None,
             (Some(_), Some(_)) => return Err(EndpointError::Unauthorized),
         };
-        Ok(AgentContext {
-            inner,
-            caller: AgentCaller::new(user_id).with_authorization(authorization),
-        })
+        let caller = AgentCaller::new(user_id)
+            .with_tenant(inner.agent_tenant_id())
+            .with_authorization(authorization);
+        Ok(AgentContext { inner, caller })
     }
 
     async fn authorize_body(
@@ -105,6 +124,8 @@ fn endpoint_error(error: &AgentError) -> EndpointError {
         400 => EndpointError::InvalidRequest,
         401 => EndpointError::Unauthorized,
         403 => EndpointError::Forbidden,
+        // The approval was already decided; nothing ran again.
+        409 => EndpointError::Conflict,
         429 => EndpointError::TooManyRequests,
         502 => EndpointError::BadGateway,
         _ => EndpointError::Unavailable,
@@ -133,8 +154,9 @@ where
 /// Binds `GET /api/v1/agent/tools`, `POST /api/v1/agent/tasks` and
 /// `POST /api/v1/agent/tasks/stream` with the app's `policy`. The stream route
 /// answers 503 before streaming when the agent has no model; later failures
-/// arrive as `error` events after a 200. `POST /tasks` answers 400 (invalid
-/// task, expired or foreign continuation), 401/403 (policy), 429 (model
+/// arrive as `error` events (with a `code` on approval failures) after a 200.
+/// `POST /tasks` answers 400 (invalid task, expired or foreign continuation),
+/// 401/403 (policy), 409 (the continuation was already used), 429 (model
 /// allowance), 502 (model call failed or interrupted) and 503 (not connected
 /// to AI or a missing setting), matching the TypeScript runtime.
 /// # Errors
@@ -204,4 +226,32 @@ where
                 }
             },
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentIdentity;
+    use crate::session::AuthenticatedSession;
+    use forklaunch_core::auth::Principal;
+    use serde_json::json;
+
+    #[test]
+    fn the_tenant_comes_from_the_same_claims_as_in_typescript() {
+        let session = |claims| AuthenticatedSession::new(Principal::new("user-1"), claims);
+        let tenant = |claims| session(claims).agent_tenant_id();
+        assert_eq!(tenant(json!({})), None);
+        assert_eq!(tenant(json!({"organizationId": ""})), None);
+        assert_eq!(
+            tenant(json!({"organizationId": "org-a"})).as_deref(),
+            Some("org-a")
+        );
+        assert_eq!(
+            tenant(json!({"activeOrganizationId": "org-b", "organizationId": "org-a"})).as_deref(),
+            Some("org-b")
+        );
+        assert_eq!(
+            session(json!({})).agent_user_id().as_deref(),
+            Some("user-1")
+        );
+    }
 }

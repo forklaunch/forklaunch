@@ -230,7 +230,9 @@ fn perform_string_replacements(
         if file.file_name() != "package.json" {
             let file_path = file.path();
             let relative_path_difference = get_relative_path(
-                file_path.parent().context("Ejected source must have a parent directory")?,
+                file_path
+                    .parent()
+                    .context("Ejected source must have a parent directory")?,
                 base_path,
             );
 
@@ -500,6 +502,7 @@ impl CliCommand for EjectCommand {
                 Arg::new("continue")
                     .short('c')
                     .long("continue")
+                    .visible_alias("yes")
                     .help("Continue the eject operation")
                     .action(ArgAction::SetTrue),
             )
@@ -533,6 +536,7 @@ impl CliCommand for EjectCommand {
             let continue_eject = prompt_for_confirmation(
                 &mut line_editor,
                 "This operation is irreversible. Do you want to continue? (y/N) ",
+                "--yes",
             )?;
 
             if !continue_eject {

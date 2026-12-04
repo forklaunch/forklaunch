@@ -4,6 +4,9 @@
 use crate::error::Result;
 use forklaunch_axum::module_auth::HmacJwksAuth;
 use forklaunch_core::auth::jwt::{RemoteJwks, RemoteJwksConfig};
+{{#post_quantum_jwt}}
+use forklaunch_core::auth::jwt::PqAlgorithm;
+{{/post_quantum_jwt}}
 use forklaunch_core::config;
 use jsonwebtoken::{Algorithm, Validation};
 
@@ -57,6 +60,12 @@ impl ServiceConfig {
             validation.validate_aud = true;
             validation.set_audience(&[audience]);
         }
-        Ok(HmacJwksAuth::new(self.hmac_secret.clone().into_bytes(), jwks, validation)?)
+        let auth = HmacJwksAuth::new(self.hmac_secret.clone().into_bytes(), jwks, validation)?;
+{{#post_quantum_jwt}}
+        // ML-DSA-65 (post-quantum, RFC 9964) session tokens from AKP keys in
+        // the IAM JWKS, explicitly allowed next to the classical list above.
+        let auth = auth.with_post_quantum_algorithms([PqAlgorithm::MlDsa65]);
+{{/post_quantum_jwt}}
+        Ok(auth)
     }
 }

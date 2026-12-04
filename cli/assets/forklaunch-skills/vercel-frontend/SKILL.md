@@ -513,9 +513,8 @@ curl -s -i -X POST https://<ui-or-iam-origin>/api/auth/sign-in/email \
   -d '{"email":"...","password":"..."}' | grep -i set-cookie
 # A or B -> SameSite=Lax   |   C -> SameSite=None; Secure
 
-# 6. drive the real UI (gstack)
-$B goto https://<ui>.vercel.app
-$B console --errors     # CORS failures show up here, not in the network status code
+# 6. drive the real UI: open https://<ui>.vercel.app in a browser, sign in, and read the
+#    devtools console. CORS failures show up there, not in the network status code.
 ```
 
 ## Related

@@ -14,7 +14,10 @@ use crate::{
     CliCommand,
     constants::get_platform_management_api_url,
     core::{
-        ast::infrastructure::compliance::{scan_all_compliance, scan_entity_compliance},
+        ast::infrastructure::compliance::{
+            EntityKey, FieldClassificationsByEntity, RetentionByEntity, scan_all_compliance,
+            scan_entity_compliance,
+        },
         command::command,
         hmac::AuthMode,
         http_client::post_with_auth,
@@ -121,50 +124,9 @@ impl CliCommand for AuditCommand {
         // tag it was given.
         let module_ctx = scan_module_encryption_context(&modules_path_buf);
 
-        let mut entity_names: std::collections::BTreeSet<String> =
-            std::collections::BTreeSet::new();
-        entity_names.extend(field_classifications.keys().cloned());
-        entity_names.extend(retention_policies.keys().cloned());
-
-        let entities: Vec<EntityReport> = entity_names
-            .into_iter()
-            .map(|name| {
-                let mut field_reports: Vec<FieldReport> = field_classifications
-                    .get(&name)
-                    .map(|fields| {
-                        fields
-                            .iter()
-                            .map(|(field_name, classification)| {
-                                // All three classified levels encrypt (the framework's
-                                // `wrapClassified` applies EncryptedType to pii/phi/pci
-                                // alike) — but only if the owning module registered an
-                                // encryptor.
-                                let encrypts = classification_encrypts(classification);
-                                let protected = encrypts && module_ctx.entity_is_protected(&name);
-                                FieldReport {
-                                    name: field_name.clone(),
-                                    compliance: classification.clone(),
-                                    encrypted: protected,
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // `field_classifications` is a HashMap, so its fields iterate in a non-deterministic
-                // order — sort by name so the report (and `--json`) is byte-stable for the same code.
-                field_reports.sort_by(|a, b| a.name.cmp(&b.name));
-                let retention = retention_policies.get(&name).map(|r| RetentionReport {
-                    duration: r.duration.clone(),
-                    action: r.action.clone(),
-                });
-                EntityReport {
-                    module: module_ctx.entity_module.get(&name).cloned(),
-                    name,
-                    fields: field_reports,
-                    retention,
-                }
-            })
-            .collect();
+        let mut entities =
+            build_entity_reports(&field_classifications, &retention_policies, &module_ctx);
+        entities.extend(super::rust_artifact::entity_reports(&rust_declarations));
 
         // Every route, read from the source: each contract's access level and auth, plus routes
         // registered outside the framework. Exported OpenAPI specs are the fallback for apps
@@ -240,7 +202,9 @@ impl CliCommand for AuditCommand {
         // The same deterministic scan `compliance audit-tenancy` runs. Best
         // effort: a report that cannot scan is still worth sending, it just
         // carries no tenancy signal rather than a falsely clean one.
-        let tenancy = match super::tenancy::audit_tenancy(&modules_path_buf) {
+        let tenancy = match super::tenancy::TenancySeverities::from_manifest(Some(&compliance))
+            .and_then(|severities| super::tenancy::audit_tenancy(&modules_path_buf, &severities))
+        {
             Ok(report) => {
                 let findings: Vec<TenancySummaryFinding> = report
                     .findings
@@ -1039,6 +1003,76 @@ fn format_key(key: &str) -> String {
     result
 }
 
+/// Every entity's classified fields (and whether the owning module really
+/// encrypts them) and its retention rule. Shared by `compliance audit` and by
+/// `release create`, which attaches it to the release as the field inventory
+/// the platform's compliance documents describe.
+fn build_entity_reports(
+    field_classifications: &FieldClassificationsByEntity,
+    retention_policies: &RetentionByEntity,
+    module_ctx: &ModuleEncryptionContext,
+) -> Vec<EntityReport> {
+    // Keyed by (module, entity): two modules that each declare a `Patient`
+    // are two tables, and both belong in the report.
+    let mut entity_keys: std::collections::BTreeSet<EntityKey> = std::collections::BTreeSet::new();
+    entity_keys.extend(field_classifications.keys().cloned());
+    entity_keys.extend(retention_policies.keys().cloned());
+
+    entity_keys
+        .into_iter()
+        .map(|key| {
+            let module_protected = module_ctx.module_is_protected(&key.module);
+            let mut field_reports: Vec<FieldReport> = field_classifications
+                .get(&key)
+                .map(|fields| {
+                    fields
+                        .iter()
+                        .map(|(field_name, classification)| {
+                            // All three classified levels encrypt (the framework's
+                            // `wrapClassified` applies EncryptedType to pii/phi/pci
+                            // alike) — but only if the owning module registered an
+                            // encryptor.
+                            let encrypts = classification_encrypts(classification);
+                            let protected = encrypts && module_protected;
+                            FieldReport {
+                                name: field_name.clone(),
+                                compliance: classification.clone(),
+                                encrypted: protected,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // `field_classifications` is a HashMap, so its fields iterate in a non-deterministic
+            // order — sort by name so the report (and `--json`) is byte-stable for the same code.
+            field_reports.sort_by(|a, b| a.name.cmp(&b.name));
+            let retention = retention_policies.get(&key).map(|r| RetentionReport {
+                duration: r.duration.clone(),
+                action: r.action.clone(),
+                from: r.from.clone(),
+            });
+            EntityReport {
+                module: Some(key.module),
+                name: key.entity,
+                fields: field_reports,
+                retention,
+            }
+        })
+        .collect()
+}
+
+/// Scan an application's modules for its field inventory (see
+/// `build_entity_reports`).
+pub(crate) fn scan_field_inventory(modules_path: &Path) -> Result<Vec<EntityReport>> {
+    let (field_classifications, retention_policies) = scan_all_compliance(modules_path)?;
+    let module_ctx = scan_module_encryption_context(modules_path);
+    Ok(build_entity_reports(
+        &field_classifications,
+        &retention_policies,
+        &module_ctx,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Report types
 // ---------------------------------------------------------------------------
@@ -1127,8 +1161,6 @@ fn classification_encrypts(classification: &str) -> bool {
 /// registers a `FieldEncryptor`.
 #[derive(Default)]
 struct ModuleEncryptionContext {
-    /// entity name -> owning module name
-    entity_module: HashMap<String, String>,
     /// module name -> registers a FieldEncryptor
     module_registers_encryptor: HashMap<String, bool>,
     /// module name -> number of classified (pii/phi/pci) fields it declares
@@ -1136,13 +1168,12 @@ struct ModuleEncryptionContext {
 }
 
 impl ModuleEncryptionContext {
-    /// True when the entity's module wires an encryptor. Unknown ownership is
-    /// treated as unprotected: claiming protection we cannot prove is the
-    /// failure mode that made this report untrustworthy in the first place.
-    fn entity_is_protected(&self, entity: &str) -> bool {
-        self.entity_module
-            .get(entity)
-            .and_then(|m| self.module_registers_encryptor.get(m))
+    /// True when the module wires an encryptor. An unknown module is treated
+    /// as unprotected: claiming protection we cannot prove is the failure mode
+    /// that made this report untrustworthy in the first place.
+    fn module_is_protected(&self, module: &str) -> bool {
+        self.module_registers_encryptor
+            .get(module)
             .copied()
             .unwrap_or(false)
     }
@@ -1167,8 +1198,8 @@ impl ModuleEncryptionContext {
     }
 }
 
-/// Detect, per module, which entities it owns and whether it registers a
-/// FieldEncryptor. Registration is looked for in the module's mikro-orm config
+/// Detect, per module, whether it registers a FieldEncryptor and how many
+/// classified fields it declares. Registration is looked for in the module's mikro-orm config
 /// and its DI registrations — the two places the platform wires one.
 fn scan_module_encryption_context(modules_path: &Path) -> ModuleEncryptionContext {
     let mut ctx = ModuleEncryptionContext::default();
@@ -1209,8 +1240,6 @@ fn scan_module_encryption_context(modules_path: &Path) -> ModuleEncryptionContex
             *ctx.module_classified_fields
                 .entry(module_name.clone())
                 .or_insert(0) += classified;
-            ctx.entity_module
-                .insert(entity.entity_name.clone(), module_name.clone());
         }
     }
 
@@ -1228,32 +1257,64 @@ struct ModuleReport {
     classified_field_count: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EntityReport {
+pub(crate) struct EntityReport {
     name: String,
     /// Module that declares this entity — lets a consumer attribute an
     /// unprotected field to the module whose wiring caused it.
     #[serde(skip_serializing_if = "Option::is_none")]
     module: Option<String>,
-    fields: Vec<FieldReport>,
+    pub(crate) fields: Vec<FieldReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retention: Option<RetentionReport>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RetentionReport {
+pub(crate) struct RetentionReport {
     duration: String,
     action: String,
+    /// The date the duration counts from, when it is not `createdAt` (e.g.
+    /// `deletedAt`: kept while active, removed after closing). Omitted for the
+    /// default, so reports for createdAt policies are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct FieldReport {
+pub(crate) struct FieldReport {
     name: String,
     compliance: String,
     encrypted: bool,
+}
+
+impl EntityReport {
+    /// An entity read from a Rust crate's exported declarations, which carry
+    /// no retention rule.
+    pub(crate) fn declared(name: String, module: String, fields: Vec<FieldReport>) -> Self {
+        Self {
+            name,
+            module: Some(module),
+            fields,
+            retention: None,
+        }
+    }
+}
+
+impl FieldReport {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn declared(name: String, compliance: String, encrypted: bool) -> Self {
+        Self {
+            name,
+            compliance,
+            encrypted,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -1487,5 +1548,65 @@ mod dimension_score_tests {
         assert_eq!(js_round(-0.5), 0.0);
         assert_eq!(js_round(2.5), 3.0);
         assert_eq!(js_round(-2.5), -2.0);
+    }
+}
+
+#[cfg(test)]
+mod retention_from_tests {
+    use std::fs::{create_dir_all, write};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// An entity that keeps rows while active and removes them after closing
+    /// (`retention.from`) declares retention: the field inventory carries the
+    /// policy, which is what the report card's `audit-entity-without-retention`
+    /// check reads, so the entity no longer counts as having none.
+    #[test]
+    fn inventory_reports_retention_counted_from_another_field() {
+        let temp = TempDir::new().unwrap();
+        let entities = temp.path().join("iam").join("persistence").join("entities");
+        create_dir_all(&entities).unwrap();
+        write(
+            entities.join("user.entity.ts"),
+            r#"
+            export const User = defineComplianceEntity({
+                name: 'User',
+                retention: { duration: RetentionDuration.days(30), action: 'delete', from: 'deletedAt' },
+                properties: {
+                    ...sqlBaseProperties,
+                    email: fp.string().unique().compliance('pii'),
+                    deletedAt: fp.datetime().nullable().compliance('none')
+                }
+            });
+            export const Session = defineComplianceEntity({
+                name: 'Session',
+                retention: { duration: 'P90D', action: 'delete' },
+                properties: { ...sqlBaseProperties, ip: fp.string().compliance('pii') }
+            });
+            "#,
+        )
+        .unwrap();
+
+        let inventory = scan_field_inventory(temp.path()).unwrap();
+        let json = serde_json::to_value(&inventory).unwrap();
+        let by_name = |name: &str| {
+            json.as_array()
+                .unwrap()
+                .iter()
+                .find(|entity| entity["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            by_name("User")["retention"],
+            serde_json::json!({ "duration": "P30D", "action": "delete", "from": "deletedAt" })
+        );
+        // The default (createdAt) policy serializes exactly as before.
+        assert_eq!(
+            by_name("Session")["retention"],
+            serde_json::json!({ "duration": "P90D", "action": "delete" })
+        );
     }
 }

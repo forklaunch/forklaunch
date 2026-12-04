@@ -183,6 +183,7 @@ fn print_config(stdout: &mut StandardStream, detail: &ResourceDetailResponse) ->
     print_field!("message_retention_seconds:", cfg.message_retention_seconds);
     print_field!("port:", cfg.port);
     print_field!("multi_az:", cfg.multi_az);
+    print_field!("backup_retention_period:", cfg.backup_retention_period);
     print_field!("node_type:", cfg.node_type);
     print_field!("broker_node_type:", cfg.broker_node_type);
     print_field!("kafka_version:", cfg.kafka_version);
@@ -241,7 +242,12 @@ mod tests {
         assert!(
             status_cmd()
                 .try_get_matches_from([
-                    "status", "svc:database", "-e", "dev", "--metrics", "--config"
+                    "status",
+                    "svc:database",
+                    "-e",
+                    "dev",
+                    "--metrics",
+                    "--config"
                 ])
                 .is_err()
         );
@@ -262,7 +268,10 @@ mod tests {
         }"#;
         let series: MetricSeries = serde_json::from_str(json).unwrap();
         assert_eq!(series.values.last(), Some(&15.7));
-        assert_eq!(series.timestamps.last().map(String::as_str), Some("2024-01-15T10:05:00Z"));
+        assert_eq!(
+            series.timestamps.last().map(String::as_str),
+            Some("2024-01-15T10:05:00Z")
+        );
     }
 
     #[test]

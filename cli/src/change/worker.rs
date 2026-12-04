@@ -299,7 +299,9 @@ fn change_type(
                 project_package_json,
                 &manifest_data.runtime.parse()?,
                 true,
-            );
+                base_path,
+                rendered_templates_cache,
+            )?;
 
             rendered_templates_cache.insert(
                 base_path.join("mikro-orm.config.ts").to_string_lossy(),
@@ -694,7 +696,9 @@ impl CliCommand for WorkerCommand {
             if let Some(name) = name
                 && !validate_name(name)
             {
-                anyhow::bail!("Worker name cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Worker name must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             let to_kind = match matches.get_one::<String>("to").map(String::as_str) {
                 Some("service") => Some(RustProjectKind::Service),
@@ -832,7 +836,8 @@ impl CliCommand for WorkerCommand {
                         path: worker_base_path.parent().unwrap().join("package.json"),
                         content: serde_json::to_string_pretty(&application_package_json_to_write)?,
                         context: None,
-                    }.preserving_json_layout(),
+                    }
+                    .preserving_json_layout(),
                 );
 
                 rendered_templates_cache.insert(
@@ -844,7 +849,8 @@ impl CliCommand for WorkerCommand {
                         path: worker_base_path.join("package.json"),
                         content: serde_json::to_string_pretty(&project_package_json_to_write)?,
                         context: None,
-                    }.preserving_json_layout(),
+                    }
+                    .preserving_json_layout(),
                 );
 
                 let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache
@@ -861,6 +867,10 @@ impl CliCommand for WorkerCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "type", "description"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -887,7 +897,7 @@ impl CliCommand for WorkerCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Worker name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Worker name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -1020,9 +1030,19 @@ impl CliCommand for WorkerCommand {
         }
 
         if let Some(name) = name {
-            let old = worker_base_path.file_name().and_then(|name| name.to_str()).context("Invalid project directory")?;
+            let old = worker_base_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid project directory")?;
             if crate::sdk::typescript_build::preflight_lifecycle(&app_root_path, old)? {
-                anyhow::ensure!(old == name || !crate::sdk::typescript_build::has_contract_build(&app_root_path, &name)?, "Destination contract hook already exists");
+                anyhow::ensure!(
+                    old == name
+                        || !crate::sdk::typescript_build::has_contract_build(
+                            &app_root_path,
+                            &name
+                        )?,
+                    "Destination contract hook already exists"
+                );
             }
             move_templates.push(change_name(
                 &worker_base_path,
@@ -1062,7 +1082,8 @@ impl CliCommand for WorkerCommand {
                 path: application_package_json_path.into(),
                 content: serde_json::to_string_pretty(&application_package_json_to_write)?,
                 context: None,
-            }.preserving_json_layout(),
+            }
+            .preserving_json_layout(),
         );
 
         rendered_templates_cache.insert(
@@ -1074,7 +1095,8 @@ impl CliCommand for WorkerCommand {
                 path: project_package_json_path.into(),
                 content: serde_json::to_string_pretty(&project_json_to_write)?,
                 context: None,
-            }.preserving_json_layout(),
+            }
+            .preserving_json_layout(),
         );
 
         let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache
@@ -1088,7 +1110,10 @@ impl CliCommand for WorkerCommand {
         move_template_files(&move_templates, dryrun, &mut stdout)?;
 
         if !dryrun {
-            let old = worker_base_path.file_name().and_then(|name| name.to_str()).context("Invalid project directory")?;
+            let old = worker_base_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid project directory")?;
             // Image planning reads the workspace members, so move the SDK
             // member before the hook rename refreshes the images.
             crate::init::rust_project::rename_typescript_sdk_member(
@@ -1096,7 +1121,11 @@ impl CliCommand for WorkerCommand {
                 &worker_base_path,
                 &worker_base_path.with_file_name(&manifest_data.worker_name),
             )?;
-            crate::sdk::typescript_build::rename_hook(&app_root_path, old, &manifest_data.worker_name)?;
+            crate::sdk::typescript_build::rename_hook(
+                &app_root_path,
+                old,
+                &manifest_data.worker_name,
+            )?;
             crate::init::rust_project::refresh_mixed_images(&app_root_path)?;
             log_ok!(stdout, "{} changed successfully!", &manifest_data.app_name);
             format_code(&worker_base_path, &manifest_data.runtime.parse()?);
@@ -1179,7 +1208,11 @@ type = "bullmq"
         let tmp = TempDir::new().unwrap();
         let base = tmp.path();
 
-        write(base.join("registrations.ts"), BULLMQ_WORKER_REGISTRATIONS_TS).unwrap();
+        write(
+            base.join("registrations.ts"),
+            BULLMQ_WORKER_REGISTRATIONS_TS,
+        )
+        .unwrap();
         write(base.join(".env.local"), "").unwrap();
 
         let raw: WorkerManifestData = toml::from_str(BULLMQ_WORKER_MANIFEST_TOML).unwrap();

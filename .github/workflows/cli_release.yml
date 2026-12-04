@@ -227,7 +227,7 @@ jobs:
           fetch-depth: 0
       
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '25'
           registry-url: 'https://registry.npmjs.org'
@@ -245,6 +245,31 @@ jobs:
         run: |
           cargo install cargo-edit
           cargo set-version ${{ needs.resolve_version.outputs.version }}
+
+      # The installer and `npx forklaunch@<version>` refuse a downloaded binary
+      # unless its sha256 is listed here, so the digests ship inside the npm
+      # package (covered by npm's own integrity check) and come from the very
+      # artifacts the upload-assets job publishes.
+      - name: Download release binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Record release binary checksums
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path"), crypto = require("crypto");
+            const out = {};
+            for (const dir of fs.readdirSync("artifacts")) {
+              for (const name of fs.readdirSync(path.join("artifacts", dir))) {
+                if (!name.startsWith("forklaunch-")) continue;
+                out[name] = crypto.createHash("sha256").update(fs.readFileSync(path.join("artifacts", dir, name))).digest("hex");
+              }
+            }
+            if (Object.keys(out).length < 5) throw new Error("expected 5 release binaries, found " + Object.keys(out).length);
+            fs.writeFileSync("cli/scripts/checksums.json", JSON.stringify(out, null, 2) + "\n");
+            console.log(out);
+          '
 
       - name: Publish to npm
         working-directory: cli

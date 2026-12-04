@@ -1,4 +1,6 @@
 #![cfg(feature = "http")]
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{Json, Router, extract::Form, http::HeaderMap, routing::post};
 use forklaunch_axum::module_auth::HmacJwksAuth;
 use forklaunch_billing_base::services::{BaseBillingService, postgres::PostgresBillingStore};
@@ -69,10 +71,19 @@ async fn value(response: reqwest::Response) -> Value {
     );
     response.json().await.unwrap()
 }
-async fn rpc(client: &Client, base: &str, method: &str, params: Value) -> Value {
+/// One MCP request. `authorization` is the credential on the MCP request
+/// itself, which is the only place a tool's route takes its credential from.
+async fn rpc(
+    client: &Client,
+    base: &str,
+    authorization: &str,
+    method: &str,
+    params: Value,
+) -> Value {
     let response = client
         .post(format!("{base}/mcp"))
         .header("accept", "application/json, text/event-stream")
+        .header("authorization", authorization)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
@@ -170,7 +181,7 @@ async fn persistent_billing_http_mcp_and_provider_startup() {
             router.registry().routes().len(),
             if stripe { 35 } else { 33 }
         );
-        let (base, stop, task) = serve(router.into_router_with_default_mcp().unwrap()).await;
+        let (base, stop, task) = serve(hmac_mcp::mount(router)).await;
         assert_eq!(
             client
                 .get(format!("{base}/health"))
@@ -232,25 +243,53 @@ async fn persistent_billing_http_mcp_and_provider_startup() {
             value(call(&client, &base, Method::GET, &format!("/plan/{id}"), None).await).await["id"],
             id
         );
-        let initialized=rpc(&client,&base,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})).await;
+        let initialized=rpc(&client,&base,&sign("POST","/mcp",None),"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})).await;
         assert_eq!(initialized["result"]["serverInfo"]["name"], "billing");
         assert_eq!(
-            rpc(&client, &base, "tools/list", json!({})).await["result"]["tools"]
+            rpc(
+                &client,
+                &base,
+                &sign("POST", "/mcp", None),
+                "tools/list",
+                json!({})
+            )
+            .await["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
             if stripe { 35 } else { 33 }
         );
-        let tool=rpc(&client,&base,"tools/call",json!({"name":"listPlans","arguments":{"query":{"ids":[id]},"headers":{"authorization":sign("GET","/plan",None)}}})).await;
+        let tool = rpc(
+            &client,
+            &base,
+            &sign("GET", "/plan", None),
+            "tools/call",
+            json!({"name":"listPlans","arguments":{"query":{"ids":[id]}}}),
+        )
+        .await;
         assert_ne!(tool["result"]["isError"], true);
         let output: Value =
             serde_json::from_str(tool["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(output[0]["id"], id);
+        // No credential on the MCP request: the endpoint itself refuses it.
+        let refused = client
+            .post(format!("{base}/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"listPlans","arguments":{}}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 401);
+        assert_eq!(refused.headers()["www-authenticate"], "Bearer");
+        // A credential passed as a tool argument is ignored. The request's own
+        // credential is signed for another route, so the route refuses the call
+        // even though the argument carries a signature that would be valid.
         let tool = rpc(
             &client,
             &base,
+            &sign("GET", "/mcp", None),
             "tools/call",
-            json!({"name":"listPlans","arguments":{}}),
+            json!({"name":"listPlans","arguments":{"headers":{"authorization":sign("GET","/plan",None)}}}),
         )
         .await;
         assert_eq!(tool["result"]["isError"], true);

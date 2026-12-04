@@ -79,6 +79,10 @@ impl CliCommand for StopCommand {
         let detail = fetch_resource_detail(&resolved.id)?;
 
         if !skip_confirm {
+            crate::core::interactive::require_interactive(
+                "--yes",
+                &format!("Stop {}?", detail.name),
+            )?;
             let confirmed = Confirm::with_theme(&ColorfulTheme::default())
                 .with_prompt(format!(
                     "Stop {} ({})? This may cause downtime for anything depending on it.",

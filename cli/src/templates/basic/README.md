@@ -293,6 +293,7 @@ If you encounter issues:
 2. Rebuild the project: `{{#is_node}}pnpm{{/is_node}}{{#is_bun}}bun run{{/is_bun}} build`
 3. Check Docker services: `docker-compose ps`
 4. Review logs: `docker-compose logs -f`
+5. If a build or pull fails with `403 Forbidden`, `denied` or `unauthorized` for `public.ecr.aws`, Docker has an expired login for public.ecr.aws. The base images are public, so run `docker logout public.ecr.aws` and try again.
 
 
 More information can be found in [ForkLaunch documentation](https://forklaunch.com/docs).

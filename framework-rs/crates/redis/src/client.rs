@@ -190,6 +190,31 @@ impl RedisTtlCache {
         pipeline.query(&mut self.connection).map_err(backend_error)
     }
 
+    /// Writes `key` only if it is absent, as one atomic step
+    /// (`SET key value NX PX ttl`), and answers whether this call wrote it:
+    /// `true` for the first writer, `false` while the key exists. The native
+    /// twin of the TypeScript `putRecordIfAbsent`, for single-use claims.
+    /// # Errors
+    /// Rejects invalid keys, non-positive/overflowing TTLs and backend failures.
+    pub fn put_if_absent(
+        &mut self,
+        key: &str,
+        value: &[u8],
+        ttl: Duration,
+    ) -> FrameworkResult<bool> {
+        let key = normalize_key(key)?;
+        let ttl = ttl_millis(ttl)?;
+        let written: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg(value)
+            .arg("NX")
+            .arg("PX")
+            .arg(ttl)
+            .query(&mut self.connection)
+            .map_err(backend_error)?;
+        Ok(written.is_some())
+    }
+
     /// Lists live keys with a literal prefix, using SCAN instead of blocking KEYS.
     ///
     /// # Errors

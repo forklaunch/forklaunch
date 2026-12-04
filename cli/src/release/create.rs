@@ -121,7 +121,7 @@ use std::{thread::sleep, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgMatches, Command};
-use dialoguer::{Confirm, Select, theme::ColorfulTheme};
+use dialoguer::{Select, theme::ColorfulTheme};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use termcolor::{Color, ColorChoice, StandardStream, WriteColor};
@@ -132,7 +132,7 @@ use super::{
     manifest_generator::{
         EnvironmentVariableComponent, EnvironmentVariableComponentProperty,
         EnvironmentVariableComponentType, EnvironmentVariableRequirement, EnvironmentVariableScope,
-        ReleaseManifest, generate_release_manifest,
+        ReleaseManifest, generate_release_manifest, release_build_files,
     },
 };
 use crate::{
@@ -190,6 +190,34 @@ struct CreateReleaseRequest {
     /// webhook already matched the push to an env via the branch matrix).
     #[serde(rename = "targetEnvironment", skip_serializing_if = "Option::is_none")]
     target_environment: Option<String>,
+    /// The release's regulated fields (classification, real encryption,
+    /// retention), scanned from this release's source. The platform's
+    /// compliance documents describe the release deployed to each environment
+    /// from this, so the inventory always matches the code that is running.
+    #[serde(rename = "fieldInventory", skip_serializing_if = "Option::is_none")]
+    field_inventory: Option<FieldInventory>,
+}
+
+use crate::compliance::scan::FieldInventory;
+
+/// Scan the release's source for its field inventory. Never fails the release:
+/// a scan error is reported and the release goes out without an inventory.
+fn scan_release_field_inventory(
+    modules_path: &std::path::Path,
+    rust: &crate::compliance::rust_artifact::RustDeclarations,
+    stdout: &mut termcolor::StandardStream,
+) -> Result<Option<FieldInventory>> {
+    match crate::compliance::scan::scan_field_inventory(modules_path, rust) {
+        Ok(inventory) => Ok(Some(inventory)),
+        Err(e) => {
+            log_warn!(
+                stdout,
+                "Could not scan regulated fields for the compliance inventory: {}",
+                e
+            );
+            Ok(None)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -282,10 +310,11 @@ impl CliCommand for CreateCommand {
         let application_id = if let Some(id) = matches.get_one::<uuid::Uuid>("application-id") {
             let token = crate::core::validate::require_auth()?;
             let id = id.to_string();
-            if matches.get_one::<String>("prebuilt-openapi").is_some() && manifest
-                .platform_application_id
-                .as_ref()
-                .is_some_and(|saved| saved != &id)
+            if matches.get_one::<String>("prebuilt-openapi").is_some()
+                && manifest
+                    .platform_application_id
+                    .as_ref()
+                    .is_some_and(|saved| saved != &id)
             {
                 bail!("The selected application differs from the integrated application");
             }
@@ -395,6 +424,14 @@ impl CliCommand for CreateCommand {
         // Determine release mode: local (default) or git
         let local_mode = match resolve_release_mode(flag_local, flag_git, auto_yes) {
             Some(mode) => mode,
+            // Nobody to ask: local is the documented default.
+            None if !crate::core::interactive::is_interactive() => {
+                log_info!(
+                    stdout,
+                    "No terminal to ask: packaging locally (pass --git to release from git)"
+                );
+                true
+            }
             None => {
                 let options = [
                     "Package locally (upload code directly)",
@@ -461,10 +498,9 @@ impl CliCommand for CreateCommand {
             );
 
             if !auto_yes {
-                let confirmed = Confirm::with_theme(&ColorfulTheme::default())
-                    .with_prompt("Continue?")
-                    .default(true)
-                    .interact()?;
+                // Releasing the checked-out commit changes nothing locally;
+                // without a person it goes ahead, as `--yes` would.
+                let confirmed = crate::core::interactive::confirm("Continue?", true)?;
 
                 if !confirmed {
                     bail!("Release cancelled by user");
@@ -794,7 +830,20 @@ impl CliCommand for CreateCommand {
                 // Other Pulumi-injected vars get empty values — Pulumi fills at deploy time.
                 // `${X:-default}` is optional with its default; `${X:?why}` is required.
                 let (value, optional) = compose_interpolation(&value);
-                let value = &value;
+                // The Rust framework reads these itself and runs without them,
+                // so a person is never asked for one. Their Compose values are
+                // local addresses or local names and do not travel.
+                let framework_optional = is_framework_optional_var(&key);
+                let optional = if framework_optional {
+                    Some(true)
+                } else {
+                    optional
+                };
+                let value = &if framework_optional {
+                    String::new()
+                } else {
+                    value
+                };
                 let effective_value = if key.eq_ignore_ascii_case("DB_NAME") {
                     if let Some(ref sid) = scope_id {
                         let base = sid
@@ -1111,13 +1160,29 @@ impl CliCommand for CreateCommand {
 
             let tarball_path = app_root.join(".forklaunch").join("release-code.tar.gz");
             let release_source_path = release_code_source_path(&app_root, &modules_path, &manifest);
-            super::s3_upload::create_app_tarball(&app_root, &release_source_path, &tarball_path)?;
+            // The Dockerfiles the image build uses, which for a scaffolded
+            // TypeScript app sit at the app root, outside release_source_path.
+            let build_files = release_build_files(&app_root, &manifest);
+            super::s3_upload::create_app_tarball(
+                &app_root,
+                &release_source_path,
+                &build_files,
+                &tarball_path,
+            )?;
 
             log_ok!(stdout, "Tarball created");
 
-            // Get presigned upload URL from platform
-            let upload_response =
-                super::s3_upload::get_presigned_upload_url(&application_id, version, &auth_mode)?;
+            let tarball_bytes = fs::metadata(&tarball_path)
+                .with_context(|| format!("Failed to read size of {:?}", tarball_path))?
+                .len();
+
+            // Get presigned upload URL from platform, signed for this size
+            let upload_response = super::s3_upload::get_presigned_upload_url(
+                &application_id,
+                version,
+                tarball_bytes,
+                &auth_mode,
+            )?;
 
             log_ok!(stdout, "Got upload URL from platform");
 
@@ -1134,22 +1199,34 @@ impl CliCommand for CreateCommand {
 
         // Upload OpenAPI specs to S3 (skip for dry-run, specs stay inline)
         let openapi_s3_keys: HashMap<String, String> = if !dry_run && !openapi_specs.is_empty() {
-            let service_names: Vec<String> = openapi_specs.keys().cloned().collect();
+            // Wrap each spec as { "v1": specObject } to match the expected
+            // Record<string, OpenAPIObject> shape, and serialize it up front:
+            // each upload URL is signed for the size of these exact bytes.
+            let mut spec_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+            for (service_name, spec_value) in &openapi_specs {
+                let wrapped_spec = serde_json::json!({ "v1": spec_value });
+                spec_bytes.insert(
+                    service_name.clone(),
+                    super::s3_upload::json_upload_bytes(&wrapped_spec)?,
+                );
+            }
+            let content_lengths: HashMap<String, usize> = spec_bytes
+                .iter()
+                .map(|(name, bytes)| (name.clone(), bytes.len()))
+                .collect();
 
             let upload_urls = super::s3_upload::get_openapi_upload_urls(
                 &application_id,
                 version,
-                &service_names,
+                &content_lengths,
                 &auth_mode,
             )?;
 
             let mut s3_keys = HashMap::new();
-            for (service_name, spec_value) in &openapi_specs {
-                if let Some(entry) = upload_urls.get(service_name) {
-                    // Wrap the spec as { "v1": specObject } to match the expected Record<string, OpenAPIObject> shape
-                    let wrapped_spec = serde_json::json!({ "v1": spec_value });
-                    super::s3_upload::upload_json_to_s3(&wrapped_spec, &entry.upload_url)?;
-                    s3_keys.insert(service_name.clone(), entry.s3_key.clone());
+            for (service_name, bytes) in spec_bytes {
+                if let Some(entry) = upload_urls.get(&service_name) {
+                    super::s3_upload::upload_json_to_s3(bytes, &entry.upload_url)?;
+                    s3_keys.insert(service_name, entry.s3_key.clone());
                 }
             }
 
@@ -1223,7 +1300,22 @@ impl CliCommand for CreateCommand {
                 manifest_json.len()
             );
 
-            upload_release(&application_id, release_manifest, &auth_mode)?;
+            let rust_declarations = crate::compliance::rust_artifact::scan(
+                &app_root,
+                &manifest.modules_path,
+                &manifest.projects,
+            );
+            let field_inventory = scan_release_field_inventory(
+                &app_root.join(&manifest.modules_path),
+                &rust_declarations,
+                &mut stdout,
+            )?;
+            upload_release(
+                &application_id,
+                release_manifest,
+                field_inventory,
+                &auth_mode,
+            )?;
 
             log_ok!(stdout, "Uploaded release to platform");
         }
@@ -1406,6 +1498,102 @@ fn execute_release_build_steps(
     Ok(())
 }
 
+/// The one-line fix for a corepack too old to run the pinned pnpm.
+const COREPACK_FIX: &str = "npm i -g corepack@latest";
+
+/// The pnpm release a workspace pins in `packageManager` (`pnpm@12.23.0`,
+/// optionally followed by `+sha512.…`), or `None` when it pins none.
+fn pinned_pnpm(package_json: &str) -> Option<String> {
+    let package: Value = serde_json::from_str(package_json).ok()?;
+    let pin = package
+        .get("packageManager")?
+        .as_str()?
+        .strip_prefix("pnpm@")?;
+    let version = pin.split('+').next()?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// Whether `pnpm`'s output is corepack failing to start the pinned release.
+/// Corepack 0.33 (bundled with Node 24.2) looks for `bin/pnpm.cjs`, which
+/// pnpm 12 no longer ships:
+/// `Error: Cannot find module '…/corepack/v1/pnpm/12.23.0/bin/pnpm.cjs'`.
+fn corepack_cannot_run_pnpm(output: &str) -> bool {
+    output.contains("Cannot find module")
+        && output.contains("pnpm")
+        && (output.contains("corepack") || output.contains("pnpm.cjs"))
+}
+
+/// How to run pnpm for this release: the `pnpm` on PATH, or, when that is a
+/// corepack shim too old for the pinned release, `npx -y pnpm@<pin>`.
+#[derive(Debug, PartialEq)]
+enum PnpmLauncher {
+    Path,
+    Npx(String),
+}
+
+impl PnpmLauncher {
+    fn command(&self, args: &[&str]) -> (String, Vec<String>) {
+        match self {
+            PnpmLauncher::Path => (
+                resolve_command("pnpm"),
+                args.iter().map(|a| a.to_string()).collect(),
+            ),
+            PnpmLauncher::Npx(version) => {
+                let mut full = vec!["-y".to_string(), format!("pnpm@{version}")];
+                full.extend(args.iter().map(|a| a.to_string()));
+                (resolve_command("npx"), full)
+            }
+        }
+    }
+}
+
+/// Decide how to run pnpm from what `pnpm --version` printed when it failed
+/// (`None` when it succeeded) and the workspace's pin.
+fn choose_pnpm_launcher(probe_failure: Option<&str>, pin: Option<&str>) -> Result<PnpmLauncher> {
+    match (probe_failure, pin) {
+        (Some(output), Some(version)) if corepack_cannot_run_pnpm(output) => {
+            Ok(PnpmLauncher::Npx(version.to_string()))
+        }
+        (Some(output), None) if corepack_cannot_run_pnpm(output) => bail!(
+            "Corepack cannot start pnpm here. Update it with `{}` and run this again.",
+            COREPACK_FIX
+        ),
+        _ => Ok(PnpmLauncher::Path),
+    }
+}
+
+fn pnpm_launcher(directory: &Path, stdout: &mut StandardStream) -> Result<PnpmLauncher> {
+    let pin = read_to_string(directory.join("package.json"))
+        .ok()
+        .and_then(|package| pinned_pnpm(&package));
+    let probe = ProcessCommand::new(resolve_command("pnpm"))
+        .arg("--version")
+        .current_dir(directory)
+        .output();
+    let failure = match &probe {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )),
+        // No pnpm at all: let the install step report it as before.
+        Err(_) => None,
+    };
+    let launcher = choose_pnpm_launcher(failure.as_deref(), pin.as_deref())?;
+    if let PnpmLauncher::Npx(version) = &launcher {
+        log_warn!(
+            stdout,
+            "Corepack on this machine is too old to run pnpm {} (the version this workspace pins). Running it through `npx -y pnpm@{}` for this release; `{}` fixes it for good.",
+            version,
+            version,
+            COREPACK_FIX
+        );
+        writeln!(stdout)?;
+    }
+    Ok(launcher)
+}
+
 fn install_and_build_for_release(
     app_root: &Path,
     modules_path: &Path,
@@ -1413,24 +1601,45 @@ fn install_and_build_for_release(
     stdout: &mut StandardStream,
 ) -> Result<()> {
     let steps = release_build_steps(app_root, modules_path, manifest)?;
-    execute_release_build_steps(&steps, stdout, |step| {
-        Ok(ProcessCommand::new(resolve_command(step.program))
-            .args(&step.args)
+    let launcher = match steps.iter().find(|step| step.program == "pnpm") {
+        Some(step) => pnpm_launcher(&step.directory, stdout)?,
+        None => PnpmLauncher::Path,
+    };
+    let uses_pnpm = steps.iter().any(|step| step.program == "pnpm");
+    let result = execute_release_build_steps(&steps, stdout, |step| {
+        let (program, args) = if step.program == "pnpm" {
+            launcher.command(&step.args)
+        } else {
+            (
+                resolve_command(step.program),
+                step.args.iter().map(|a| a.to_string()).collect(),
+            )
+        };
+        let status = ProcessCommand::new(&program)
+            .args(&args)
             .current_dir(&step.directory)
             .status()
-            .with_context(|| format!("Failed to run {} {}", step.program, step.args.join(" ")))?
-            .success())
-    })
+            .with_context(|| format!("Failed to run {} {}", step.program, step.args.join(" ")))?;
+        Ok(status.success())
+    });
+    match result {
+        Err(error) if uses_pnpm && launcher == PnpmLauncher::Path => Err(anyhow::anyhow!(
+            "{error}\nIf pnpm stopped with \"Cannot find module …/pnpm.cjs\", corepack is too old for the pnpm this workspace pins: run `{COREPACK_FIX}` and try again."
+        )),
+        other => other,
+    }
 }
 
 fn upload_release(
     application_id: &str,
     manifest: ReleaseManifest,
+    field_inventory: Option<FieldInventory>,
     auth_mode: &AuthMode,
 ) -> Result<()> {
     let request_body = CreateReleaseRequest {
         application_id: application_id.to_string(),
         manifest,
+        field_inventory,
         released_by: None, // TODO: Get from token
         target_environment: std::env::var("FORKLAUNCH_TARGET_ENVIRONMENT")
             .ok()
@@ -1477,7 +1686,10 @@ fn upload_release(
         );
     }
 
-    if let Some(id) = parsed_response.get("id").and_then(serde_json::Value::as_str) {
+    if let Some(id) = parsed_response
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+    {
         let mut stdout = StandardStream::stdout(ColorChoice::Always);
         log_info!(stdout, "Release ID: {}", id);
     }
@@ -1762,7 +1974,9 @@ fn infer_component_details(
     // Development transport policies are booleans, never connection metadata.
     // In particular DATABASE_* must not infer the database-name property, and
     // local compose defaults must not become production passthrough values.
-    if key_upper.ends_with("_ALLOW_PLAINTEXT_DEVELOPMENT") || key_upper.ends_with("_DATABASE_BACKUP") {
+    if key_upper.ends_with("_ALLOW_PLAINTEXT_DEVELOPMENT")
+        || key_upper.ends_with("_DATABASE_BACKUP")
+    {
         return None;
     }
 
@@ -1846,7 +2060,10 @@ fn infer_component_details(
         let (passthrough, optional) = compose_interpolation(value);
         // Compose requirements are not values, and empty optional defaults
         // must remain absent instead of shipping interpolation syntax.
-        if optional == Some(false) || (optional.is_some() && passthrough.is_empty()) || passthrough.contains("${") {
+        if optional == Some(false)
+            || (optional.is_some() && passthrough.is_empty())
+            || passthrough.contains("${")
+        {
             return None;
         }
         let passthrough_value = Some(passthrough);
@@ -2253,20 +2470,43 @@ const CLI_GENERATED_KEY_VARS: &[&str] = &["HMAC_SECRET_KEY", "ENCRYPTION_KEY_HEX
 /// `${X:-d}`/`${X-d}` → (`d`, optional), `${X:?m}`/`${X?m}` → (empty, required).
 /// Any other value is a literal and carries no requirement hint.
 fn compose_interpolation(value: &str) -> (String, Option<bool>) {
-    let Some(inner) = value.strip_prefix("${").and_then(|rest| rest.strip_suffix('}')) else {
+    let Some(inner) = value
+        .strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
         return (value.to_owned(), None);
     };
     let name_end = inner
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .unwrap_or(inner.len());
     let operator = &inner[name_end..];
-    if let Some(default) = operator.strip_prefix(":-").or_else(|| operator.strip_prefix('-')) {
+    if let Some(default) = operator
+        .strip_prefix(":-")
+        .or_else(|| operator.strip_prefix('-'))
+    {
         return (default.to_owned(), Some(true));
     }
     if operator.starts_with(":?") || operator.starts_with('?') {
         return (String::new(), Some(false));
     }
     (value.to_owned(), None)
+}
+
+/// Settings the Rust framework reads on its own and treats as optional: the
+/// service's public address (it falls back to its listener), the MCP host and
+/// origin allow-lists and path, and the session token issuer and audience
+/// (each unenforced when unset; the signature is still checked against the
+/// app's own keys). Compose names them for local development only.
+fn is_framework_optional_var(key: &str) -> bool {
+    matches!(
+        key,
+        "PUBLIC_ORIGIN"
+            | "MCP_ALLOWED_HOSTS"
+            | "MCP_ALLOWED_ORIGINS"
+            | "MCP_PATH"
+            | "JWT_ISSUER"
+            | "JWT_AUDIENCE"
+    )
 }
 
 fn is_cli_generated_key_var(key_upper: &str) -> bool {
@@ -2689,11 +2929,85 @@ fn is_platform_managed_var(var_name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod pnpm_launcher_tests {
+    use super::*;
+
+    /// What `pnpm --version` printed on 2026-12-02 through corepack 0.33
+    /// (Node 24.2) in a workspace pinning pnpm 12.
+    const OLD_COREPACK: &str = "node:internal/modules/cjs/loader:1408\n  throw err;\n  ^\n\nError: Cannot find module '/Users/x/.cache/node/corepack/v1/pnpm/12.23.0/bin/pnpm.cjs'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1405:15)\n";
+
+    #[test]
+    fn reads_the_pin_with_or_without_a_hash() {
+        assert_eq!(
+            pinned_pnpm(r#"{"packageManager":"pnpm@12.23.0"}"#).as_deref(),
+            Some("12.23.0")
+        );
+        assert_eq!(
+            pinned_pnpm(r#"{"packageManager":"pnpm@12.23.0+sha512.abc"}"#).as_deref(),
+            Some("12.23.0")
+        );
+        assert_eq!(pinned_pnpm(r#"{"packageManager":"bun@1.4.5"}"#), None);
+        assert_eq!(pinned_pnpm(r#"{"name":"x"}"#), None);
+    }
+
+    #[test]
+    fn recognises_the_old_corepack_failure_and_nothing_else() {
+        assert!(corepack_cannot_run_pnpm(OLD_COREPACK));
+        assert!(!corepack_cannot_run_pnpm("ERR_PNPM_OUTDATED_LOCKFILE"));
+        assert!(!corepack_cannot_run_pnpm(
+            "Error: Cannot find module 'express'"
+        ));
+    }
+
+    #[test]
+    fn old_corepack_runs_the_pinned_pnpm_through_npx() {
+        let launcher = choose_pnpm_launcher(Some(OLD_COREPACK), Some("12.23.0")).unwrap();
+        assert_eq!(launcher, PnpmLauncher::Npx("12.23.0".into()));
+        let (program, args) = launcher.command(&["install", "--frozen-lockfile"]);
+        assert!(program.ends_with("npx"), "{program}");
+        assert_eq!(args, ["-y", "pnpm@12.23.0", "install", "--frozen-lockfile"]);
+    }
+
+    #[test]
+    fn without_a_pin_it_names_the_fix() {
+        let error = choose_pnpm_launcher(Some(OLD_COREPACK), None).unwrap_err();
+        assert!(error.to_string().contains("npm i -g corepack@latest"));
+    }
+
+    #[test]
+    fn a_working_or_otherwise_failing_pnpm_is_left_alone() {
+        assert_eq!(
+            choose_pnpm_launcher(None, Some("12.23.0")).unwrap(),
+            PnpmLauncher::Path
+        );
+        assert_eq!(
+            choose_pnpm_launcher(Some("some other failure"), Some("12.23.0")).unwrap(),
+            PnpmLauncher::Path
+        );
+    }
+
+    #[test]
+    fn generated_workspaces_pin_the_pnpm_the_fallback_reads() {
+        let package = format!(
+            r#"{{"packageManager":"pnpm@{}"}}"#,
+            crate::constants::PNPM_VERSION
+        );
+        assert_eq!(
+            pinned_pnpm(&package).as_deref(),
+            Some(crate::constants::PNPM_VERSION)
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn bare_openapi_documents_are_keyed_unversioned() {
         let bare = serde_json::json!({"openapi": "3.1.0", "paths": {}});
-        assert_eq!(versioned_openapi_spec(bare.clone()), serde_json::json!({"": bare}));
+        assert_eq!(
+            versioned_openapi_spec(bare.clone()),
+            serde_json::json!({"": bare})
+        );
         let versioned = serde_json::json!({"v1": {"openapi": "3.1.0", "paths": {}}});
         assert_eq!(versioned_openapi_spec(versioned.clone()), versioned);
     }
@@ -2703,12 +3017,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn framework_optional_settings_are_never_asked_of_a_person() {
+        for name in [
+            "PUBLIC_ORIGIN",
+            "MCP_ALLOWED_HOSTS",
+            "MCP_ALLOWED_ORIGINS",
+            "MCP_PATH",
+            "JWT_ISSUER",
+            "JWT_AUDIENCE",
+        ] {
+            assert!(is_framework_optional_var(name), "{name}");
+        }
+        // Signing settings and anything the app itself requires stay required.
+        for name in [
+            "SESSION_JWT_ISSUER",
+            "TENANT_ID",
+            "DATABASE_URL",
+            "MCP_ENABLED",
+        ] {
+            assert!(!is_framework_optional_var(name), "{name}");
+        }
+    }
+
+    #[test]
     fn compose_interpolations_map_to_defaults_and_requirements() {
-        assert_eq!(compose_interpolation("${RUST_LOG:-info}"), ("info".into(), Some(true)));
-        assert_eq!(compose_interpolation("${STRIPE_API_KEY:-}"), (String::new(), Some(true)));
-        assert_eq!(compose_interpolation("${TENANT_ID:?Configure a tenant}"), (String::new(), Some(false)));
-        assert_eq!(compose_interpolation("http://iam:8002"), ("http://iam:8002".into(), None));
-        assert_eq!(compose_interpolation("prefix-${X:-y}"), ("prefix-${X:-y}".into(), None));
+        assert_eq!(
+            compose_interpolation("${RUST_LOG:-info}"),
+            ("info".into(), Some(true))
+        );
+        assert_eq!(
+            compose_interpolation("${STRIPE_API_KEY:-}"),
+            (String::new(), Some(true))
+        );
+        assert_eq!(
+            compose_interpolation("${TENANT_ID:?Configure a tenant}"),
+            (String::new(), Some(false))
+        );
+        assert_eq!(
+            compose_interpolation("http://iam:8002"),
+            ("http://iam:8002".into(), None)
+        );
+        assert_eq!(
+            compose_interpolation("prefix-${X:-y}"),
+            ("prefix-${X:-y}".into(), None)
+        );
     }
 
     #[test]
@@ -2726,27 +3078,39 @@ mod tests {
         fs::write(
             temp_dir.path().join("docker-compose.yaml"),
             create_test_docker_compose(vec![("my-service", vars)]),
-        ).unwrap();
+        )
+        .unwrap();
         let manifest = create_test_manifest(vec![("my-service", ProjectType::Service)]);
         let (components, compose_vars) = build_env_var_component_map(temp_dir.path(), &manifest);
         for key in switches {
-            assert!(!components.contains_key(key), "{key} is a policy, not a connection");
+            assert!(
+                !components.contains_key(key),
+                "{key} is a policy, not a connection"
+            );
             assert!(compose_vars["my-service"].contains(&(key.into(), "false".into())));
         }
-        assert!(matches!(components["DB_HOST"].0, EnvironmentVariableComponentType::Database));
+        assert!(matches!(
+            components["DB_HOST"].0,
+            EnvironmentVariableComponentType::Database
+        ));
     }
 
     #[test]
     fn compose_passthrough_uses_defaults_but_never_required_placeholders() {
         let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("docker-compose.yaml"), create_test_docker_compose(vec![(
-            "my-service", vec![
-                ("TENANT_ID", "${IAM_TENANT_ID:?Configure a trusted tenant}"),
-                ("CORS_ORIGINS", "${CORS_ORIGINS:-}"),
-                ("RUST_LOG", "${RUST_LOG:-info}"),
-                ("CUSTOM_REGION", "${CUSTOM_REGION}"),
-            ],
-        )])).unwrap();
+        fs::write(
+            temp_dir.path().join("docker-compose.yaml"),
+            create_test_docker_compose(vec![(
+                "my-service",
+                vec![
+                    ("TENANT_ID", "${IAM_TENANT_ID:?Configure a trusted tenant}"),
+                    ("CORS_ORIGINS", "${CORS_ORIGINS:-}"),
+                    ("RUST_LOG", "${RUST_LOG:-info}"),
+                    ("CUSTOM_REGION", "${CUSTOM_REGION}"),
+                ],
+            )]),
+        )
+        .unwrap();
         let manifest = create_test_manifest(vec![("my-service", ProjectType::Service)]);
         let (components, _) = build_env_var_component_map(temp_dir.path(), &manifest);
         assert!(!components.contains_key("TENANT_ID"));
@@ -2769,14 +3133,42 @@ mod tests {
 
     #[test]
     fn explicit_application_is_supported_for_local_uploads() {
-        let args = ["create", "--local", "--version", "1.0.0", "--application-id", "00000000-0000-4000-8000-000000000001", "--yes"];
-        assert!(CreateCommand::new().command().version("test").try_get_matches_from(args).is_ok());
+        let args = [
+            "create",
+            "--local",
+            "--version",
+            "1.0.0",
+            "--application-id",
+            "00000000-0000-4000-8000-000000000001",
+            "--yes",
+        ];
+        assert!(
+            CreateCommand::new()
+                .command()
+                .version("test")
+                .try_get_matches_from(args)
+                .is_ok()
+        );
     }
 
     #[test]
     fn explicit_application_requires_local_mode() {
-        let args = ["create", "--git", "--version", "1.0.0", "--application-id", "00000000-0000-4000-8000-000000000001", "--yes"];
-        assert!(CreateCommand::new().command().version("test").try_get_matches_from(args).is_err());
+        let args = [
+            "create",
+            "--git",
+            "--version",
+            "1.0.0",
+            "--application-id",
+            "00000000-0000-4000-8000-000000000001",
+            "--yes",
+        ];
+        assert!(
+            CreateCommand::new()
+                .command()
+                .version("test")
+                .try_get_matches_from(args)
+                .is_err()
+        );
     }
 
     fn create_test_manifest(projects: Vec<(&str, ProjectType)>) -> ApplicationManifestData {
@@ -2822,6 +3214,9 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
+                        object_store_bucket: None,
+                        object_store_prefixes: None,
                     }),
                     routers: None,
                     metadata: None,

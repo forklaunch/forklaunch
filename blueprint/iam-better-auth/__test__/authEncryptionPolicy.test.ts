@@ -1,6 +1,6 @@
 import {
   FieldEncryptor,
-  getCurrentTenantId,
+  getBoundTenantId,
   withEncryptionContext
 } from '@forklaunch/core/persistence';
 import { describe, expect, it } from 'vitest';
@@ -11,46 +11,75 @@ import {
   withAuthEncryptionPolicy
 } from '../domain/utils/authEncryptionPolicy.util';
 function fixture() {
-  const seen: string[] = [];
+  const seen: (string | undefined)[] = [];
   const rows: { id: string; encryptionPolicy?: string }[] = [];
   const forkOptions: unknown[] = [];
+  // What the inspection fork was bound to, and the tenant each of its reads ran under.
+  const inspection: {
+    filterParams: [string, unknown][];
+    reads: { method: string; tenant: string | undefined }[];
+  } = { filterParams: [], reads: [] };
   const orm = {
     getMetadata: () => ({ find: (name: unknown) => ({ className: name }) }),
     em: {
       fork: (options: unknown) => {
         forkOptions.push(options);
         return {
+          setFilterParams: (name: string, params: unknown) => {
+            inspection.filterParams.push([name, params]);
+          },
           find: async (
             _model: unknown,
             _criteria: unknown,
             _options: unknown
-          ) => rows,
-          count: async (_model: unknown, _criteria: unknown) =>
-            rows.filter(
+          ) => {
+            inspection.reads.push({
+              method: 'find',
+              tenant: getBoundTenantId()
+            });
+            return rows;
+          },
+          count: async (_model: unknown, _criteria: unknown) => {
+            inspection.reads.push({
+              method: 'count',
+              tenant: getBoundTenantId()
+            });
+            return rows.filter(
               (row) => row.encryptionPolicy !== AUTH_ENCRYPTION_POLICY
-            ).length
+            ).length;
+          }
         };
       },
       create: (_model: unknown, data: unknown) => data,
       find: async (_model: unknown, _criteria: unknown) => {
-        seen.push(getCurrentTenantId());
+        seen.push(getBoundTenantId());
         return rows;
       },
       findOne: async (_model: unknown, _criteria: unknown) => {
-        seen.push(getCurrentTenantId());
+        seen.push(getBoundTenantId());
         return null;
       },
-      nativeUpdate: async (_model: unknown, _criteria: unknown, _update: unknown) => 1,
+      nativeUpdate: async (
+        _model: unknown,
+        _criteria: unknown,
+        _update: unknown
+      ) => 1,
       flush: async () => {
-        seen.push(getCurrentTenantId());
+        seen.push(getBoundTenantId());
       },
       transactional: async (callback: () => Promise<void>) => {
         await callback();
-        seen.push(getCurrentTenantId());
+        seen.push(getBoundTenantId());
       }
     }
   };
-  return { orm: createAuthEncryptionOrm(orm), seen, rows, forkOptions };
+  return {
+    orm: createAuthEncryptionOrm(orm),
+    seen,
+    rows,
+    forkOptions,
+    inspection
+  };
 }
 describe('fresh iam-service-v1 policy', () => {
   it('keeps app keys and business namespaces cryptographically separate', () => {
@@ -89,7 +118,7 @@ describe('fresh iam-service-v1 policy', () => {
     );
     expect(f.seen).toEqual(Array(4).fill(AUTH_ENCRYPTION_CONTEXT));
     expect(f.forkOptions).toEqual([{ keepTransactionContext: true }]);
-    expect(getCurrentTenantId()).toBe('');
+    expect(getBoundTenantId()).toBeUndefined();
   });
   it('refuses legacy ciphertext before hydration', async () => {
     const f = fixture();
@@ -116,6 +145,44 @@ describe('fresh iam-service-v1 policy', () => {
     ).rejects.toThrow('migration');
     expect(f.seen).toEqual([AUTH_ENCRYPTION_CONTEXT]);
   });
+  it('inspects through a fork bound to the IAM service context', async () => {
+    const f = fixture();
+    f.rows.push({ id: 'a', encryptionPolicy: AUTH_ENCRYPTION_POLICY });
+    await withAuthEncryptionPolicy(async () => {
+      await f.orm.em.find('Jwks', {});
+      await f.orm.em.findOne('Account', { id: 'a' });
+    });
+    expect(f.forkOptions).toEqual([
+      { keepTransactionContext: true },
+      { keepTransactionContext: true }
+    ]);
+    expect(f.inspection.filterParams).toEqual([
+      ['tenant', { tenantId: AUTH_ENCRYPTION_CONTEXT }],
+      ['tenant', { tenantId: AUTH_ENCRYPTION_CONTEXT }]
+    ]);
+    expect(f.inspection.reads).toEqual([
+      { method: 'count', tenant: AUTH_ENCRYPTION_CONTEXT },
+      { method: 'find', tenant: AUTH_ENCRYPTION_CONTEXT }
+    ]);
+  });
+  it('still rejects plaintext and legacy markers on the bound inspection', async () => {
+    for (const legacy of [
+      { id: 'plaintext' },
+      { id: 'other-policy', encryptionPolicy: 'legacy-v0' }
+    ]) {
+      const f = fixture();
+      f.rows.push(legacy);
+      await expect(
+        withAuthEncryptionPolicy(() => f.orm.em.find('Jwks', {}))
+      ).rejects.toThrow('migration');
+      await expect(
+        withAuthEncryptionPolicy(() =>
+          f.orm.em.findOne('Account', { id: legacy.id })
+        )
+      ).rejects.toThrow('migration');
+      expect(f.seen).toEqual([]);
+    }
+  });
   it('refuses metadata rewrites on auth rows without restricting unrelated model fields', async () => {
     const f = fixture();
     await expect(
@@ -132,11 +199,11 @@ describe('fresh iam-service-v1 policy', () => {
     await Promise.all([
       withAuthEncryptionPolicy(async () => {
         await Promise.resolve();
-        expect(getCurrentTenantId()).toBe(AUTH_ENCRYPTION_CONTEXT);
+        expect(getBoundTenantId()).toBe(AUTH_ENCRYPTION_CONTEXT);
       }),
       withEncryptionContext('organization-a', async () => {
         await Promise.resolve();
-        expect(getCurrentTenantId()).toBe('organization-a');
+        expect(getBoundTenantId()).toBe('organization-a');
         expect(() => f.orm.em.create('Account', {})).toThrow('incompatible');
       })
     ]);

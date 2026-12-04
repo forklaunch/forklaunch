@@ -1,15 +1,15 @@
+use account::AccountCommand;
 use alerts::AlertsCommand;
 use analyze::AnalyzeCommand;
-use score::ScoreCommand;
 use anyhow::Result;
+use app::AppCommand;
 use change::ChangeCommand;
 use clap::{ArgMatches, Command, command};
-use account::AccountCommand;
 use cloud_account::CloudAccountCommand;
 use compliance::ComplianceCommand;
-use data::DataCommand;
 use config::ConfigCommand;
 use context::ContextCommand;
+use data::DataCommand;
 use delete::DeleteCommand;
 use depcheck::DepcheckCommand;
 use deploy::DeployCommand;
@@ -17,19 +17,24 @@ use dlq::DlqCommand;
 use drift::DriftCommand;
 use eject::EjectCommand;
 use environment::EnvironmentCommand;
+use gateway::GatewayCommand;
 use github::GithubCommand;
 use infra::InfraCommand;
 use init::InitCommand;
-use app::AppCommand;
 use integrate::IntegrateCommand;
 use login::LoginCommand;
 use logout::LogoutCommand;
 use managed::ManagedCommand;
+use mcp::McpCommand;
 use notifiers::NotifiersCommand;
 use observe::ObserveCommand;
 use openapi::OpenApiCommand;
 use org::OrgCommand;
+use payments::PaymentsCommand;
 use release::ReleaseCommand;
+use run::{RunCommand, ShellCommand};
+use score::ScoreCommand;
+use sms::SmsCommand;
 use sync::SyncCommand;
 use version::VersionCommand;
 use whoami::WhoAmICommand;
@@ -39,18 +44,18 @@ use crate::sdk::SdkCommand;
 
 mod alerts;
 mod analyze;
-mod score;
 mod constants;
+mod score;
 #[macro_use]
 mod core;
+mod account;
 mod app;
 mod change;
-mod account;
 mod cloud_account;
 mod compliance;
 mod config;
-mod data;
 mod context;
+mod data;
 mod delete;
 mod depcheck;
 mod deploy;
@@ -59,23 +64,29 @@ mod dlq;
 mod drift;
 mod eject;
 mod environment;
+mod gateway;
 mod github;
 mod infra;
 mod init;
 mod integrate;
 mod login;
-mod model;
 mod logout;
 mod managed;
+mod mcp;
+mod model;
 mod notifiers;
 mod observe;
 mod openapi;
 mod org;
+mod payments;
 mod prompt;
 mod release;
+mod run;
 mod sdk;
+mod sms;
 mod sync;
 mod version;
+mod voice;
 mod whoami;
 mod worker;
 
@@ -113,14 +124,21 @@ fn main() -> Result<()> {
     let model = model::ModelCommand;
     let logout = LogoutCommand::new();
     let managed = ManagedCommand::new();
+    let mcp = McpCommand::new();
     let notifiers = NotifiersCommand::new();
     let observe = ObserveCommand::new();
     let openapi = OpenApiCommand::new();
     let org = OrgCommand::new();
+    let payments = PaymentsCommand::new();
+    let sms = SmsCommand::new();
+    let gateway = GatewayCommand::new();
     let release = ReleaseCommand::new();
+    let run = RunCommand::new();
+    let shell = ShellCommand::new();
     let sdk = SdkCommand::new();
     let whoami = WhoAmICommand::new();
     let version = VersionCommand::new();
+    let voice = voice::VoiceCommand::new();
     let sync = SyncCommand::new();
     let worker = WorkerCommand::new();
 
@@ -163,16 +181,23 @@ fn main() -> Result<()> {
         .subcommand(integrate.command())
         .subcommand(openapi.command())
         .subcommand(org.command())
+        .subcommand(payments.command())
+        .subcommand(sms.command())
+        .subcommand(gateway.command())
         .subcommand(release.command())
+        .subcommand(run.command())
+        .subcommand(shell.command())
         .subcommand(login.command())
         .subcommand(model.command())
         .subcommand(logout.command())
         .subcommand(managed.command())
+        .subcommand(mcp.command())
         .subcommand(notifiers.command())
         .subcommand(observe.command())
         .subcommand(sdk.command())
         .subcommand(whoami.command())
         .subcommand(version.command())
+        .subcommand(voice.command())
         .subcommand(sync.command())
         .subcommand(worker.command())
         .get_matches();
@@ -210,16 +235,23 @@ fn main() -> Result<()> {
         Some(("integrate", sub_matches)) => integrate.handler(sub_matches),
         Some(("openapi", sub_matches)) => openapi.handler(sub_matches),
         Some(("org", sub_matches)) => org.handler(sub_matches),
+        Some(("payments", sub_matches)) => payments.handler(sub_matches),
+        Some(("sms", sub_matches)) => sms.handler(sub_matches),
+        Some(("gateway", sub_matches)) => gateway.handler(sub_matches),
         Some(("release", sub_matches)) => release.handler(sub_matches),
+        Some(("run", sub_matches)) => run.handler(sub_matches),
+        Some(("shell", sub_matches)) => shell.handler(sub_matches),
         Some(("login", sub_matches)) => login.handler(sub_matches),
         Some(("model", sub_matches)) => model.handler(sub_matches),
         Some(("logout", sub_matches)) => logout.handler(sub_matches),
         Some(("managed", sub_matches)) => managed.handler(sub_matches),
+        Some(("mcp", sub_matches)) => mcp.handler(sub_matches),
         Some(("notifiers", sub_matches)) => notifiers.handler(sub_matches),
         Some(("observe", sub_matches)) => observe.handler(sub_matches),
         Some(("sdk", sub_matches)) => sdk.handler(sub_matches),
         Some(("whoami", sub_matches)) => whoami.handler(sub_matches),
         Some(("version", sub_matches)) => version.handler(sub_matches),
+        Some(("voice", sub_matches)) => voice.handler(sub_matches),
         Some(("sync", sub_matches)) => sync.handler(sub_matches),
         Some(("worker", sub_matches)) => worker.handler(sub_matches),
         _ => unreachable!(),

@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     fs::read_to_string,
-    io::{IsTerminal, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -23,10 +23,11 @@ use crate::{
         ERROR_FAILED_TO_CREATE_GITIGNORE, ERROR_FAILED_TO_CREATE_LICENSE,
         ERROR_FAILED_TO_GENERATE_BUNFIG, ERROR_FAILED_TO_GENERATE_PNPM_WORKSPACE,
         ERROR_FAILED_TO_PARSE_DOCKER_COMPOSE, Formatter, HttpFramework, License, Linter, Module,
-        SELECTABLE_LINTERS, ensure_selectable_linter, linter_value_parser,
-        Runtime, TestFramework, Validator, get_client_sdk_module_description,
-        get_core_module_description, get_monitoring_module_description, get_service_module_cache,
-        get_service_module_description, get_service_module_name, ensure_module_offered, module_value_parser, offered_modules,
+        Runtime, SELECTABLE_LINTERS, TestFramework, Validator, ensure_module_offered,
+        ensure_selectable_linter, get_client_sdk_module_description, get_core_module_description,
+        get_monitoring_module_description, get_service_module_cache,
+        get_service_module_description, get_service_module_name, linter_value_parser,
+        module_value_parser, offered_modules,
     },
     core::{
         bunfig::generate_bunfig,
@@ -62,9 +63,9 @@ use crate::{
                 GLOBALS_VERSION, HUSKY_VERSION, HYPER_EXPRESS_VERSION, JEST_TYPES_VERSION,
                 JEST_VERSION, LINT_STAGED_VERSION, MIKRO_ORM_CORE_VERSION,
                 MIKRO_ORM_DATABASE_VERSION, MIKRO_ORM_MIGRATIONS_VERSION, NODE_GYP_VERSION,
-                OXLINT_VERSION, OXLINT_TSGOLINT_VERSION, PRETTIER_VERSION, PROJECT_BUILD_SCRIPT, PROJECT_DOCS_SCRIPT,
-                SORT_PACKAGE_JSON_VERSION, SQLITE3_VERSION, TS_JEST_VERSION, TS_NODE_VERSION,
-                TSX_VERSION, TYPEBOX_VERSION, TYPES_BUILD_SCRIPT,
+                OXLINT_TSGOLINT_VERSION, OXLINT_VERSION, PRETTIER_VERSION, PROJECT_BUILD_SCRIPT,
+                PROJECT_DOCS_SCRIPT, SORT_PACKAGE_JSON_VERSION, SQLITE3_VERSION, TS_JEST_VERSION,
+                TS_NODE_VERSION, TSX_VERSION, TYPEBOX_VERSION, TYPES_BUILD_SCRIPT,
                 TYPES_EXPRESS_SERVE_STATIC_CORE_VERSION, TYPES_EXPRESS_VERSION, TYPES_NODE_VERSION,
                 TYPES_QS_VERSION, TYPES_UUID_VERSION, TYPES_WATCH_SCRIPT,
                 TYPESCRIPT_ESLINT_VERSION, TYPESCRIPT_VERSION, UNIVERSAL_SDK_VERSION, UUID_VERSION,
@@ -269,8 +270,17 @@ fn generate_application_package_json(
         pnpm: None,
         patched_dependencies: None,
         additional_entries: if data.is_bun {
-            HashMap::from([("overrides".to_owned(), serde_json::to_value(crate::core::pnpm_workspace::framework_release_overrides())?)])
-        } else { HashMap::new() },
+            HashMap::from([(
+                "overrides".to_owned(),
+                serde_json::to_value(crate::core::pnpm_workspace::framework_release_overrides())?,
+            )])
+        } else {
+            // Node services run on the generated images' Node major.
+            HashMap::from([(
+                "engines".to_owned(),
+                serde_json::json!({ "node": format!(">={}", crate::constants::NODE_MAJOR) }),
+            )])
+        },
     };
 
     Ok(RenderedTemplate {
@@ -318,10 +328,28 @@ fn display_path(path: &Path) -> String {
 /// end of `init`. Saying it once here is cheaper than every user rediscovering
 /// it, and cheaper than the support answer.
 /// Skills are opt-in; init only says how to add them for the user's coding agent.
-pub(crate) const CONTEXT_HINT: &str =
-    "  forklaunch context      add ForkLaunch skills for your coding agent (Claude Code, Codex, Cursor, ...)";
+pub(crate) const CONTEXT_HINT: &str = "  forklaunch context      add ForkLaunch skills for your coding agent (Claude Code, Codex, Cursor, ...)";
+
+/// pnpm workspaces pin a pnpm that the corepack bundled with older Node
+/// (0.33, Node 24.2) cannot start: it fails with `Cannot find module
+/// …/pnpm/<version>/bin/pnpm.cjs`, which reads as a broken scaffold.
+fn corepack_hint() -> String {
+    format!(
+        "\nNeeds pnpm {}. If `pnpm install` fails with \"Cannot find module …/pnpm.cjs\", your corepack is too old: run `npm i -g corepack@latest`.\n",
+        crate::constants::PNPM_VERSION
+    )
+}
 
 fn next_steps(app_root: &Path, workspace_root: &Path, runtime: &str) -> String {
+    let steps = next_steps_without_pnpm_hint(app_root, workspace_root, runtime);
+    if runtime == "bun" {
+        steps
+    } else {
+        steps + &corepack_hint()
+    }
+}
+
+fn next_steps_without_pnpm_hint(app_root: &Path, workspace_root: &Path, runtime: &str) -> String {
     let package_manager = if runtime == "bun" { "bun" } else { "pnpm" };
     let app = display_path(app_root);
     let workspace = display_path(workspace_root);
@@ -367,7 +395,9 @@ impl CliCommand for ApplicationCommand {
             .arg(
                 Arg::new("language")
                     .long("language")
-                    .help("Legacy application language hint; select language on individual projects")
+                    .help(
+                        "Legacy application language hint; select language on individual projects",
+                    )
                     .hide(true)
                     .value_parser(rust_project::PROJECT_LANGUAGE_VARIANTS)
                     .default_value("typescript"),
@@ -496,7 +526,7 @@ impl CliCommand for ApplicationCommand {
             None,
             |input: &str| validate_name(input),
             |_| {
-                "Application name cannot be empty or include numbers or spaces. Please try again"
+                "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -507,6 +537,7 @@ impl CliCommand for ApplicationCommand {
             if prompt_for_confirmation(
                 &mut line_editor,
                 "Would you like to use the current directory for application files? (y/N) ",
+                "--path <dir>",
             )? {
                 std::env::current_dir()
                     .with_context(|| "Failed to get current working directory")?
@@ -530,7 +561,10 @@ impl CliCommand for ApplicationCommand {
 
         // New workspaces share one source root across project languages. Existing
         // applications continue using their recorded modules_path unchanged.
-        let modules_path = match matches.get_one::<String>("modules-path").map(String::as_str) {
+        let modules_path = match matches
+            .get_one::<String>("modules-path")
+            .map(String::as_str)
+        {
             Some("modules") => PathBuf::from("modules"),
             Some("src/modules") => PathBuf::from("src/modules"),
             Some("src") | None => PathBuf::from("src"),
@@ -650,51 +684,54 @@ impl CliCommand for ApplicationCommand {
             ecommerce: None,
             messaging: None,
             cac: None,
+            mlse: None,
             relay: None,
         };
-        let mut modules: Vec<Module> =
-            if matches.get_many::<String>("modules").is_none() && std::io::stdin().is_terminal() {
-                let mut modules_to_test;
-                loop {
-                    global_module_config = ModuleConfig {
-                        iam: None,
-                        billing: None,
-                        ecommerce: None,
-                        messaging: None,
-                        cac: None,
-                        relay: None,
-                    };
-                    modules_to_test = prompt_comma_separated_list(
-                        &mut line_editor,
-                        "modules",
-                        matches,
-                        &offered_modules(),
-                        None,
-                        "modules",
-                        false,
-                    )?
-                    .iter()
-                    .map(|module| module.parse().unwrap())
-                    .collect();
-
-                    if validate_modules(&modules_to_test, &mut global_module_config).is_ok() {
-                        break;
-                    } else {
-                        log_warn!(stdout, "Invalid modules combination. Please try again.");
-                    }
-                }
-                modules_to_test
-            } else if matches.get_many::<String>("modules").is_none() {
-                // Non-interactive mode with no --modules flag: default to empty
-                vec![]
-            } else {
-                let modules_to_test = match matches.get_many::<String>("modules") {
-                    Some(values) => values.map(|module| module.parse().unwrap()).collect(),
-                    None => vec![],
+        let mut modules: Vec<Module> = if matches.get_many::<String>("modules").is_none()
+            && crate::core::interactive::is_interactive()
+        {
+            let mut modules_to_test;
+            loop {
+                global_module_config = ModuleConfig {
+                    iam: None,
+                    billing: None,
+                    ecommerce: None,
+                    messaging: None,
+                    cac: None,
+                    mlse: None,
+                    relay: None,
                 };
-                validate_modules(&modules_to_test, &mut global_module_config)?;
-                modules_to_test
+                modules_to_test = prompt_comma_separated_list(
+                    &mut line_editor,
+                    "modules",
+                    matches,
+                    &offered_modules(),
+                    None,
+                    "modules",
+                    false,
+                )?
+                .iter()
+                .map(|module| module.parse().unwrap())
+                .collect();
+
+                if validate_modules(&modules_to_test, &mut global_module_config).is_ok() {
+                    break;
+                } else {
+                    log_warn!(stdout, "Invalid modules combination. Please try again.");
+                }
+            }
+            modules_to_test
+        } else if matches.get_many::<String>("modules").is_none() {
+            // Non-interactive mode with no --modules flag: default to empty
+            vec![]
+        } else {
+            let modules_to_test = match matches.get_many::<String>("modules") {
+                Some(values) => values.map(|module| module.parse().unwrap()).collect(),
+                None => vec![],
             };
+            validate_modules(&modules_to_test, &mut global_module_config)?;
+            modules_to_test
+        };
 
         for module in &modules {
             ensure_module_offered(module)?;
@@ -712,13 +749,18 @@ impl CliCommand for ApplicationCommand {
             );
         }
 
+        for module in &modules {
+            crate::core::modules::ensure_module_database_supported(module, &database)?;
+        }
+
         modules.sort_by_key(|module| match module {
             Module::BaseIam | Module::BetterAuthIam => 0,
             Module::BaseBilling | Module::StripeBilling => 1,
             Module::StripeEcommerce => 2,
             Module::BaseMessaging | Module::TwilioMessaging => 3,
             Module::BaseCac => 4,
-            Module::Relay => 5,
+            Module::BaseMlse => 5,
+            Module::Relay => 6,
         });
 
         let description = prompt_without_validation(
@@ -811,6 +853,9 @@ impl CliCommand for ApplicationCommand {
                 object_store: None,
                 redis_partition: None,
                 capabilities: None,
+                voice_flows: None,
+                object_store_bucket: None,
+                object_store_prefixes: None,
             }),
             routers: get_routers_from_standard_package(package),
             metadata: None,
@@ -897,7 +942,7 @@ impl CliCommand for ApplicationCommand {
             platform_application_id: None,
             platform_organization_id: None,
             framework: None,
-            compliance: None,
+            compliance: crate::compliance::tenancy::generated_manifest_compliance(),
         };
 
         let mut rendered_templates = Vec::new();
@@ -1072,8 +1117,11 @@ impl CliCommand for ApplicationCommand {
                     || template_dir.module_id == Some(Module::TwilioMessaging),
                 is_twilio: template_dir.module_id == Some(Module::TwilioMessaging),
                 is_cac: template_dir.module_id == Some(Module::BaseCac),
+                is_mlse: template_dir.module_id == Some(Module::BaseMlse),
                 is_ecommerce: template_dir.module_id == Some(Module::StripeEcommerce),
-                ships_worker: template_dir.module_id == Some(Module::StripeEcommerce),
+                // mlse ships worker.ts for corpus ingestion.
+                ships_worker: template_dir.module_id == Some(Module::StripeEcommerce)
+                    || template_dir.module_id == Some(Module::BaseMlse),
 
                 is_iam_configured: data.projects.iter().any(|project_entry| {
                     if project_entry.name == "iam" {
@@ -1118,6 +1166,7 @@ impl CliCommand for ApplicationCommand {
                 service_data.is_messaging = global_module_config.messaging.is_some();
                 service_data.is_cac = global_module_config.cac.is_some();
                 service_data.is_ecommerce = global_module_config.ecommerce.is_some();
+                service_data.is_mlse = global_module_config.mlse.is_some();
                 service_data.is_better_auth = global_module_config
                     .iam
                     .as_ref()
@@ -1255,7 +1304,10 @@ impl CliCommand for ApplicationCommand {
                             global_module_config.messaging.is_some(),
                             global_module_config.cac.is_some(),
                             global_module_config.ecommerce.is_some(),
-                        ).into_iter().collect(),
+                            global_module_config.mlse.is_some(),
+                        )
+                        .into_iter()
+                        .collect(),
                         ..Default::default()
                     }),
                     _ => None,
@@ -1360,6 +1412,16 @@ impl CliCommand for ApplicationCommand {
                 generate_pnpm_workspace(&application_path, &additional_projects)
                     .with_context(|| ERROR_FAILED_TO_GENERATE_PNPM_WORKSPACE)?,
             );
+            // The Node major of the generated images, for nvm/fnm and
+            // actions/setup-node in the application root.
+            let nvmrc = Path::new(&origin_path).join(".nvmrc");
+            if !nvmrc.exists() {
+                rendered_templates.push(RenderedTemplate {
+                    path: nvmrc,
+                    content: format!("{}\n", crate::constants::NODE_MAJOR),
+                    context: None,
+                });
+            }
         } else if runtime == Runtime::Bun {
             rendered_templates.extend(
                 generate_bunfig(&application_path)
@@ -1415,8 +1477,19 @@ impl CliCommand for ApplicationCommand {
 
         if !dryrun {
             rust_project::adopt_typescript_image(&origin_path)?;
-            if data.projects.iter().any(|project| project.name == "iam" && matches!(project.variant.as_deref(), Some("iam-base" | "iam-better-auth"))) {
-                crate::sdk::typescript_build::prepare_default_service(&origin_path, "iam", &data.runtime, true)?;
+            if data.projects.iter().any(|project| {
+                project.name == "iam"
+                    && matches!(
+                        project.variant.as_deref(),
+                        Some("iam-base" | "iam-better-auth")
+                    )
+            }) {
+                crate::sdk::typescript_build::prepare_default_service(
+                    &origin_path,
+                    "iam",
+                    &data.runtime,
+                    true,
+                )?;
                 crate::init::rust_project::refresh_mixed_images(&origin_path)?;
             }
             // After the image and package-manager pin exist, so CI uses both.
@@ -1441,15 +1514,30 @@ mod tests {
 
     #[test]
     fn application_needs_no_language_or_sdk_choice() {
-        let matches = ApplicationCommand::new().command().version("test")
-            .try_get_matches_from(["application", "example"]).unwrap();
-        assert_eq!(rust_project::sdk_targets_from_matches(&matches), ["typescript", "rust"]);
+        let matches = ApplicationCommand::new()
+            .command()
+            .version("test")
+            .try_get_matches_from(["application", "example"])
+            .unwrap();
+        assert_eq!(
+            rust_project::sdk_targets_from_matches(&matches),
+            ["typescript", "rust"]
+        );
         assert!(matches.get_one::<String>("modules-path").is_none());
         for source in ["src", "src/modules", "modules"] {
-            assert!(ApplicationCommand::new().command().version("test")
-                .try_get_matches_from(["application", "example", "--modules-path", source]).is_ok());
+            assert!(
+                ApplicationCommand::new()
+                    .command()
+                    .version("test")
+                    .try_get_matches_from(["application", "example", "--modules-path", source])
+                    .is_ok()
+            );
         }
-        let help = ApplicationCommand::new().command().version("test").render_long_help().to_string();
+        let help = ApplicationCommand::new()
+            .command()
+            .version("test")
+            .render_long_help()
+            .to_string();
         assert!(!help.contains("--language"));
         assert!(!help.contains("--sdk-targets"));
     }
@@ -1457,20 +1545,45 @@ mod tests {
     #[test]
     fn framework_dependency_choice_needs_no_application_language() {
         let command = || ApplicationCommand::new().command().version("test");
-        let matches = command().try_get_matches_from(["application", "example", "--framework-version", "0.1.0"]).unwrap();
+        let matches = command()
+            .try_get_matches_from(["application", "example", "--framework-version", "0.1.0"])
+            .unwrap();
         let config = rust_project::dependencies::configuration(&matches).unwrap();
         assert_eq!(config["version"].as_str(), Some("0.1.0"));
         assert!(config["blueprint_version"].as_str().is_some());
-        let invalid = command().try_get_matches_from(["application", "example", "--framework-version", "latest"]).unwrap();
+        let invalid = command()
+            .try_get_matches_from(["application", "example", "--framework-version", "latest"])
+            .unwrap();
         assert!(rust_project::dependencies::configuration(&invalid).is_err());
-        assert!(command().try_get_matches_from(["application", "example", "--framework-version", "0.1.0", "--framework-path", "."]).is_err());
-        let default = command().try_get_matches_from(["application", "example"]).unwrap();
-        assert!(rust_project::dependencies::configuration(&default).unwrap()["version"].as_str().is_some());
+        assert!(
+            command()
+                .try_get_matches_from([
+                    "application",
+                    "example",
+                    "--framework-version",
+                    "0.1.0",
+                    "--framework-path",
+                    "."
+                ])
+                .is_err()
+        );
+        let default = command()
+            .try_get_matches_from(["application", "example"])
+            .unwrap();
+        assert!(
+            rust_project::dependencies::configuration(&default).unwrap()["version"]
+                .as_str()
+                .is_some()
+        );
     }
 
     #[test]
     fn application_rejects_presets() {
-        let error = ApplicationCommand::new().command().version("test").try_get_matches_from(["application", "notes", "--preset", "fieldnotes"]).unwrap_err();
+        let error = ApplicationCommand::new()
+            .command()
+            .version("test")
+            .try_get_matches_from(["application", "notes", "--preset", "fieldnotes"])
+            .unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
@@ -1562,6 +1675,15 @@ mod next_steps_tests {
         assert!(out.contains("forklaunch commands run here"), "{out}");
         assert!(out.contains("pnpm commands run here"), "{out}");
         assert!(out.contains("wrong directory"), "{out}");
+    }
+
+    #[test]
+    fn pnpm_apps_get_the_corepack_fix_and_bun_apps_do_not() {
+        let node = next_steps(Path::new("/tmp/a"), Path::new("/tmp/a"), "node");
+        assert!(node.contains("npm i -g corepack@latest"), "{node}");
+        assert!(node.contains(crate::constants::PNPM_VERSION), "{node}");
+        let bun = next_steps(Path::new("/tmp/a"), Path::new("/tmp/a"), "bun");
+        assert!(!bun.contains("corepack"), "{bun}");
     }
 
     #[test]

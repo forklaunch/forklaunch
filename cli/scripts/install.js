@@ -3,9 +3,8 @@
 const { execSync, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
-const https = require("https");
 const os = require("os");
-const { pipeline } = require("stream");
+const { installVerifiedBinary } = require("./verify");
 
 const GITHUB_REPO = "forklaunch/forklaunch-js";
 const VERSION = require("../package.json").version;
@@ -224,76 +223,39 @@ function downloadBinary() {
   console.log(`Installing to: ${binDir}`);
   console.log(`URL: ${downloadUrl}`);
 
-  return new Promise((resolve, reject) => {
-    const makeRequest = (url) => {
-      const request = https
-        .get(url, { agent: false }, (response) => {
-          if (
-            response.statusCode >= 300 &&
-            response.statusCode < 400 &&
-            response.headers.location
-          ) {
-            response.resume();
-            makeRequest(response.headers.location);
-            return;
-          }
+  const progressBarWidth = 40;
+  const onProgress = (downloadedSize, totalSize) => {
+    if (isNaN(totalSize) || !totalSize) return;
+    const percentage = Math.floor((downloadedSize / totalSize) * 100);
+    const completedWidth = Math.round(
+      (progressBarWidth * downloadedSize) / totalSize
+    );
+    const bar = `[${"=".repeat(completedWidth)}${" ".repeat(progressBarWidth - completedWidth)}]`;
+    process.stdout.write(`\r${bar} ${percentage}%`);
+  };
 
-          if (response.statusCode !== 200) {
-            reject(
-              new Error(
-                `Failed to download: ${response.statusCode} - ${response.statusMessage}`
-              )
-            );
-            return;
-          }
-
-          const totalSize = parseInt(response.headers["content-length"], 10);
-          const showProgressBar = !isNaN(totalSize);
-          let downloadedSize = 0;
-          const progressBarWidth = 40;
-
-          response.on("data", (chunk) => {
-            downloadedSize += chunk.length;
-            if (showProgressBar) {
-              const percentage = Math.floor((downloadedSize / totalSize) * 100);
-              const completedWidth = Math.round(
-                (progressBarWidth * downloadedSize) / totalSize
-              );
-              const remainingWidth = progressBarWidth - completedWidth;
-              const bar = `[${"=".repeat(completedWidth)}${" ".repeat(remainingWidth)}]`;
-              process.stdout.write(`\r${bar} ${percentage}%`);
-            }
-          });
-
-          pipeline(response, fs.createWriteStream(binaryPath), (err) => {
-            if (showProgressBar) {
-              process.stdout.write("\n");
-            }
-            if (err) {
-              if (err.code === "EACCES") {
-                console.error(`Permission denied to write to ${binaryPath}`);
-                console.error(
-                  "Please try running the installation with administrator privileges."
-                );
-              }
-              fs.unlink(binaryPath, () => {});
-              return reject(err);
-            }
-
-            fs.chmodSync(binaryPath, 0o755);
-
-            createAlias(binaryPath, aliasPath);
-
-            resolve({ installed: true, binDir: binDir });
-          });
-        })
-        .on("error", (err) => {
-          fs.unlink(binaryPath, () => {});
-          reject(err);
-        });
-    };
-    makeRequest(downloadUrl);
-  });
+  // Downloaded next to the destination and moved into place only once its
+  // sha256 matches the released one (see verify.js).
+  return installVerifiedBinary(VERSION, artifactName, binaryPath, {
+    url: downloadUrl,
+    onProgress,
+    log: (message) => console.log(`\n${message}`),
+  }).then(
+    () => {
+      createAlias(binaryPath, aliasPath);
+      return { installed: true, binDir: binDir };
+    },
+    (err) => {
+      process.stdout.write("\n");
+      if (err.code === "EACCES") {
+        console.error(`Permission denied to write to ${binaryPath}`);
+        console.error(
+          "Please try running the installation with administrator privileges."
+        );
+      }
+      throw err;
+    }
+  );
 }
 
 function waitForAsyncOperations() {

@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -88,7 +88,7 @@ impl CliCommand for RotateKeysCommand {
                 } else {
                     // Refuse rather than prompt when there is no terminal to prompt on: a
                     // prompt against a closed stdin hangs CI.
-                    if !std::io::stdin().is_terminal() {
+                    if !crate::core::interactive::is_interactive() {
                         bail!(
                             "refusing to rotate the keys of instance '{}' without --confirm-host — stdin is not a terminal",
                             id

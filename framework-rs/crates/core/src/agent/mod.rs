@@ -24,11 +24,13 @@
 pub mod contract;
 pub mod types;
 pub use types::{
-    AgentEvent, AgentTaskRequest, AgentTaskResult, AgentToolListing, ApprovalDecision,
-    ApprovalRequired, ListedTool, PendingApproval, ToolAnnotations, ToolCallRecord, ToolSourceKind,
-    ToolSourceRef,
+    AgentErrorCode, AgentEvent, AgentTaskRequest, AgentTaskResult, AgentToolListing,
+    ApprovalDecision, ApprovalRequired, ListedTool, PendingApproval, ToolAnnotations,
+    ToolCallRecord, ToolSourceKind, ToolSourceRef,
 };
 
+#[cfg(feature = "agent")]
+mod approvals;
 #[cfg(feature = "agent")]
 pub mod continuation;
 #[cfg(feature = "agent")]
@@ -40,6 +42,8 @@ mod sources;
 #[cfg(feature = "agent")]
 mod tool;
 
+#[cfg(feature = "agent")]
+pub use approvals::{ApprovalStore, DEFAULT_APPROVAL_STORE_MAX_ENTRIES, InMemoryApprovalStore};
 #[cfg(feature = "agent")]
 pub use model::{GatewayModel, ModelBackend, ModelChunks, ModelError};
 #[cfg(feature = "agent")]

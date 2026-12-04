@@ -9,6 +9,7 @@ use unset::UnsetCommand;
 use crate::{CliCommand, core::command::command};
 
 mod declared;
+mod gate;
 mod prune;
 mod pull;
 mod push;

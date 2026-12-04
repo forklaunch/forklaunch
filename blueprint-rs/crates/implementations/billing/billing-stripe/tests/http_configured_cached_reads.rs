@@ -2,6 +2,8 @@
 #[path = "support/bound_portal_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{
     Json, Router,
     extract::State,
@@ -102,7 +104,7 @@ async fn matrix(f: &Fixture) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        axum::serve(listener, router.into_router_with_default_mcp().unwrap())
+        axum::serve(listener, hmac_mcp::mount(router))
             .await
             .unwrap();
     });
@@ -422,8 +424,8 @@ async fn configured_list_matrix(
         .append_pair("ids", &json!([second, id, second]).to_string());
     let mcp_path = &mcp_url.as_str()[url.len()..];
     state.calls.lock().await.clear();
-    let response=http.post(format!("{url}/mcp")).header("accept","application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"listPaymentLinks","arguments":{"query":{"ids":[second,id,second]},"headers":{"authorization":sign("GET",mcp_path,None,"default")}}}})).send().await.unwrap();
+    let response=http.post(format!("{url}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign("GET",mcp_path,None,"default"))
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"listPaymentLinks","arguments":{"query":{"ids":[second,id,second]}}}})).send().await.unwrap();
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["result"]["isError"], false, "{body}");
     assert_eq!(state.calls.lock().await.len(), 3);

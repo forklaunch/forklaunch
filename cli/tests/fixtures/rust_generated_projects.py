@@ -68,6 +68,9 @@ try:
     for path in ('agent/mod.rs', 'agent/tools/current_time.rs', '__test__/agent.rs'):
         assert (app / 'src/assistant' / path).is_file(), f'agent {path}'
     assert 'agent::contract::routes()' in (app / 'src/assistant/.forklaunch/contracts/lib.rs').read_text()
+    # Approvals are single-use through the agent service's own Redis.
+    assert 'RedisApprovalStore::new' in (app / 'src/assistant/agent/mod.rs').read_text()
+    assert '"agent"' in (app / 'src/assistant/Cargo.toml').read_text().split('forklaunch-infrastructure-redis', 1)[1].split('\n', 1)[0]
 
     # Generated bodies name abstractions they import, not fully qualified paths.
     qualified = re.compile(r'(?<![\w:"])(?:forklaunch_[a-z_]+|std|tokio)::(?:[a-z_]\w*::)+[A-Z]\w*')

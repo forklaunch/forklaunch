@@ -333,6 +333,24 @@ forklaunch deploy create \
 
 **Solution**: Set variables on platform or provide during deployment.
 
+### Deployment Refused
+
+```bash
+Deployment refused by the platform:
+  Scale to zero is not enabled on this platform yet.
+  Code: MICROVM_NOT_ENABLED
+```
+
+The platform refused the deploy for a reason that setting variables will not fix. The CLI prints the platform's message, its `code` (a stable identifier for scripts and agents, also at the end of the error the command exits with) and, when the platform sends one, the command to run instead. `FORKLAUNCH_DEBUG=1` prints the raw response with its code.
+
+- `MICROVM_NOT_ENABLED`: scale to zero is not available yet. Deploy with `--compute always-on`.
+- `MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL`: a compliance-scoped app cannot scale to zero on a shared pool. Deploy with `--compute always-on`, or with `--cluster-type dedicated` to keep scale to zero.
+
+- `MISSING_CONFIGURATION`: variables have no value; the CLI asks for them (or, without a terminal, lists each `forklaunch config set` command).
+- `CLUSTER_SELECTION_REQUIRED` (428): first deploy to an environment and region; the CLI offers the placements. `CLUSTER_UNAVAILABLE` and `UNKNOWN_CLUSTER_TYPE` say the chosen placement was refused and list the others.
+
+Other codes (`UNKNOWN_COMPUTE`, `REGION_NOT_DEPLOYABLE`, `UNKNOWN_REGION`, `PLATFORM_REGION_REFUSED`, `DATA_RESIDENCY_VIOLATION`, `NO_RELEASE_TO_DEPLOY`, and any added later) come with the platform's own message and remediation.
+
 ### Health Check Failures
 
 ```bash

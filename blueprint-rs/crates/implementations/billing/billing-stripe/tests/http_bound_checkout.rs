@@ -1,6 +1,8 @@
 #![cfg(feature = "bound-checkout")]
 #[path = "support/bound_checkout_fixture.rs"]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -154,10 +156,19 @@ async fn value(response: reqwest::Response) -> Value {
     );
     response.json().await.unwrap()
 }
-async fn rpc(client: &Client, base: &str, method: &str, params: Value) -> Value {
+/// One MCP request. `authorization` is the credential on the MCP request
+/// itself, which is the only place a tool's route takes its credential from.
+async fn rpc(
+    client: &Client,
+    base: &str,
+    authorization: &str,
+    method: &str,
+    params: Value,
+) -> Value {
     let response = client
         .post(format!("{base}/mcp"))
         .header("accept", "application/json, text/event-stream")
+        .header("authorization", authorization)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
@@ -408,7 +419,7 @@ async fn matrix(f: &Fixture) {
             .with_client_struct("BoundCheckoutClient"),
     )
     .unwrap();
-    let (base, stop, task) = serve(router.into_router_with_default_mcp().unwrap()).await;
+    let (base, stop, task) = serve(hmac_mcp::mount(router)).await;
     let client = Client::new();
     let operation = Uuid::new_v4();
     let path = format!("/bound-checkout/operations/{operation}");
@@ -500,7 +511,7 @@ async fn matrix(f: &Fixture) {
     let path = format!("/bound-checkout/operations/{operation}");
     let body = input(f);
     let raw = body.to_string();
-    let mcp=rpc(&client,&base,"tools/call",json!({"name":"createBoundCheckoutSession","arguments":{"params":{"operationId":operation.to_string()},"body":body,"headers":{"authorization":sign("POST",&path,Some(&raw))}}})).await;
+    let mcp=rpc(&client,&base,&sign("POST",&path,Some(&raw)),"tools/call",json!({"name":"createBoundCheckoutSession","arguments":{"params":{"operationId":operation.to_string()},"body":body}})).await;
     assert_eq!(mcp["result"]["isError"], false, "{mcp}");
     assert_eq!(p.posts.load(Ordering::SeqCst), 2);
     p.pause.store(1, Ordering::SeqCst);

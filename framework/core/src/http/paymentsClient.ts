@@ -59,6 +59,12 @@ export interface PaymentsStatus {
   payoutsEnabled: boolean;
   /** What Stripe still needs (`individual.verification.document`, …). */
   requirementsDue: string[];
+  /**
+   * True when the platform runs this environment's payments in a Stripe
+   * sandbox (test mode): test cards pay, no real money moves. Absent from
+   * platforms older than test mode.
+   */
+  testMode?: boolean;
 }
 
 /** An amount in the currency's minor unit (cents), as Stripe gives it. */

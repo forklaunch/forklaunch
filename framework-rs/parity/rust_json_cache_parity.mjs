@@ -18,7 +18,8 @@ const url=process.env.FORKLAUNCH_TEST_REDIS_URL??'redis://127.0.0.1:32770/12';
 const transport=redisTransport(url),keys=[];
 const client={
  exists:key=>transport.command('EXISTS',key),
- keys:pattern=>transport.command('KEYS',pattern),
+ // listKeys walks the keyspace with SCAN (node-redis scanIterator yields one batch of keys per page).
+ async *scanIterator({MATCH,COUNT}){let cursor='0';do{const [next,batch]=await transport.command('SCAN',cursor,'MATCH',MATCH,'COUNT',COUNT);cursor=next;yield batch;}while(cursor!=='0');},
  del:key=>transport.command('DEL',key),
  set:(key,value,options)=>transport.command('SET',key,value,'PX',options.PX),
  lPush:(key,value)=>transport.command('LPUSH',key,value),
@@ -29,7 +30,8 @@ const client={
 const common={};
 for(const helper of ['safeParse','safeStringify']){const file=path.join(root,`framework/common/src/${helper}.ts`);const module=new Module(file);module.filename=file;module._compile(compile(await readFile(file,'utf8')),file);Object.assign(common,module.exports);}
 const exports={};
-vm.runInNewContext(compile(await readFile(path.join(root,'framework/infrastructure/redis/index.ts'),'utf8')),{exports,Buffer,require(name){
+// The source reads its default key prefix from process.env (REDIS_KEY_PREFIX); give it the real one.
+vm.runInNewContext(compile(await readFile(path.join(root,'framework/infrastructure/redis/index.ts'),'utf8')),{exports,Buffer,process:{env:process.env},require(name){
  if(name==='@forklaunch/common')return common;
  if(name==='@forklaunch/core/http')return {evaluateTelemetryOptions:()=>({enabled:{logging:false}})};
  if(name==='redis')return {createClient:()=>client};
@@ -69,12 +71,18 @@ try{
    await assert.rejects(actual.readRecord(rustKey,{tenantId:'wrong-tenant'}));
   }
   for(const text of ['', 'plain text', 'null', 'false', '0', '123', '01', '"quoted"', '[1,false]', '{"ok":true}', '{bad', '用户\n😀']) {
-   const tsKey=key(),rustKey=key(),expected=JSON.parse(JSON.stringify(common.safeParse(text)));
+   const tsKey=key(),rustKey=key(),legacyKey=key();
+   // strings are stored as JSON, so each one reads back as the same string on both sides
    await actual.putRecord({key:tsKey,value:text},compliance);
-   assert.deepEqual(await native([{op:'get',key:tsKey}],{format}),[{found:true,value:expected}]);
+   assert.deepEqual(await native([{op:'get',key:tsKey}],{format}),[{found:true,value:text}]);
    await native([{op:'put',key:rustKey,value:text}],{format});
-   assert.deepEqual(JSON.parse(JSON.stringify((await actual.readRecord(rustKey,compliance)).value)),expected);
-   assert.equal(new FieldEncryptor(master,{previousKeys:previous}).decrypt(await transport.command('GET',rustKey),tenant),text);
+   assert.equal((await actual.readRecord(rustKey,compliance)).value,text);
+   assert.equal(new FieldEncryptor(master,{previousKeys:previous}).decrypt(await transport.command('GET',rustKey),tenant),JSON.stringify(text));
+   // a record written unquoted, before strings were quoted, still reads on both sides as safeParse reads it
+   const legacy=JSON.parse(JSON.stringify(common.safeParse(text)));
+   await transport.command('SET',legacyKey,new FieldEncryptor(master,{previousKeys:previous,format}).encrypt(text,tenant));
+   assert.deepEqual(await native([{op:'get',key:legacyKey}],{format}),[{found:true,value:legacy}]);
+   assert.deepEqual(JSON.parse(JSON.stringify((await actual.readRecord(legacyKey,compliance)).value)),legacy);
   }
   const queue=key();
   await actual.enqueueBatchRecords(queue,[{order:1},{order:2}],compliance);
@@ -148,7 +156,7 @@ try{
   assert.equal((await native([{op:'deleteBatch',keys:[raw,' ']}]))[0].error,'redis_cache_invalid_key');
   assert.equal(await actual.peekRecord(raw),true);
   const [listed,prefixPeeks]=await native([{op:'keys',key:raw},{op:'peekPrefix',key:raw}],{tenant:null});
-  assert.deepEqual(listed,await actual.listKeys(raw));
+  assert.deepEqual(listed,Array.from(await actual.listKeys(raw)));
   assert.deepEqual(prefixPeeks,[[raw,true]]);
   assert.deepEqual(Array.from(await actual.peekBatchRecords(raw)),[true]);
   assert.deepEqual(await native([{op:'peekPrefix',key:literal}],{tenant:null}),[[[literal,true]]]);
@@ -156,7 +164,7 @@ try{
   for(const suffix of ['a','b','ab','x','?','[a]']){const globKey=globPrefix+suffix;keys.push(globKey);await transport.command('SET',globKey,'opaque');}
   for(const suffix of ['','[ab]','?','a','[!x]','\\?','\\[a\\]']) {
    const pattern=globPrefix+suffix;
-   assert.deepEqual((await native([{op:'matchingKeys',key:pattern+'*'}],{tenant:null}))[0],(await actual.listKeys(pattern)).sort());
+   assert.deepEqual((await native([{op:'matchingKeys',key:pattern+'*'}],{tenant:null}))[0],Array.from(await actual.listKeys(pattern)).sort());
   }
 
   assert.deepEqual(await native([{op:'deleteBatch',keys:[raw,list,corrupt,raw,absentPeek]},{op:'peekBatch',keys:[raw,list,corrupt]}],{tenant:null}),[3,[false,false,false]]);
@@ -166,5 +174,5 @@ try{
   await new Promise(resolve=>setTimeout(resolve,10));
   assert.deepEqual(await native([{op:'get',key:expires},{op:'peek',key:expires}]),[{found:false,value:null},false]);
  }
- console.log('PASS actual TypeScript/native encrypted Redis cache/queue JSON: actual safeParse/safeStringify string semantics, strict JSON opt-out, per-record batch/millisecond/persistent TTL metadata, literal prefix scans, prevalidated writes/deletes, typed existence batches without decryption, opt-in falsy queue filtering and zero-count peeks, raw client access, FIFO/batches/peeks, v2/v3 both directions, rotation, plaintext migration, falsy values, missing/expired keys and wrong-tenant/corruption rejection');
+ console.log('PASS actual TypeScript/native encrypted Redis cache/queue JSON: actual safeParse/safeStringify string semantics (strings stored as JSON, legacy unquoted records still read), strict JSON opt-out, per-record batch/millisecond/persistent TTL metadata, literal prefix scans, prevalidated writes/deletes, typed existence batches without decryption, opt-in falsy queue filtering and zero-count peeks, raw client access, FIFO/batches/peeks, v2/v3 both directions, rotation, plaintext migration, falsy values, missing/expired keys and wrong-tenant/corruption rejection');
 }finally{for(const key of keys)await transport.command('DEL',key);}

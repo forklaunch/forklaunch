@@ -2,6 +2,8 @@
 #[path = "support/bound_subscription_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use fixture::Fixture;
 #[path = "support/subscription_read_provider.rs"]
 mod provider;
@@ -102,7 +104,7 @@ async fn matrix(f: &Fixture) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        axum::serve(listener, router.into_router_with_default_mcp().unwrap())
+        axum::serve(listener, hmac_mcp::mount(router))
             .await
             .unwrap();
     });
@@ -155,8 +157,8 @@ async fn matrix(f: &Fixture) {
         409
     );
     assert_eq!(p.requests.load(Ordering::SeqCst), before_denials);
-    let mcp=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getBoundCreatedSubscription","arguments":{"params":{"publicId":id},"headers":{"authorization":sign(&path,"default")}}}})).send().await.unwrap();
+    let mcp=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign(&path,"default"))
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getBoundCreatedSubscription","arguments":{"params":{"publicId":id}}}})).send().await.unwrap();
     let mcp: Value = mcp.json().await.unwrap();
     assert_eq!(mcp["result"]["isError"], false, "{mcp}");
     sdks(&base, &id).await;

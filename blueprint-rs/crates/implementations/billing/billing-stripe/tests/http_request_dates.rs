@@ -1,4 +1,6 @@
 #![cfg(feature = "http")]
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{Json, Router, routing::post};
 use forklaunch_axum::module_auth::HmacJwksAuth;
 use forklaunch_billing_base::services::postgres::PostgresBillingStore;
@@ -72,10 +74,19 @@ async fn value(response: reqwest::Response) -> Value {
     );
     response.json().await.unwrap()
 }
-async fn rpc(client: &Client, base: &str, method: &str, params: Value) -> Value {
+/// One MCP request. `authorization` is the credential on the MCP request
+/// itself, which is the only place a tool's route takes its credential from.
+async fn rpc(
+    client: &Client,
+    base: &str,
+    authorization: &str,
+    method: &str,
+    params: Value,
+) -> Value {
     let response = client
         .post(format!("{base}/mcp"))
         .header("accept", "application/json, text/event-stream")
+        .header("authorization", authorization)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
@@ -250,7 +261,7 @@ async fn matrix(pool: &PgPool) {
                 &forklaunch_core::typescript::TypeScriptHttpSdkOptions::new("billing"),
             )
             .unwrap();
-            let (base, stop, task) = serve(router.into_router_with_default_mcp().unwrap()).await;
+            let (base, stop, task) = serve(hmac_mcp::mount(router)).await;
             if profile == BillingRequestDateProfile::Legacy {
                 let before = calls.load(Ordering::SeqCst);
                 assert_eq!(
@@ -290,7 +301,14 @@ async fn matrix(pool: &PgPool) {
                     assert!(result["startDate"].is_string());
                     input["externalId"] = json!(uuid::Uuid::new_v4().to_string());
                     let raw = input.to_string();
-                    let result=rpc(&client,&base,"tools/call",json!({"name":"createSubscription","arguments":{"body":input,"headers":{"authorization":sign("POST","/subscription",Some(&raw))}}})).await;
+                    let result = rpc(
+                        &client,
+                        &base,
+                        &sign("POST", "/subscription", Some(&raw)),
+                        "tools/call",
+                        json!({"name":"createSubscription","arguments":{"body":input}}),
+                    )
+                    .await;
                     assert_eq!(result["result"]["isError"], false, "{result}");
                 }
                 for date in [
@@ -317,7 +335,14 @@ async fn matrix(pool: &PgPool) {
                         400
                     );
                     let raw = input.to_string();
-                    let result=rpc(&client,&base,"tools/call",json!({"name":"createSubscription","arguments":{"body":input,"headers":{"authorization":sign("POST","/subscription",Some(&raw))}}})).await;
+                    let result = rpc(
+                        &client,
+                        &base,
+                        &sign("POST", "/subscription", Some(&raw)),
+                        "tools/call",
+                        json!({"name":"createSubscription","arguments":{"body":input}}),
+                    )
+                    .await;
                     assert!(
                         result.get("error").is_some() || result["result"]["isError"] == true,
                         "{result}"

@@ -1,5 +1,72 @@
 # @forklaunch/implementation-billing-stripe
 
+## 2.1.4
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+- Updated dependencies
+  - @forklaunch/implementation-billing-base@2.1.3
+  - @forklaunch/interfaces-billing@2.0.4
+
+## 2.1.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+- Updated dependencies
+  - @forklaunch/implementation-billing-base@2.1.2
+  - @forklaunch/interfaces-billing@2.0.3
+
+## 2.1.2
+
+### Patch Changes
+
+- 321af0e: Stripe `payment_link.updated` events now update payment links that were made outside this service (the Dashboard, the app's own Stripe calls). `payment_link.created` stored such a link without Stripe's object and without remembering its `plink_…` id, so the lookup added in 2.1.0 could never find it again and every later update was skipped; with mappers that require `providerFields` (the billing-stripe app's do) the link could not be stored at all, and the event failed on every delivery. The webhook now stores the link with Stripe's object and remembers its id (`StripePaymentLinkService.rememberLocalId`), and passes Stripe's object on `payment_link.updated` too, so the stored provider object stays current and keeps its id.
+
+## 2.1.1
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.6.0, @forklaunch/express 2.2.3 and @forklaunch/hyper-express 2.2.3, so apps that install these packages get one copy of the framework. In core 4.6.0 a broken network connection (an HTTP/2 GOAWAY, ECONNRESET, ...) no longer exits the service, and a fresh service creates its schema on its first deploy.
+- Updated dependencies
+  - @forklaunch/implementation-billing-base@2.1.1
+  - @forklaunch/interfaces-billing@2.0.2
+
+## 2.1.0
+
+### Minor Changes
+
+- 2c5cc35: Stripe webhooks for checkout sessions and payment links now reach the right records. Events carry Stripe's id (`cs_…`, `plink_…`) while records are keyed by a local id, so `checkout.session.completed` / `expired` could never find their session (and failed on every delivery), `payment_link.updated` never matched, and `payment_link.created` (also sent for links this service made) stored every link twice. The services now remember Stripe's id at creation (`localIdFor(stripeId)`: cache alias, then the stored row's `providerFields.id` with the database backup on); the webhook settles by the local id and skips objects this service did not create. Payment link and checkout session reads fall back to the database backup once the cache entry expires (it lasts an hour; links live for months, sessions 24 hours). When payment methods are chosen, requests opt out of Stripe Managed Payments (`managed_payments: { enabled: false }`, unless the caller set it), which otherwise refuses `payment_method_types` on accounts where it is on by default. Stripe's own error (type, code, message) is logged when a payment link or checkout session is refused.
+
+### Patch Changes
+
+- Updated dependencies [2c5cc35]
+  - @forklaunch/implementation-billing-base@2.1.0
+
+## 2.0.1
+
+### Patch Changes
+
+- d8df1e0: Republish on the current framework: `@forklaunch/common` 2.0.0, `@forklaunch/core` 4.1.1 and MikroORM 7.2.13. The previous versions on npm still pinned core 4.1.0 and MikroORM 7.2.10, so apps on core 4.1.1 got two MikroORM copies.
+- Updated dependencies [d8df1e0]
+  - @forklaunch/implementation-billing-base@2.0.1
+  - @forklaunch/interfaces-billing@2.0.1
+
+## 2.0.0
+
+### Major Changes
+
+- 4ec1f4b: Built on `@forklaunch/core` 4 and `@mikro-orm/core` 7.2.10. The previous versions depend on core 3 and pin MikroORM 7.2.5, so an application on core 4 that used them installed two copies of each and its entity types stopped matching.
+
+  Breaking, because core 4 changes defaults these packages run with: cross-origin browser access is denied unless the application names its origins (`CORS_ORIGINS` or a `cors` option), an HMAC-signed request is accepted once and only within 5 minutes of the server clock (multi-instance services need a shared nonce store), and JWT verification pins the signature algorithm. See the `@forklaunch/core` 4.0.0 changelog for what to change. 0.x packages take a minor bump, the 0.x equivalent of a major.
+
+### Patch Changes
+
+- Updated dependencies [4ec1f4b]
+  - @forklaunch/implementation-billing-base@2.0.0
+  - @forklaunch/interfaces-billing@2.0.0
+
 ## 1.3.0
 
 ### Minor Changes

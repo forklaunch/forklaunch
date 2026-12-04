@@ -1,6 +1,7 @@
 //! Agent routes: JWT auth, the tool listing and approval for write tools.
-//! The model is scripted and sessions come from a test verifier, so these
-//! tests need no network, model connection or identity provider.
+//! The model is scripted, sessions come from a test verifier and approvals
+//! are recorded in memory, so these tests need no network, model connection,
+//! identity provider or Redis.
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,7 +10,9 @@ use axum::{
 use forklaunch_axum::agent::jwt_policy;
 use forklaunch_axum::native::SessionPolicy;
 use forklaunch_axum::session::{AuthenticatedSession, AuthenticationFuture};
-use forklaunch_core::agent::{AgentBuilder, BoxFuture, ModelBackend, ModelChunks, ModelError, Tool};
+use forklaunch_core::agent::{
+    AgentBuilder, BoxFuture, InMemoryApprovalStore, ModelBackend, ModelChunks, ModelError, Tool,
+};
 use forklaunch_core::auth::jwt::{Algorithm, RemoteJwks, RemoteJwksConfig, Validation};
 use forklaunch_core::auth::{AuthError, Principal};
 use forklaunch_core::http::FrameworkRequest;
@@ -34,11 +37,15 @@ impl ModelBackend for ScriptedModel {
     }
 }
 
+/// The agent with a scripted model. Approvals are recorded in this process
+/// (`from_env` records them in Redis); without a store, tools that need
+/// approval are switched off.
 fn scripted(agent: AgentBuilder, responses: Vec<Value>) -> AgentBuilder {
     agent
         .model("test-model")
         .streaming(false)
         .continuation_secret("test-continuation-secret")
+        .approval_store(InMemoryApprovalStore::new())
         .model_backend(Arc::new(ScriptedModel(Mutex::new(responses.into()))))
 }
 
@@ -61,13 +68,18 @@ fn test_sessions() -> SessionPolicy {
 }
 
 fn router(runtime: AgentRuntime) -> Router {
-    // `register` requires a JWKS URL at startup; every test replaces the auth
-    // policy below, so this placeholder is never contacted.
-    static JWKS: Once = Once::new();
-    JWKS.call_once(|| {
-        if env::var_os("JWKS_PUBLIC_KEY_URL").is_none() {
-            // SAFETY: set once, before any test reads the setting.
-            unsafe { env::set_var("JWKS_PUBLIC_KEY_URL", "http://127.0.0.1:9/jwks") };
+    // `register` requires a JWKS URL and a Redis URL at startup; every test
+    // replaces the agent below, so these placeholders are never contacted.
+    static SETTINGS: Once = Once::new();
+    SETTINGS.call_once(|| {
+        for (key, value) in [
+            ("JWKS_PUBLIC_KEY_URL", "http://127.0.0.1:9/jwks"),
+            ("REDIS_URL", "redis://127.0.0.1:9/0"),
+        ] {
+            if env::var_os(key).is_none() {
+                // SAFETY: set once, before any test reads the setting.
+                unsafe { env::set_var(key, value) };
+            }
         }
     });
     let mut state = {{crate_module}}::register(ServiceConfig::default()).unwrap();
@@ -151,15 +163,43 @@ async fn write_tools_wait_for_approval() {
     assert_eq!(paused["approval"]["name"], "create_draft");
     assert_eq!(*calls.lock().unwrap(), 0);
     let continuation = paused["approval"]["continuation"].clone();
-    let (status, done) = send(
-        &router,
-        "POST",
-        "/api/v1/agent/tasks",
-        Some(json!({"continuation": continuation, "decision": "approve"})),
-    )
-    .await;
+    let decision = json!({"continuation": continuation, "decision": "approve"});
+    let (status, done) = send(&router, "POST", "/api/v1/agent/tasks", Some(decision.clone())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(done["answer"], "Created the draft.");
     assert_eq!(done["toolCalls"][0]["name"], "create_draft");
     assert_eq!(*calls.lock().unwrap(), 1);
+    // An approval is used once: posting it again runs nothing.
+    let (status, _) = send(&router, "POST", "/api/v1/agent/tasks", Some(decision)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(*calls.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn write_tools_are_off_without_an_approval_store() {
+    let write = Tool::new(
+        "create_draft",
+        "Create draft",
+        "Creates a draft note.",
+        json!({"type": "object", "properties": {"title": {"type": "string"}}}),
+    )
+    .handler(|_, _| async { Ok(json!({"id": "draft-1"})) });
+    let agent = builder()
+        .tool(write)
+        .model("test-model")
+        .continuation_secret("test-continuation-secret")
+        .build()
+        .unwrap();
+    let router = router(AgentRuntime::new(agent, test_sessions()));
+    let (status, listing) = send(&router, "GET", "/api/v1/agent/tools", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let tool = listing["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "create_draft")
+        .cloned()
+        .unwrap();
+    assert_eq!(tool["requiresApproval"], true);
+    assert_eq!(tool["available"], false);
 }

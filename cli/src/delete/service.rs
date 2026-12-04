@@ -61,6 +61,7 @@ impl CliCommand for ServiceCommand {
                 Arg::new("continue")
                     .short('c')
                     .long("continue")
+                    .visible_alias("yes")
                     .help("Delete without asking for confirmation")
                     .action(ArgAction::SetTrue),
             )
@@ -90,14 +91,21 @@ impl CliCommand for ServiceCommand {
 
         crate::sdk::typescript_build::preflight_lifecycle(&app_root_path, &service_name)?;
         let sdk_manifest: toml::Value = toml::from_str(&read_to_string(&manifest_path)?)?;
-        let sdk_modules = sdk_manifest.get("modules_path").and_then(toml::Value::as_str).unwrap_or("src");
-        crate::init::rust_project::ensure_service_sdk_deletable(&app_root_path, &format!("{sdk_modules}/{service_name}"))?;
+        let sdk_modules = sdk_manifest
+            .get("modules_path")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("src");
+        crate::init::rust_project::ensure_service_sdk_deletable(
+            &app_root_path,
+            &format!("{sdk_modules}/{service_name}"),
+        )?;
 
         if rust_project::is_rust_project(&app_root_path, &service_name)? {
             if !matches.get_flag("continue") {
                 let continue_delete = prompt_for_confirmation(
                     &mut line_editor,
                     "This operation is irreversible. Do you want to continue? (y/N) ",
+                    "--yes",
                 )?;
                 if !continue_delete {
                     log_error!(stdout, "Deletion cancelled");
@@ -153,6 +161,7 @@ impl CliCommand for ServiceCommand {
             let continue_delete = prompt_for_confirmation(
                 &mut line_editor,
                 "This operation is irreversible. Do you want to continue? (y/N) ",
+                "--yes",
             )?;
 
             if !continue_delete {
@@ -301,7 +310,10 @@ impl CliCommand for ServiceCommand {
         crate::sdk::typescript_build::remove_hook(&app_root_path, &service_name)?;
         // The manifest entry is already gone, so remove_hook cannot find the
         // generated Rust SDK member; image planning would trip over it.
-        crate::init::rust_project::remove_typescript_sdk_member(&app_root_path, &service_base_path.join(&service_name))?;
+        crate::init::rust_project::remove_typescript_sdk_member(
+            &app_root_path,
+            &service_base_path.join(&service_name),
+        )?;
         crate::init::rust_project::refresh_mixed_images(&app_root_path)?;
 
         log_ok!(stdout, "{} deleted successfully!", service_name);

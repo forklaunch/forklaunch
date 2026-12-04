@@ -41,7 +41,7 @@ src/modules/assistant/
 
 Settings it needs: `AGENT_MODEL` and the model gateway settings (the platform
 and the desktop preview set these), `HMAC_SECRET_KEY` (written by init; seals
-approvals), `<SERVICE>_URL` per exposed service, `<NAME>_MCP_URL` per MCP
+approvals), `REDIS_URL` (records used approvals), `<SERVICE>_URL` per exposed service, `<NAME>_MCP_URL` per MCP
 server, plus any connector credentials you add.
 
 ## The four kinds of tool
@@ -122,9 +122,38 @@ Rules:
 Tools without `readOnlyHint: true` pause the run. The stream sends
 `approval_required` with the tool, arguments and a sealed `continuation`; the
 client resumes with `{ continuation, decision: "approve" | "deny" }` on the same
-route. Continuations expire after 15 minutes and only work for the same user.
-The desktop Test agent shows Approve / Deny. Do not try to skip approval by
-marking a write tool read-only.
+route. The desktop Test agent shows Approve / Deny. Do not try to skip approval
+by marking a write tool read-only.
+
+- **Single use.** Each continuation can be decided once. Approve and deny both
+  use it up; posting it again (a double click, a retry, a replayed request, or
+  the same post arriving on two copies at once) answers 409 with code
+  `approval_already_used` and runs nothing. Show "already decided" and let the
+  user ask again; never retry a decision automatically.
+- **The store.** Used approvals are recorded in a store shared by every copy of
+  the service and kept across restarts and scale to zero. `init agent` wires
+  the service's Redis cache:
+  `approvals: { store: () => ci.resolve(tokens.TtlCache) }` in
+  `agent.config.ts`. Keep it. Without a store, tools that need approval are
+  switched off (`available: false` in `GET /tools`) and a posted continuation
+  answers 503 `approval_store_missing`; read-only tools still work. If Redis is
+  down, a decision answers 503 `approval_store_unavailable` and runs nothing.
+  `new InMemoryApprovalStore()` is for tests only: each copy would keep its
+  own list, and a restart forgets it.
+- **Binding.** A continuation works only for the user, the organization
+  (`tenantId`, from `activeOrganizationId` or `organizationId`) and the agent
+  it was issued to; anything else answers 400 `approval_invalid`.
+- **Expiry.** 15 minutes by default; set `approvals: { ttlMs }` (1 second to
+  24 hours) only with a reason.
+- Approval failures carry a `code` on `AgentError.code` and on the stream's
+  `error` event: `approval_already_used`, `approval_invalid`,
+  `approval_store_missing`, `approval_store_unavailable`.
+- Rust agents: `init agent --language rust` adds Redis to the agent service
+  (`REDIS_URL`, `forklaunch-infrastructure-redis` with the `agent` feature) and
+  `AgentRuntime::from_env` adds
+  `.approval_store(RedisApprovalStore::new(redis_infrastructure::config()?.url))`.
+  Set `.approval_ttl(..)` only with a reason. Generated tests use
+  `InMemoryApprovalStore`, so they need no Redis.
 
 ## Credentials
 
@@ -150,7 +179,8 @@ model call, 30 s per tool, 64 KiB per tool result. Change them with
 
 For each tool: input validation, the happy path with the external call stubbed,
 an upstream error becoming a thrown Error, and the annotations (assert
-`requiresApproval` from `agent.listTools`). Keep `__test__/agent.test.ts`
+`requiresApproval` from `agent.listTools`). Agents built in tests that check
+approvals pass `approvals: { store: new InMemoryApprovalStore() }`. Keep `__test__/agent.test.ts`
 passing. Never call real providers or models in tests.
 
 ## Checking an agent

@@ -30,10 +30,15 @@ struct Contact {
     note: Option<String>,
 }
 struct Store(Mutex<Vec<Value>>);
+/// The row's counted-from time: `created`, or the policy's counts-from
+/// column (`deleted`), which may be null (never due).
+fn counted_from(row: &Value, request: RetentionRequest<'_>) -> Option<u64> {
+    row[request.policy.counts_from().unwrap_or("created")].as_u64()
+}
 fn eligible(row: &Value, request: RetentionRequest<'_>) -> bool {
     row["tenant"].as_str() == Some(request.tenant.id())
-        && request.policy.eligible(
-            SystemTime::UNIX_EPOCH + Duration::from_secs(row["created"].as_u64().unwrap()),
+        && request.policy.eligible_from(
+            counted_from(row, request).map(|at| SystemTime::UNIX_EPOCH + Duration::from_secs(at)),
             row["marked"].as_bool().unwrap(),
         )
 }
@@ -59,7 +64,7 @@ impl RetentionStore for Store {
             .iter()
             .enumerate()
             .filter(|(_, row)| eligible(row, request))
-            .map(|(index, row)| (index, row["created"].as_u64().unwrap()))
+            .map(|(index, row)| (index, counted_from(row, request).unwrap()))
             .collect();
         selected.sort_by_key(|(_, created)| *created);
         selected.truncate(request.batch_size);
@@ -96,11 +101,13 @@ fn main() {
         } else {
             RetentionAction::Anonymize
         };
-        let policies = [RetentionPolicy::for_entity::<Contact>(
-            SystemTime::UNIX_EPOCH + Duration::from_secs(10),
-            action,
-        )
-        .unwrap()];
+        let cutoff = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let policies = [match case["from"].as_str() {
+            Some("deletedAt") => {
+                RetentionPolicy::counting_from::<Contact>(cutoff, action, "deleted").unwrap()
+            }
+            _ => RetentionPolicy::for_entity::<Contact>(cutoff, action).unwrap(),
+        }];
         let options = EnforcementOptions {
             dry_run: case["dryRun"].as_bool().unwrap(),
             batch_size: case["batchSize"].as_u64().unwrap().try_into().unwrap(),

@@ -214,7 +214,8 @@ export class Application<
         this.mcpConfiguration,
         options,
         contentTypeMapping,
-        authenticate
+        authenticate,
+        this.openTelemetryCollector
       );
 
       if (additionalTools) {
@@ -228,6 +229,19 @@ export class Application<
           sessionIdleTimeoutMs,
           workerCount: this.hostingConfiguration?.workerCount
         });
+        // RFC 9728 Protected Resource Metadata, when MCP OAuth is on.
+        for (const metadataPath of mcpHandler.metadataPaths) {
+          this.internal.get(metadataPath, async (_req, res, next) => {
+            try {
+              await writeFetchResponse(
+                mcpHandler.protectedResourceMetadata(),
+                res
+              );
+            } catch (error) {
+              next(error);
+            }
+          });
+        }
         this.internal.all(mcpPath ?? '/mcp', async (req, res, next) => {
           try {
             const response = await mcpHandler.handle(

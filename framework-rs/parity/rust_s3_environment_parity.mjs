@@ -14,7 +14,7 @@ const ts=require(require.resolve('typescript',{paths:[path.dirname(await realpat
 const exports={};
 const localRequire=name=>{
  if(name==='@aws-sdk/client-s3')return {S3Client:class{constructor(config){this.config=config;}}};
- if(['@aws-sdk/s3-presigned-post','@aws-sdk/lib-storage','@aws-sdk/s3-request-presigner'].includes(name))return {};
+ if(['@aws-sdk/s3-presigned-post','@aws-sdk/lib-storage','@aws-sdk/s3-request-presigner','@aws-sdk/client-sts'].includes(name))return {};
  if(name==='stream')return {Readable};
  throw new Error(`Unexpected runtime import ${name}`);
 };

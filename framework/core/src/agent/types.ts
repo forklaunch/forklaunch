@@ -13,6 +13,11 @@ export type JsonSchema = Record<string, unknown>;
 /** Per-call context. `authorization` is the caller's own header, forwarded to app services. */
 export interface AgentToolContext {
   userId: string;
+  /**
+   * The caller's tenant (organization), when the app has tenants. An approval
+   * is bound to it: it can only be decided in the tenant it was issued in.
+   */
+  tenantId?: string;
   authorization?: string;
   signal: AbortSignal;
 }
@@ -93,7 +98,7 @@ export type AgentEvent =
       continuation: string;
     }
   | { type: 'done'; model: string }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string; code?: AgentErrorCode };
 
 /** Body of the task routes: start a task, or resume one after an approval. */
 export type AgentTaskRequest =
@@ -106,10 +111,29 @@ export interface AgentTaskResult {
   approval?: Extract<AgentEvent, { type: 'approval_required' }>;
 }
 
+/**
+ * Machine-readable reason on approval failures, on `AgentError.code` and on
+ * the stream's `error` event:
+ * - `approval_already_used` (HTTP 409): this continuation was already
+ *   approved or denied (by this or a simultaneous request). The tool did not
+ *   run again.
+ * - `approval_invalid` (HTTP 400): expired, changed, or issued to another user, tenant or
+ *   agent.
+ * - `approval_store_missing` (HTTP 503): the agent has no `approvals.store`, so tools
+ *   that need approval are switched off.
+ * - `approval_store_unavailable` (HTTP 503): the store failed; nothing ran.
+ */
+export type AgentErrorCode =
+  | 'approval_already_used'
+  | 'approval_invalid'
+  | 'approval_store_missing'
+  | 'approval_store_unavailable';
+
 export class AgentError extends Error {
   constructor(
-    readonly status: 400 | 401 | 429 | 502 | 503,
-    message: string
+    readonly status: 400 | 401 | 409 | 429 | 502 | 503,
+    message: string,
+    readonly code?: AgentErrorCode
   ) {
     super(message);
     this.name = 'AgentError';

@@ -1,5 +1,159 @@
 # @forklaunch/core
 
+## 4.8.0
+
+### Minor Changes
+
+- f28ab4d: Post-quantum signed tokens. New in `@forklaunch/core/http`: `generateAppTokenKey`, `createAppTokenSigner` and `createAppTokenVerifier` sign and verify tokens an app issues and checks itself (service to service, internal JWTs) with **ML-DSA-65** (FIPS 204) by default, in the JOSE form of RFC 9964 (`alg: "ML-DSA-65"`, keys `kty: "AKP"` with `pub`, and the 32-byte seed as `priv`). `ES384` (P-384) is the option for tokens other software must verify. Both are interoperable with the Rust framework (`forklaunch_core::auth::jwt::MlDsa65SigningKey`); tests verify Rust-signed tokens here and Node-signed tokens there. ML-DSA needs Node 24.7+ (generated apps run Node 26); `supportsMlDsa()` reports it.
+
+  The JWT verifier's allow-list for `kty: "AKP"` keys is now explicit: such a key verifies only `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`, and only the one its `alg` names (`POST_QUANTUM_JWT_ALGORITHMS`). Before, an AKP key verified whatever `alg` it declared. RSA, EC, Ed25519 and HMAC verification are unchanged, so existing apps keep working.
+
+  ML-DSA-65 signatures are 3309 bytes, so a token is about 4.5–5 KB: send it as a bearer header, never in a cookie (browsers cap cookies at 4096 bytes). The signer refuses tokens over 8 KB.
+
+## 4.7.0
+
+### Minor Changes
+
+- 937089d: `chat.completions.create()` on the model gateway clients (`createModelGatewayClient`, `createPreviewModelGatewayClient`, `createLocalModelGatewayClient`) takes an optional second argument `{ signal }`, like `stream()` already did. Aborting the signal cancels the HTTP request, so a caller that gives up (for example a chat turn the user closed) no longer leaves the upstream model call running. The local client keeps its 60 s timeout alongside the caller's signal. `defineAgent` now passes the run's signal to non-streaming model calls too. The options type is exported as `ModelGatewayRequestOptions`.
+
+## 4.6.0
+
+### Minor Changes
+
+- b057526: Add `migrateOrCreateSchema` (`@forklaunch/core/persistence`), the production migrate step for generated services. Under the same advisory lock as `runMigrationsWithLock`:
+
+  - A service with no migrations whose tables do not exist yet gets its schema created from the entities (MikroORM SchemaGenerator), with a loud log line. A fresh `forklaunch init service` no longer deploys into `relation "<service>_record" does not exist`. Nothing is created when any of the service's tables already exists; missing ones are reported instead.
+  - When migrations are added later and none has run yet, leading migrations that only create tables that already exist (the initial migration from `migrate:init`) are recorded as executed instead of run, as MikroORM's own `migration:create --initial` does. Later migrations then apply normally. An initial migration whose tables only partly exist fails with an explanation.
+  - After migrating, a difference between the database and the entities is logged with its SQL (never applied).
+
+  Postgres and the other SQL databases are covered; MongoDB only runs its migrations.
+
+## 4.5.0
+
+### Minor Changes
+
+- b0e9b4c: A broken network connection no longer exits the service. The framework's `uncaughtException` / `unhandledRejection` handlers (installed with the first router, and in cluster workers) now keep the process alive for an `Error` whose own `code` is a broken-connection code (`ERR_HTTP2_SESSION_ERROR`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `UND_ERR_SOCKET`, ...; see `TRANSIENT_NETWORK_ERROR_CODES`), logging it at error level with its stack. More than 20 of them within a minute is fatal. Everything else still exits 1, now logged with its stack. This is the crash where Node 26's fetch (undici 8) negotiated HTTP/2 and one peer GOAWAY surfaced as `ERR_HTTP2_SESSION_ERROR` with no listener. New exports from `@forklaunch/core/http`: `createProcessErrorHandlers`, `isTransientNetworkError`, `TRANSIENT_NETWORK_ERROR_CODES`, and the opt-in `useHttp1ForOutboundFetch()`, which pins outbound global fetch to HTTP/1.1 (call once at startup; nothing calls it by default).
+
+## 4.4.0
+
+### Minor Changes
+
+- 91206ec: Retention can count from a date other than `createdAt`. `RetentionPolicy` takes an optional `from` naming a date property of the entity (`{ duration: RetentionDuration.days(30), action: 'delete', from: 'deletedAt' }`): `RetentionService` (and so the scheduled `enforce-retention` job) processes only rows where that property is set and older than the duration, so rows with a null `from` (an account that is still open) are never due. `from` is type-checked against the entity's properties and validated at boot (it must exist, be unclassified, and not be a relation). Policies without `from` keep counting from `createdAt` exactly as before.
+
+## 4.3.0
+
+### Minor Changes
+
+- e55f5f8: Security: MCP tools never take credentials from the model, and the MCP endpoint is no longer open in front of authenticated routes.
+
+  - Tool input schemas no longer include the `authorization` header, or the route's own `auth.headerName`. A route called through a tool sees only the credential on the MCP request; a tool argument can neither supply nor override it. Other declared request headers stay tool inputs.
+  - When any exposed tool calls a route that needs a credential and `mcp.authenticate` is not set, the MCP endpoint now requires a credential and verifies it the way those routes do (same header, prefix, keys, issuer and audience). Requests without a valid one get `401` with `WWW-Authenticate: Bearer`. An app whose exposed routes are all public keeps an open endpoint. A startup log line says when this check is in effect; set `mcp.authenticate` to replace it.
+  - HMAC credentials cannot pass that default check (a signature covers one request, not the MCP request), so tools for HMAC routes need an `mcp.authenticate` hook to be reachable.
+  - New export `createRouteMcpAuthenticate(routeAuths)` builds that default check.
+
+- a0ac7d2: MCP authorization (MCP spec 2026-07-28), resource-server side: set `mcp.oauth` (or `MCP_AUTHORIZATION_SERVERS`, `MCP_RESOURCE_URL`, `MCP_JWKS_URL`, `MCP_SCOPES_SUPPORTED`, `MCP_REQUIRED_SCOPES`) and the MCP endpoint publishes OAuth 2.0 Protected Resource Metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and its path-inserted URL, answers 401 with `WWW-Authenticate: Bearer resource_metadata="…"` (plus `scope`, and `error="invalid_token"` when a token was sent), and accepts only JWTs issued for it: signed by the authorization server, from an accepted issuer, with `aud` containing the canonical resource (RFC 8707). A token missing a required scope gets 403 `insufficient_scope`. New exports: `resolveMcpOAuth`, `createMcpOAuthAuthenticate`, `mcpProtectedResourceMetadata`, `mcpBearerChallenge`, `canonicalMcpResource`, `McpInsufficientScopeError`.
+- f29ee2e: Add `runMigrationsWithLock` (`@forklaunch/core/persistence`): runs a MikroORM migrator under a Postgres advisory lock keyed on the database, so components that start together on a fresh database (service, worker, retention task, scale-to-zero image build) apply the schema once instead of failing with `23505` on `pg_type_typname_nsp_index`.
+
+### Patch Changes
+
+- 540f15b: `PaymentsStatus` gains an optional `testMode`: true when the platform runs the environment's payments in a Stripe sandbox. The gateway mock answers it (`MOCK_PAYMENTS_TEST_MODE=1` for true).
+
+## 4.2.0
+
+### Minor Changes
+
+- db18848: Agent approvals are single-use. Posting the same approved (or denied) continuation again used to run the tool again; now each continuation can be decided once, across every copy of the service.
+
+  - `defineAgent({ approvals: { store, ttlMs } })`. `store` is the app's Redis `TtlCache` (it needs `putRecordIfAbsent`, which the Redis cache has) or any `ApprovalStore` (`claim(id, ttlMs)`, atomic). The decision is claimed before anything runs, for approve and deny alike. A second post gets `AgentError(409, ..., 'approval_already_used')` (on the stream: an `error` event with `code: 'approval_already_used'`) and nothing runs. A store failure gets 503 `approval_store_unavailable` and nothing runs.
+  - **Behaviour change for agents without a store:** tools that need approval are not offered (`available: false` in `listTools`, with the reason) and a posted continuation gets 503 `approval_store_missing`. Read-only tools are unaffected. Add `approvals: { store: () => ci.resolve(tokens.TtlCache) }` to `agent.config.ts` to keep them.
+  - Continuations are format version 2 (`v: 2`: random `id`, `agent`, `tenantId`). They are bound to the user, the tenant (`AgentToolContext.tenantId`) and the agent; version 1 tokens still in flight at deploy are refused with 400 `approval_invalid` and the user asks again.
+  - `approvals.ttlMs` sets how long a user has to decide (default 15 minutes, 1 second to 24 hours).
+  - New exports: `InMemoryApprovalStore` (tests and single-process development only), `ttlCacheApprovalStore`, `resolveApprovalStore`, `ApprovalStore`, `ApprovalCache`, `ContinuationBinding`, `CONTINUATION_TTL_MS`, `MAX_CONTINUATION_TTL_MS`, and `AgentErrorCode` on `AgentError.code`.
+  - Agent controllers should declare `409: string` on `POST /tasks` (generated ones do), or the framework's response check turns the 409 into a 500.
+
+### Patch Changes
+
+- a5bc1c6: Application logs reach the OpenTelemetry collector again. Since 4.0.0, `PinoLogger` emitted log records through `@opentelemetry/api-logs`, while `NodeSDK` (sdk-node 0.301) registers its logger provider on `@opentelemetry/api`'s `logs` global. The two never met, so every log record went to a no-op logger and was dropped without an error, while traces and metrics from the same service exported normally. `PinoLogger` now emits through `@opentelemetry/api`, and the unused `@opentelemetry/api-logs` dependency is removed.
+
+## 4.1.1
+
+### Patch Changes
+
+- 8c17154: Retention enforcement now actually runs, and its one-shot process always exits.
+
+  - Fix forklaunch#197: the compliance, retention and user-id registries and the encryption tenant context/encryptor now live on `globalThis` (`Symbol.for` keys). With `--no-splitting` the `persistence` and `services` bundles each inlined their own copy, so `RetentionService` (services) never saw policies registered by `defineComplianceEntity` (persistence) and every run reported "No retention policies registered". The tenant bound by `withEncryptionContext` in services was also invisible to encrypted columns in persistence.
+  - `runRetentionEnforcement` exits on success (0), on enforcement errors or a thrown error (1), and after a 30-minute watchdog (2). It takes optional `{ close, timeoutMs, closeTimeoutMs }`; `close` (e.g. the ORM) is bounded at 5 seconds and never blocks the exit.
+
+- `safeStringify` now JSON-encodes strings (`safeStringify('123')` is `'"123"'`)
+  instead of returning them as-is, so `safeParse(safeStringify(s))` gives back the
+  same string. Before, a string that looked like a number, boolean or JSON came
+  back as that type; Redis cache values were affected.
+
+  New `toPlainString` for headers, form fields and query values, where a string
+  should stay unquoted. The express and hyper-express `setHeader` wrappers, the
+  universal SDK and the MCP generator use it, so header, form and query values
+  are unchanged on the wire. Mixed-type enum columns keep storing strings
+  unquoted, so existing rows still match queries.
+
+  Two outputs do change for strings:
+  - A string passed as `body.json` to the universal SDK is now sent as a JSON
+    string (quoted). If you were passing pre-serialized JSON text, pass the
+    object instead, or it is encoded twice.
+  - An MCP tool whose JSON response is a top-level string now shows it quoted,
+    as the Rust MCP server already did.
+
+  Cached string values written before this change were stored unquoted. They
+  still read back, but one that looks like JSON (`'123'`) reads as that type
+  until it is written again. The Rust `JsonRecordCodec` in TypeScript-compatible
+  mode now also writes strings as JSON, so both sides agree.
+
+  hyper-express `setHeader` changes for arrays and newlines, to match express:
+  - An array value is now sent as one header line per item instead of one value
+    joined with `\n`.
+  - A header value containing CR, LF or NUL now throws a `TypeError` instead of
+    being written to the response, where it could add headers of its own.
+
+  If you call `safeStringify` on a string and expect the raw string back, switch
+  to `toPlainString`.
+
+  This is a major version of `@forklaunch/common` so that already published
+  packages, which depend on `@forklaunch/common` `^1`, keep the old
+  `safeStringify`. Their code still passes header, query and enum values through
+  it and would send them quoted. Every package that depends on common is released
+  with this change and depends on `^2`.
+
+- Updated dependencies
+  - @forklaunch/common@2.0.0
+  - @forklaunch/validator@1.3.1
+
+## 4.1.0
+
+### Minor Changes
+
+- 8dc54d6: The `cors` application option accepts `'environment'`, which states that the application takes its allowed origins from `CORS_ORIGINS` (the same behaviour as leaving the option out). Creating an application with no `cors` option is now marked `@deprecated`, so a linter with a no-deprecated rule (`typescript/no-deprecated` in oxlint, `@typescript-eslint/no-deprecated`) points at every application that has not said how it answers cross-origin browser requests since the 4.0 default changed. To clear it, pass `cors: 'environment'` or `cors: { origin: [...] }`. Nothing changes at runtime.
+
+## 4.0.0
+
+### Major Changes
+
+- d612dd6: BREAKING: cross-origin browser access is now denied unless the application names its origins. An application created without a `cors` option used to answer every origin with `Access-Control-Allow-Origin: *`; it now allows only the origins in the comma separated `CORS_ORIGINS` environment variable, and when that is unset it allows no origin when `NODE_ENV=production` and only `localhost` / `127.0.0.1` / `[::1]` otherwise (one startup warning explains this). Who is affected: any service with a browser frontend on a different origin that passes no `cors` option and has no `CORS_ORIGINS` set. Fix: set `CORS_ORIGINS=https://your-ui` (several: `CORS_ORIGINS=https://app.example.com,https://admin.example.com`), or pass `cors: { origin: ['https://your-ui'] }` in the application options. Server-to-server, curl and same-origin callers are unaffected. An explicit `cors` option is still used exactly as given, which means an object without `origin`, including an empty `cors: {}`, still allows every origin; a startup warning now says so. `Access-Control-Allow-Credentials: true` is never sent together with a wildcard origin (browsers already rejected that pair): name the origins to use credentials.
+- d612dd6: BREAKING: an HMAC-signed request (`auth: { hmac }`, internal service-to-service routes) is now accepted only once. Its timestamp must be within 5 minutes of the server clock in either direction, its signature is compared in constant time, and its nonce cannot be reused inside that window; a missing or malformed timestamp is a 401 and an unknown key id a 403. Who is affected: callers whose clock is more than 5 minutes off, and hand-written signers that reuse a nonce or cache the `authorization` header across requests (the framework signers, `generateHmacAuthHeaders` and `universalSdk({ hmac })`, already sign every request freshly). Fix: sync clocks, and sign every request, including retries, with a new timestamp and nonce; the window is configurable with `hmac: { secretKeys, maxSkewMs }`. Multi-instance apps must act: used nonces are remembered in process memory by default, which protects a single process only, so an app running several copies needs a shared store, `hmac: { secretKeys, nonceStore: redisTtlCache }`. `TtlCache` gains an optional atomic `putRecordIfAbsent`, implemented by `RedisTtlCache` with `SET NX PX`, and the nonce store uses it; a cache without it still works but falls back to a non-atomic check followed by a write. A custom store can implement `HmacNonceStore` (`claim(key, ttlMs)`). `maxSkewMs` and `nonceStore` are also accepted by `bindRuntimeAuth`. The HMAC failure debug log no longer contains the expected signature or the request body.
+- d612dd6: BREAKING: JWT verification always pins the signature algorithm. `jwt: { signatureKey }` accepts `HS256` only; `jwt: { jwksPublicKey }` and `jwt: { jwksPublicKeyUrl }` accept only the asymmetric algorithms that fit each key (RS*/PS* for RSA, ES256/384/512 by curve, EdDSA for Ed25519, or the key's own `alg`), never an HMAC algorithm and never `none`. Who is affected: services whose tokens are signed with `HS384` or `HS512`, and services that passed a symmetric (`kty: 'oct'`) JWK as `jwksPublicKey`. Fix: add the algorithm to the auth config, for example `jwt: { signatureKey, algorithms: ['HS512'] }`, and move a shared secret to `signatureKey`. New optional settings on every `jwt` config, also accepted by `bindRuntimeAuth`: `algorithms` (narrows the list), `issuer` and `audience` (checked only when set; an empty value rejects tokens instead of switching the check off).
+
+### Patch Changes
+
+- e9d7bdd: Moves `@forklaunch/opentelemetry-instrumentation-hyper-express` to 0.0.6, which no longer depends on `@opentelemetry/core` 1.x (GHSA-8988-4f7v-96qf, unbounded memory allocation in W3C Baggage propagation).
+
+## 3.5.0
+
+### Minor Changes
+
+- f047dec: Serve MCP at `/mcp` (or `mcp.path`) on the application port, the way Rust services do, instead of a second listener on `MCP_PORT` / `PORT + 2000`. A separate listener is still used when `mcp.port`, `MCP_PORT` or `MCP_LISTENER=separate` is set; set `MCP_LISTENER=separate` to keep MCP clients that point at `PORT + 2000` working. Sessions are stateless by default so any worker or task can answer; `mcp.sessions: 'stateful'` keeps in-memory sessions (single worker only) that close after `sessionIdleTimeoutMs` (default 15 minutes) idle. A failed `authenticate` returns 401 with `WWW-Authenticate: Bearer`, and hyper-express now applies `authenticate`. Tools forward the caller's `Authorization`, `x-correlation-id` and trace headers to the routes they call; a header the tool supplies wins.
+
+### Patch Changes
+
+- eb7c292: Pass the OpenTelemetry metric reader through `metricReaders`, which replaces the removed `metricReader` option
+
 ## 3.4.0
 
 ### Minor Changes

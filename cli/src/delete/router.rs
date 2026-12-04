@@ -72,6 +72,7 @@ impl CliCommand for RouterCommand {
                 Arg::new("continue")
                     .short('c')
                     .long("continue")
+                    .visible_alias("yes")
                     .help("Delete without asking for confirmation")
                     .action(ArgAction::SetTrue),
             )
@@ -105,6 +106,7 @@ impl CliCommand for RouterCommand {
                 let continue_delete = prompt_for_confirmation(
                     &mut line_editor,
                     "This operation is irreversible. Do you want to continue? (y/N) ",
+                    "--yes",
                 )?;
                 if !continue_delete {
                     log_error!(stdout, "Deletion cancelled");
@@ -168,6 +170,7 @@ impl CliCommand for RouterCommand {
             let continue_delete = prompt_for_confirmation(
                 &mut line_editor,
                 "This operation is irreversible. Do you want to continue? (y/N) ",
+                "--yes",
             )?;
 
             if !continue_delete {

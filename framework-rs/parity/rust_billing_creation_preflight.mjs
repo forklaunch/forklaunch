@@ -42,10 +42,15 @@ let cases=0;
   const Service=actual.load(path.join(root,`blueprint/implementations/billing/stripe/services/${profile.name}.service.ts`))['Stripe'+profile.kind+'Service'];
   const calls=[],id=randomUUID();let sent;
   const em=new FixtureEntityManager();Object.assign(em,{create(_entity,fields){calls.push('orm:create');return {id,...fields};},async transactional(fn){calls.push('orm:transaction');return fn(em);},persist(){calls.push('orm:persist');return {async flush(){calls.push('orm:flush');}};}});
-  const cache={async putRecord(record){calls.push('cache:put');assert.equal(record.value.id,id);},getTtlMilliseconds(){return 60000;}};
+  // Checkout sessions and payment links also write a Stripe-id alias (Stripe
+  // events name them by Stripe's id), outside the records' key prefix.
+  const aliasKey={checkoutSession:'stripe_id_alias:checkout_session:cs_owned',paymentLink:'stripe_id_alias:payment_link:plink_owned'}[profile.name];
+  const cache={async putRecord(record){if(record.key.startsWith('stripe_id_alias:')){calls.push('cache:alias');assert.equal(record.key,aliasKey);assert.equal(record.value,id);return;}calls.push('cache:put');assert.equal(record.value.id,id);},getTtlMilliseconds(){return 60000;}};
   const create=async options=>{calls.push('stripe:create');sent=structuredClone(options);return profile.provider;};
   const client={subscriptions:{create},checkout:{sessions:{create}},billingPortal:{sessions:{create}},paymentLinks:{create}};
-  function build(mappers= configured,backup=false){return profile.name==='subscription'?new Service(client,em,{},actual.validator,mappers):new Service(client,em,cache,{},actual.validator,mappers,{enableDatabaseBackup:backup});}
+  // Stripe's reason for a refused checkout session or payment link is logged.
+  const telemetry={error(message){calls.push('log:'+message);}};
+  function build(mappers= configured,backup=false){return profile.name==='subscription'?new Service(client,em,telemetry,actual.validator,mappers):new Service(client,em,cache,telemetry,actual.validator,mappers,{enableDatabaseBackup:backup});}
   const service=build();
   for(const patch of profile.patches){
    const input={...profile.valid,...patch},before=structuredClone(input);
@@ -58,19 +63,20 @@ let cases=0;
   for(const backup of profile.name==='subscription'?[false]:[false,true])for(const overrides of variants){
    const input={...profile.valid,...overrides},before=structuredClone(input);
    const result=await build(configured,backup)[profile.method](input);
-   const expected=profile.name==='subscription'?['stripe:create','orm:create','orm:transaction','orm:persist']:['stripe:create','orm:create',...(backup?['orm:persist','orm:flush']:[]),'cache:put'];
+   const expected=profile.name==='subscription'?['stripe:create','orm:create','orm:transaction','orm:persist']:['stripe:create','orm:create',...(backup?['orm:persist','orm:flush']:[]),'cache:put',...(aliasKey?['cache:alias']:[])];
    assert.deepEqual(calls,expected,profile.name);assert.deepEqual(input,before);assert.equal(result.id,id);assert.deepEqual(result.stripeFields,profile.provider);
    if(profile.name==='subscription'){assert.equal(result.externalId,'sub_owned');assert.equal(result.billingProvider,'stripe');assert.deepEqual(sent,{...input.stripeFields,customer:'cus_owned',items:[{plan:'plan_owned'}]});}
-   if(profile.name==='checkoutSession'){assert.equal(result.uri,profile.provider.url);assert.ok(Number.isFinite(result.expiresAt.getTime()));assert.deepEqual(sent,{...input.stripeFields,mode:'subscription',payment_method_types:['card'],currency:'USD',success_url:undefined,cancel_url:undefined});}
+   if(profile.name==='checkoutSession'){assert.equal(result.uri,profile.provider.url);assert.ok(Number.isFinite(result.expiresAt.getTime()));assert.deepEqual(sent,{...input.stripeFields,mode:'subscription',payment_method_types:['card'],managed_payments:{enabled:false},currency:'USD',success_url:undefined,cancel_url:undefined});}
    if(profile.name==='billingPortal'){assert.equal(result.uri,profile.provider.url);assert.ok(Number.isFinite(result.expiresAt.getTime()));assert.deepEqual(sent,{...input.stripeFields,customer:'cus_owned'});}
-   if(profile.name==='paymentLink'){assert.equal(result.amount,12);assert.deepEqual(sent,{...profile.valid.stripeFields,payment_method_types:['card'],currency:'USD'});}
+   if(profile.name==='paymentLink'){assert.equal(result.amount,12);assert.deepEqual(sent,{...profile.valid.stripeFields,payment_method_types:['card'],managed_payments:{enabled:false},currency:'USD'});}
    calls.length=0;cases++;
   }
-  const stop=new Error('owned fallback seam');
+  // A refusal as the official SDK raises it, so the logged reason is Stripe's own.
+  const stop=new (actual.external('stripe').errors.StripeInvalidRequestError)({type:'invalid_request_error',code:'parameter_unknown',message:'owned fallback seam'});
   client.subscriptions.create=client.checkout.sessions.create=client.billingPortal.sessions.create=client.paymentLinks.create=async()=>{calls.push('stripe:create');throw stop;};
   const key='Create'+profile.kind+'Mapper';
   const fallback=build({...configured,[key]:{...configured[key],validateCreate:undefined}});
-  await assert.rejects(fallback[profile.method]({...profile.valid,...profile.patches[0]}),error=>error===stop);assert.deepEqual(calls,['stripe:create']);cases++;
+  await assert.rejects(fallback[profile.method]({...profile.valid,...profile.patches[0]}),error=>error===stop);assert.deepEqual(calls,['stripe:create',...({checkoutSession:['log:Stripe refused checkout session: StripeInvalidRequestError · parameter_unknown · owned fallback seam'],paymentLink:['log:Stripe refused payment link: StripeInvalidRequestError · parameter_unknown · owned fallback seam']}[profile.name]??[])]);cases++;
  }
 }
 console.log(`PASS ${cases} actual configured Stripe creation preflight cases: invalid fields have zero provider/ORM/cache effects; valid cache-only/backup sequence, provider-owned overrides, nullish amount derivation, input immutability and custom fallback preserved`);

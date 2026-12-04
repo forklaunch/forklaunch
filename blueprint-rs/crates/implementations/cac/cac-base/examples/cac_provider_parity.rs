@@ -15,6 +15,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         " PROC-001",
         "99213",
         "",
+        "PROC.-011",
+        "proc-999",
+        "PROC-012",
     ] {
         results.push(
             provider

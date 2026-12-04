@@ -112,7 +112,11 @@ pub fn sync_all_projects(
     let mut orphaned_projects = vec![];
     for project in &manifest_data.projects {
         if !crate::core::storefront::is_capture(project)
-            && project.metadata.as_ref().and_then(|metadata| metadata.language.as_deref()) != Some("rust")
+            && project
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.language.as_deref())
+                != Some("rust")
             && !DIRS_TO_IGNORE.contains(&project.name.as_str())
             && !existing_folders.contains(&project.name)
         {
@@ -138,6 +142,7 @@ pub fn sync_all_projects(
             prompt_for_confirmation(
                 &mut line_editor,
                 "Remove these orphaned projects from all artifacts? (y/N) ",
+                "--confirm",
             )?
         };
 
@@ -206,10 +211,16 @@ pub fn sync_all_projects(
         if confirm_all {
             let answers = confirmed_prompts.entry(project_name.clone()).or_default();
             for key in ["override_description", "override_worker_type"] {
-                answers.entry(key.to_owned()).or_insert_with(|| "n".to_owned());
+                answers
+                    .entry(key.to_owned())
+                    .or_insert_with(|| "n".to_owned());
             }
         }
-        let prompts_map = if confirm_all { &confirmed_prompts } else { prompts_map };
+        let prompts_map = if confirm_all {
+            &confirmed_prompts
+        } else {
+            prompts_map
+        };
 
         writeln!(stdout)?;
         log_info!(stdout, "Processing: {}", project_name);
@@ -292,6 +303,7 @@ pub fn sync_all_projects(
                         project_name,
                         project_type.to_string()
                     ),
+                    "--confirm",
                 )?
             };
 
@@ -336,7 +348,8 @@ pub fn sync_all_projects(
                         }
                     }
                     Err(error) => {
-                        return Err(error).with_context(|| format!("Failed to sync project {project_name}"));
+                        return Err(error)
+                            .with_context(|| format!("Failed to sync project {project_name}"));
                     }
                 }
             }
@@ -365,7 +378,8 @@ pub fn sync_all_projects(
                         }
                     }
                     Err(error) => {
-                        return Err(error).with_context(|| format!("Failed to sync project {project_name}"));
+                        return Err(error)
+                            .with_context(|| format!("Failed to sync project {project_name}"));
                     }
                 }
             }
@@ -394,7 +408,8 @@ pub fn sync_all_projects(
                         }
                     }
                     Err(error) => {
-                        return Err(error).with_context(|| format!("Failed to sync project {project_name}"));
+                        return Err(error)
+                            .with_context(|| format!("Failed to sync project {project_name}"));
                     }
                 }
             }
@@ -416,12 +431,15 @@ fn regenerate_native_app_sdks_after_sync(
     stdout: &mut StandardStream,
 ) -> Result<()> {
     // Each service refreshes its registered artifacts; no shared export folder.
-    let exported_services =
-        openapi_export::export_all_services(app_root_path, manifest, None).context(
+    let exported_services = openapi_export::export_all_services(app_root_path, manifest, None)
+        .context(
             "Project sync completed, but contract/OpenAPI export failed before SDK regeneration",
         )?;
     if exported_services.is_empty() {
-        log_info!(stdout, "No HTTP services or workers found for SDK regeneration");
+        log_info!(
+            stdout,
+            "No HTTP services or workers found for SDK regeneration"
+        );
         return Ok(());
     }
     let targets = &manifest.sdk_targets;
@@ -472,6 +490,7 @@ impl CliCommand for SyncAllCommand {
             Arg::new("confirm")
                 .short('c')
                 .long("confirm")
+                .visible_alias("yes")
                 .action(ArgAction::SetTrue)
                 .help("Skip confirmation prompts"),
         )
@@ -518,6 +537,7 @@ impl CliCommand for SyncAllCommand {
 
         crate::core::github_configs::reconcile_github_configs(&app_root_path)?;
         if manifest_data.runtime == "tokio" {
+            refresh_generated_images(&app_root_path, &mut stdout)?;
             writeln!(stdout)?;
             log_header!(stdout, Color::Green, "Sync all completed");
             return Ok(());
@@ -557,6 +577,8 @@ impl CliCommand for SyncAllCommand {
             .collect();
 
         write_rendered_templates(&rendered_templates, false, &mut stdout)?;
+        // Unedited generated images follow the current CLI (base images, pins).
+        refresh_generated_images(&app_root_path, &mut stdout)?;
         if rust_project::is_rust_app_root(&app_root_path)? {
             regenerate_native_app_sdks_after_sync(&app_root_path, &manifest_data, &mut stdout)?;
         }
@@ -626,5 +648,16 @@ fn sync_docker_compose_with_env_vars(
         log_ok!(stdout, "Synchronized docker-compose environment variables");
     }
 
+    Ok(())
+}
+
+/// Bring unedited generated images to the current CLI. Sync reconciles the
+/// workspace first; a workspace the image generator cannot package yet (for
+/// example two packages sharing a name mid-edit) is reported, not fatal, and
+/// the image is left as it was.
+fn refresh_generated_images(root: &std::path::Path, stdout: &mut StandardStream) -> Result<()> {
+    if let Err(error) = rust_project::refresh_unedited_images(root) {
+        log_warn!(stdout, "Generated Dockerfile left unchanged: {error:#}");
+    }
     Ok(())
 }

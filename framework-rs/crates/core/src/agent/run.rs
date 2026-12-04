@@ -1,19 +1,23 @@
 //! Agent definition and the tool-calling run loop.
+use super::approvals::ApprovalStore;
 use super::continuation::{
-    CONTINUATION_TTL_MS, Continuation, ContinuationError, PendingToolCall, now_ms,
+    CONTINUATION_TTL_MS, CONTINUATION_VERSION, Continuation, ContinuationBinding,
+    ContinuationError, MAX_CONTINUATION_TTL_MS, PendingToolCall, new_continuation_id, now_ms,
     open_continuation, seal_continuation,
 };
 use super::model::{GatewayModel, ModelBackend, ModelError};
 use super::sources::{LocalTools, McpServer, ServiceTools, ToolSource, env};
 use super::tool::{AgentCaller, Tool, ToolContext, ToolError, valid_tool_name};
 use super::types::{
-    AgentEvent, AgentTaskRequest, AgentTaskResult, AgentToolListing, ApprovalDecision,
-    ApprovalRequired, ListedTool, PendingApproval, ToolAnnotations, ToolCallRecord, ToolSourceRef,
+    AgentErrorCode, AgentEvent, AgentTaskRequest, AgentTaskResult, AgentToolListing,
+    ApprovalDecision, ApprovalRequired, ListedTool, PendingApproval, ToolAnnotations,
+    ToolCallRecord, ToolSourceRef,
 };
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -58,6 +62,8 @@ impl Default for AgentLimits {
 pub struct AgentError {
     pub status: u16,
     pub message: String,
+    /// Machine-readable reason, set on approval failures.
+    pub code: Option<AgentErrorCode>,
 }
 impl AgentError {
     #[must_use]
@@ -65,9 +71,20 @@ impl AgentError {
         Self {
             status,
             message: message.into(),
+            code: None,
         }
     }
+    #[must_use]
+    pub const fn with_code(mut self, code: AgentErrorCode) -> Self {
+        self.code = Some(code);
+        self
+    }
 }
+
+/// Added to a claim's lifetime so copies with slightly different clocks agree.
+const CLOCK_SKEW: Duration = Duration::from_mins(5);
+
+const APPROVAL_STORE_MISSING: &str = "Approvals are switched off: this agent has no approval store, so a decided approval could be replayed. Pass a shared ApprovalStore to AgentBuilder::approval_store.";
 impl std::fmt::Display for AgentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -99,8 +116,31 @@ pub struct AgentBuilder {
     backend: Option<Arc<dyn ModelBackend>>,
     secret: Option<String>,
     streaming: Option<bool>,
+    approval_store: Option<Arc<dyn ApprovalStore>>,
+    approval_ttl: Duration,
 }
 impl AgentBuilder {
+    /// Where decided approvals are recorded so each can be used only once.
+    /// Without a store, tools that need approval are not offered and no
+    /// approval is issued or accepted. `InMemoryApprovalStore` is for tests
+    /// and single-copy agents only.
+    #[must_use]
+    pub fn approval_store(mut self, store: impl ApprovalStore) -> Self {
+        self.approval_store = Some(Arc::new(store));
+        self
+    }
+    /// A store shared with other agents or kept by the caller.
+    #[must_use]
+    pub fn shared_approval_store(mut self, store: Arc<dyn ApprovalStore>) -> Self {
+        self.approval_store = Some(store);
+        self
+    }
+    /// Time a user has to decide. Default 15 minutes, at most 24 hours.
+    #[must_use]
+    pub const fn approval_ttl(mut self, ttl: Duration) -> Self {
+        self.approval_ttl = ttl;
+        self
+    }
     /// System instructions. Never put settings or secrets here.
     #[must_use]
     pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
@@ -174,6 +214,12 @@ impl AgentBuilder {
         {
             return Err(invalid("Agent limits must be positive.".into()));
         }
+        let approval_ttl_ms = i64::try_from(self.approval_ttl.as_millis()).unwrap_or(i64::MAX);
+        if !(1000..=MAX_CONTINUATION_TTL_MS).contains(&approval_ttl_ms) {
+            return Err(invalid(
+                "The approval lifetime must be between one second and 24 hours.".into(),
+            ));
+        }
         let mut sources: Vec<Arc<dyn ToolSource>> = Vec::new();
         if !self.tools.is_empty() {
             sources.push(Arc::new(
@@ -202,6 +248,9 @@ impl AgentBuilder {
                     .unwrap_or_else(|| Arc::new(GatewayModel::default())),
                 secret: self.secret,
                 streaming: self.streaming,
+                approval_store: self.approval_store,
+                approval_ttl_ms,
+                warned_no_store: AtomicBool::new(false),
             }),
         })
     }
@@ -216,6 +265,9 @@ struct Inner {
     backend: Arc<dyn ModelBackend>,
     secret: Option<String>,
     streaming: Option<bool>,
+    approval_store: Option<Arc<dyn ApprovalStore>>,
+    approval_ttl_ms: i64,
+    warned_no_store: AtomicBool,
 }
 
 /// An agent: instructions, limits, tool sources and a model connection.
@@ -274,6 +326,8 @@ impl Agent {
             backend: None,
             secret: None,
             streaming: None,
+            approval_store: None,
+            approval_ttl: Duration::from_millis(CONTINUATION_TTL_MS.unsigned_abs()),
         }
     }
 
@@ -408,10 +462,14 @@ impl Agent {
     /// Fails on tool-name collisions.
     pub async fn list_tools(&self, caller: &AgentCaller) -> Result<AgentToolListing, AgentError> {
         let registry = self.resolve(caller, true).await?;
+        let approvals = self.inner.approval_store.is_some();
         let mut tools: Vec<ListedTool> = registry
             .tools
             .into_values()
             .map(|Resolved { tool, source }| ListedTool {
+                available: approvals || !tool.requires_approval(),
+                unavailable_reason: (!approvals && tool.requires_approval())
+                    .then(|| APPROVAL_STORE_MISSING.to_owned()),
                 requires_approval: tool.requires_approval(),
                 name: tool.name,
                 title: tool.title,
@@ -419,8 +477,6 @@ impl Agent {
                 input_schema: tool.input_schema,
                 annotations: tool.annotations,
                 source,
-                available: true,
-                unavailable_reason: None,
             })
             .collect();
         tools.extend(registry.unavailable);
@@ -487,6 +543,7 @@ impl Agent {
         {
             emit(AgentEvent::Error {
                 message: error.message,
+                code: error.code,
             });
         }
     }
@@ -524,6 +581,7 @@ impl Agent {
                     over = true;
                     let _ = sender.send(AgentEvent::Error {
                         message: "The response grew too long and was stopped.".into(),
+                        code: None,
                     });
                     cancellation.cancel();
                     return;
@@ -551,14 +609,53 @@ impl Agent {
                 continuation,
                 decision,
             } => {
+                let Some(store) = self.inner.approval_store.as_ref() else {
+                    return Err(AgentError::new(503, APPROVAL_STORE_MISSING)
+                        .with_code(AgentErrorCode::ApprovalStoreMissing));
+                };
                 let secret = self.secret()?;
-                let state = open_continuation(&continuation, &secret, &caller.user_id, now_ms())
+                let binding = ContinuationBinding {
+                    user_id: &caller.user_id,
+                    tenant_id: caller.tenant_id.as_deref(),
+                    agent: Some(&self.inner.name),
+                };
+                let state = open_continuation(&continuation, &secret, &binding, now_ms())
                     .ok_or_else(|| {
                         AgentError::new(
                             400,
                             "This approval expired or belongs to another session. Ask again.",
                         )
+                        .with_code(AgentErrorCode::ApprovalInvalid)
                     })?;
+                // Claim before anything runs: of any number of posts of this
+                // approval, on any copy of the app, exactly one continues.
+                // Approve and deny both use it up.
+                let remaining = u64::try_from(state.expires_at - now_ms()).unwrap_or(0);
+                let claimed = store
+                    .claim(
+                        &format!("{}:{}", self.inner.name, state.id),
+                        Duration::from_millis(remaining) + CLOCK_SKEW,
+                    )
+                    .await
+                    .map_err(|error| {
+                        tracing::error!(
+                            agent = self.inner.name,
+                            error,
+                            "the approval store failed; the decision was refused"
+                        );
+                        AgentError::new(
+                            503,
+                            "Approvals are unavailable right now. Nothing was run. Try again.",
+                        )
+                        .with_code(AgentErrorCode::ApprovalStoreUnavailable)
+                    })?;
+                if !claimed {
+                    return Err(AgentError::new(
+                        409,
+                        "This approval was already used. Ask again if you still want it.",
+                    )
+                    .with_code(AgentErrorCode::ApprovalAlreadyUsed));
+                }
                 emit(AgentEvent::Status {
                     message: match decision {
                         ApprovalDecision::Approve => "Running the approved action",
@@ -611,7 +708,22 @@ impl Agent {
         emit: &mut Emit<'_>,
     ) -> Result<(Outcome, Vec<ToolCallRecord>), AgentError> {
         let alias = self.model()?;
-        let registry = self.resolve(caller, false).await?;
+        let mut registry = self.resolve(caller, false).await?;
+        if self.inner.approval_store.is_none() {
+            // Without an approval store only read-only tools may be offered or run.
+            let before = registry.tools.len();
+            registry
+                .tools
+                .retain(|_, resolved| !resolved.tool.requires_approval());
+            let off = before - registry.tools.len();
+            if off > 0 && !self.inner.warned_no_store.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    agent = self.inner.name,
+                    tools_switched_off = off,
+                    "{APPROVAL_STORE_MISSING}"
+                );
+            }
+        }
         loop {
             while let Some(call) = state.pending.first().cloned() {
                 let resolved = registry.tools.get(&call.name);
@@ -621,7 +733,9 @@ impl Agent {
                     emit(AgentEvent::ApprovalRequired(approval.clone()));
                     return Ok((Outcome::Approval(approval), state.tool_calls));
                 }
-                let denied = needs_approval && decision == Some(ApprovalDecision::Deny);
+                // A decision only ever applies to the first pending call. A deny is
+                // honoured even if the tool has since been re-annotated read-only.
+                let denied = decision == Some(ApprovalDecision::Deny);
                 decision = None;
                 state.pending.remove(0);
                 let outcome = if denied {
@@ -703,9 +817,14 @@ impl Agent {
         let secret = self.secret()?;
         let continuation = seal_continuation(
             &Continuation {
-                v: 1,
+                v: CONTINUATION_VERSION,
+                id: new_continuation_id().map_err(|_| {
+                    AgentError::new(502, "This run could not be paused for approval.")
+                })?,
+                agent: self.inner.name.clone(),
                 user_id: caller.user_id.clone(),
-                expires_at: now_ms() + CONTINUATION_TTL_MS,
+                tenant_id: caller.tenant_id.clone(),
+                expires_at: now_ms() + self.inner.approval_ttl_ms,
                 steps: state.steps,
                 messages: state.messages.clone(),
                 pending: state.pending.clone(),
@@ -849,7 +968,7 @@ impl Agent {
             let calls: Vec<PendingToolCall> = message
                 .and_then(|m| m.get("tool_calls"))
                 .and_then(Value::as_array)
-                .map(|calls| {
+                .map_or_else(Vec::new, |calls| {
                     calls
                         .iter()
                         .enumerate()
@@ -863,8 +982,7 @@ impl Agent {
                             arguments: text_at(call, "/function/arguments"),
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             if !content.is_empty() && calls.is_empty() {
                 emit(AgentEvent::Delta {
                     text: content.clone(),

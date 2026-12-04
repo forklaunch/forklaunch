@@ -17,7 +17,7 @@ openapi = ["json-schema", "typescript"]
 default = []
 schema-validation = ["json-schema", "dep:jsonschema", "dep:regex"]
 http = ["schema-validation", "dep:serde", "dep:serde_json", "dep:multer", "dep:mime", "dep:encoding_rs", "dep:percent-encoding", "dep:flate2", "dep:brotli", "dep:futures-util"]
-auth = ["http", "dep:jsonwebtoken", "dep:hmac", "dep:sha2", "dep:subtle", "dep:chrono", "dep:base64"]
+auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "dep:aws-lc-rs", "dep:hmac", "dep:sha2", "dep:subtle", "dep:chrono", "dep:base64"]
 session-client = ["auth", "dep:reqwest", "dep:zeroize"]
 remote-jwks = ["auth", "dep:reqwest", "dep:tokio"]
 oidc = ["auth", "dep:oauth2", "dep:openidconnect", "dep:reqwest"]
@@ -64,14 +64,14 @@ oxc_allocator = { version = "0.155.0", optional = true }
 oxc_parser = { version = "0.155.0", optional = true }
 oxc_ast = { version = "0.155.0", features = ["serialize"], optional = true }
 oxc_span = { version = "0.155.0", optional = true }
-rmcp = { version = "3.6.0", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
+rmcp = { version = "3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 form_urlencoded = { version = "1", optional = true }
-forklaunch-validator = { version = "0.2.5", path = "../validator", optional = true }
+forklaunch-validator = { version = "0.5.2", path = "../validator", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
-forklaunch-common = { version = "0.2.5", path = "../common" }
-forklaunch-core-macros = { version = "0.2.5", path = "../core-macros" }
+forklaunch-common = { version = "0.5.2", path = "../common" }
+forklaunch-core-macros = { version = "0.5.2", path = "../core-macros" }
 
 opentelemetry = { version = "0.33", features = ["metrics", "trace"] }
 tracing = "0.1"
@@ -81,7 +81,7 @@ opentelemetry-appender-tracing = { version = "0.33", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"], optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"], optional = true }
 url = { version = "2", optional = true }
 
 aes-gcm = { version = "0.11", optional = true }
@@ -105,6 +105,8 @@ flate2 = { version = "1", optional = true }
 brotli = { version = "9", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
+# ML-DSA (FIPS 204) JWS signing/verification; jsonwebtoken has no ML-DSA algorithm.
+aws-lc-rs = { version = "1.19", optional = true }
 subtle = { version = "2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query"], optional = true }

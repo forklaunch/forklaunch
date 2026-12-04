@@ -85,9 +85,12 @@ for (const process of config.processes) {
   if (!member) throw new Error('Process package is not in the TypeScript workspace');
   const output = config.packageOutputs ? path.join(member.directory, "production") : path.resolve(root, config.output, process.directory);
   await mkdir(output, { recursive: true });
+  // `retention` is the daily data-retention run (scripts/enforce-retention.ts),
+  // started by the platform's schedule through the `retention:enforce` script.
+  const sources = { server: 'server.js', worker: 'worker.js', retention: 'scripts/enforce-retention.js' };
   for (const entry of process.entries) {
-    if (!['server', 'worker'].includes(entry)) throw new Error('Unsupported process entrypoint');
-    await bundle({ entryPoints: [await existingFile(path.join(member.directory, 'dist', `${entry}.js`))] }, path.join(output, `${entry}.mjs`));
+    if (!Object.hasOwn(sources, entry)) throw new Error('Unsupported process entrypoint');
+    await bundle({ entryPoints: [await existingFile(path.join(member.directory, 'dist', sources[entry]))] }, path.join(output, `${entry}.mjs`));
   }
   if (!process.database) continue;
   if (!/^[a-z][a-z0-9-]*$/.test(process.database)) throw new Error('Unsupported migration directory');
@@ -96,12 +99,28 @@ for (const process of config.processes) {
     if (error.code === 'ENOENT') return [];
     throw error;
   })).filter(file => /^Migration[A-Za-z0-9_]+\.js$/.test(file)).sort();
+  // A service with no migrations yet (nobody has run `migrate:init`, which
+  // needs a live database) still gets a migrate step: core's
+  // migrateOrCreateSchema creates the schema from the entities when none of
+  // the service's tables exist, under the same lock, and adopts the initial
+  // migration once one is added. MongoDB creates collections on first write,
+  // so it has nothing to do without migrations.
+  // A module with no entities yet has nothing to create (and MikroORM refuses
+  // to start without entities), so it keeps the no-op step.
+  const hasEntities = (await readdir(path.join(member.directory, 'dist', 'persistence', 'entities')).catch(() => []))
+    .some(file => /\.entity\.js$/.test(file));
+  const hasConfig = await stat(path.join(member.directory, 'dist', 'mikro-orm.config.js')).then(value => value.isFile(), () => false);
   let contents = '// No migration files have been declared.\n';
-  if (files.length) {
+  if (files.length || (process.database !== 'mongodb' && hasEntities && hasConfig)) {
     const configFile = await existingFile(path.join(member.directory, 'dist/mikro-orm.config.js'));
     const imports = files.map((file, index) => `import { ${path.basename(file, '.js')} as Migration${index} } from ${JSON.stringify(path.join(migrationsDirectory, file))};`).join('\n');
     const migrations = files.map((file, index) => `{name:${JSON.stringify(path.basename(file, '.js'))},class:Migration${index}}`).join(',');
-    contents = `${imports}\nimport { MikroORM } from '@mikro-orm/core';\nimport config from ${JSON.stringify(configFile)};\nconst orm = await MikroORM.init({...config, migrations:{...config.migrations,migrationsList:[${migrations}]}});\ntry { await (orm.migrator ?? orm.getMigrator()).up(); } finally { await orm.close(true); }\n`;
+    // Older @forklaunch/core has no migrateOrCreateSchema: migrations still run
+    // under runMigrationsWithLock, and a service without any only gets a warning.
+    const run = files.length
+      ? 'await (persistence.migrateOrCreateSchema ?? persistence.runMigrationsWithLock ?? (o => (o.migrator ?? o.getMigrator()).up()))(orm);'
+      : "if (persistence.migrateOrCreateSchema) await persistence.migrateOrCreateSchema(orm); else console.warn('[migrations] This service has no migrations and @forklaunch/core is older than 4.5.0, so its schema is not created. Run migrate:init and commit the migrations folder, or upgrade @forklaunch/core.');";
+    contents = `${imports}\nimport { MikroORM } from '@mikro-orm/core';\nimport * as persistence from '@forklaunch/core/persistence';\nimport config from ${JSON.stringify(configFile)};\nconst orm = await MikroORM.init({...config, migrations:{...config.migrations,migrationsList:[${migrations}]}});\ntry { ${run} } finally { await orm.close(true); }\n`;
   }
   await bundle({ stdin: { contents, resolveDir: member.directory, sourcefile: 'production-migrations.mjs', loader: 'js' } }, path.join(output, 'migrate.mjs'));
 }

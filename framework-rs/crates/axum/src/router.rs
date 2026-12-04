@@ -133,7 +133,8 @@ pub struct RouterConfig {
     pub description: Option<String>,
     /// `OpenAPI` servers advertised in the generated document.
     pub servers: Vec<OpenApiServer>,
-    /// CORS policy; defaults to a permissive policy when unset.
+    /// CORS policy. When unset, cross-origin access is denied unless the
+    /// comma-separated `CORS_ORIGINS` setting names the allowed origins.
     pub cors: Option<CorsLayer>,
     /// TypeScript CORS profile; mutually exclusive with `cors`.
     pub typescript_cors: Option<TypeScriptCors>,
@@ -904,11 +905,19 @@ impl ForkLaunchRouter {
     /// authenticated HTTP handlers internally.
     /// # Errors
     /// Rejects invalid MCP options, names and endpoint collisions.
+    ///
+    /// When tools call routes that need a credential and `options` has no
+    /// credential check of its own (no `authenticate`, and an `authorize` that
+    /// admits anyone), the MCP endpoint verifies each request's credential
+    /// with this router's authenticator, as those routes do.
     #[cfg(feature = "mcp")]
     pub fn into_routers_with_mcp(
         self,
-        options: forklaunch_core::mcp::server::McpServerOptions,
+        mut options: forklaunch_core::mcp::server::McpServerOptions,
     ) -> Result<(Router, Router), String> {
+        if options.authenticate.is_none() && options.authorize.allows_anonymous() {
+            options.authenticate = self.mcp_authenticate();
+        }
         if self.internal_mounts.iter().any(|mount| {
             mount
                 .reserved_prefixes
@@ -986,7 +995,125 @@ impl ForkLaunchRouter {
                 }
             }
         }
+        options.protected_resource =
+            forklaunch_core::mcp::server::McpProtectedResource::from_env()?;
         Ok(Some(options))
+    }
+
+    /// The MCP endpoint's credential check, used by [`Self::into_routers_with_mcp`]
+    /// and usable with any other MCP transport for these routes: when any
+    /// tool calls a route that needs a credential, a request passes only if
+    /// its credential verifies, with this router's own authenticator, against
+    /// at least one of those routes. Roles, permissions and tenant checks stay
+    /// with each route. Without an authenticator nothing verifies, so the
+    /// endpoint fails closed, as those routes do.
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn mcp_authenticate(&self) -> Option<forklaunch_core::mcp::server::McpAuthenticate> {
+        let mut contracts: Vec<RouteContract> = Vec::new();
+        for contract in forklaunch_core::mcp::mcp_credential_routes(self.registry()) {
+            // An HMAC signature covers one request, never the MCP request, and
+            // verifying it here would spend the nonce the tool call needs.
+            if matches!(contract.auth, Some(AuthConfig::Hmac(_))) {
+                continue;
+            }
+            // Every route is tried: the authenticator receives the contract and
+            // may verify routes with the same auth config differently.
+            contracts.push(contract);
+        }
+        if forklaunch_core::mcp::mcp_credential_routes(self.registry()).is_empty() {
+            return None;
+        }
+        tracing::info!(
+            "MCP: tools call routes that require a credential, so the MCP endpoint requires one \
+             too and verifies it with the router's authenticator."
+        );
+        // Cookie sessions live behind the session layer, which wraps the HTTP
+        // routes but not the MCP transport; a small probe behind the same
+        // layer checks them as a safe GET, like the tool's own request.
+        #[cfg(feature = "cookie-session")]
+        let cookie_probe: Option<Router> = {
+            let names: Arc<Vec<String>> = Arc::new(
+                contracts
+                    .iter()
+                    .filter_map(|contract| match &contract.auth {
+                        Some(AuthConfig::Cookie { name }) => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            );
+            match (&self.config.cookie_sessions, names.is_empty()) {
+                (Some(sessions), false) => Some(sessions.wrap(Router::new().route(
+                    "/",
+                    axum::routing::get(move |request: axum::extract::Request| {
+                        let names = Arc::clone(&names);
+                        async move {
+                            let (parts, _) = request.into_parts();
+                            for name in names.iter() {
+                                if crate::cookie_session::authenticate(&parts, name)
+                                    .await
+                                    .is_ok()
+                                {
+                                    return StatusCode::OK;
+                                }
+                            }
+                            StatusCode::UNAUTHORIZED
+                        }
+                    }),
+                ))),
+                _ => None,
+            }
+        };
+        let contracts = Arc::new(contracts);
+        let authenticator = self.config.authenticator.clone();
+        let response_authenticator = self.config.response_authenticator.clone();
+        Some(Arc::new(move |parts: axum::http::request::Parts| {
+            let contracts = Arc::clone(&contracts);
+            let authenticator = authenticator.clone();
+            let response_authenticator = response_authenticator.clone();
+            #[cfg(feature = "cookie-session")]
+            let cookie_probe = cookie_probe.clone();
+            Box::pin(async move {
+                for contract in contracts.iter() {
+                    if matches!(contract.auth, Some(AuthConfig::Cookie { .. })) {
+                        #[cfg(feature = "cookie-session")]
+                        if let Some(probe) = cookie_probe.clone() {
+                            let mut request = axum::http::Request::new(AxumBody::empty());
+                            *request.uri_mut() = axum::http::Uri::from_static("/");
+                            *request.headers_mut() = parts.headers.clone();
+                            if tower::ServiceExt::oneshot(probe, request)
+                                .await
+                                .is_ok_and(|response| response.status() == StatusCode::OK)
+                            {
+                                return true;
+                            }
+                        }
+                        continue;
+                    }
+                    let mut request = FrameworkRequest::new(
+                        contract.method,
+                        contract.path.clone(),
+                        RequestContext::new(String::new()),
+                    );
+                    for (name, value) in &parts.headers {
+                        if let Ok(value) = value.to_str() {
+                            request = request.with_header(name.as_str(), value);
+                        }
+                    }
+                    let verified = if let Some(verifier) = &response_authenticator {
+                        verifier(request, contract.clone()).await.is_ok()
+                    } else if let Some(verifier) = &authenticator {
+                        verifier(request, contract.clone()).await.is_ok()
+                    } else {
+                        false
+                    };
+                    if verified {
+                        return true;
+                    }
+                }
+                false
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        }))
     }
 
     /// Serves HTTP and optional MCP with coordinated graceful shutdown. Use
@@ -2584,8 +2711,9 @@ mod extended_method_tests {
             .await
             .unwrap();
         assert_eq!(preflight.status(), StatusCode::OK);
+        // No CORS policy is configured, so no origin is allowed.
         assert!(
-            preflight
+            !preflight
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         );

@@ -50,6 +50,8 @@ import {z} from 'zod/v3';
 import {OpenTelemetryCollector} from '@forklaunch/core/http';
 const warnings=[];const collector=new OpenTelemetryCollector('response-warning','silent');collector.warn=(...args)=>warnings.push(args);
 const app=forklaunchExpress(SchemaValidator(),collector,{mcp:false});
+// Creating the app can warn (no cors option, for one); count only what requests log.
+warnings.length=0;
 app.internal.get('/warnings',(req,res)=>res.json(warnings.splice(0)));
 for(const mode of ['none','warning','error'])app.get('/'+mode+'/:kind',{name:'Response'+mode,summary:'Response',params:{kind:z.string()},responseHeaders:{'x-count':number},options:{requestValidation:'none',responseValidation:mode},responses:{200:{amount:number}}},(req,res)=>{res.setHeader('x-count',req.params.kind.includes('header')?'bad':'2');res.setHeader('x-preserved','yes');res.json({amount:req.params.kind.includes('body')?'secret-invalid':'2',extra:'keep'});});
 const server=app.listen(0,'127.0.0.1');server.on('listening',()=>console.log('READY http://127.0.0.1:'+server.address().port));process.on('SIGTERM',()=>server.close(()=>process.exit(0)));

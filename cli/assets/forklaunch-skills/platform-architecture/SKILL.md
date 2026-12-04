@@ -182,6 +182,15 @@ Orchestrates deployments and infrastructure provisioning using Pulumi.
 - `CheckpointProcessorService`: Manages deployment checkpoints
 - `SubstrateMigrationService`: Handles cross-tier substrate migrations
 - `SubstrateBootstrapService`: Bootstraps shared substrates
+- `ReleaseImageService`: Builds a release's images ahead of deploys. Groups
+  (one per Dockerfile) build two at a time, only one Rust image at a time; the
+  final stage is moved onto ForkLaunch hardened Wolfi images, and the committed
+  Dockerfile is built instead if that fails. See `docs/deployment-builds.md`.
+
+The worker image runs Pulumi through a wrapper at `/usr/local/bin/pulumi` that
+sets `OPENSSL_CONF=/dev/null`: the `awsx` provider plugin bundles OpenSSL 1.1.1,
+which cannot parse Wolfi's `openssl.cnf`. The image build checks that `awsx`
+starts.
 
 ## Domain-Driven Design Patterns
 

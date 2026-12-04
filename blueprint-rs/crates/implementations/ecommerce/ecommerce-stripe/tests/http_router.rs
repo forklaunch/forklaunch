@@ -75,10 +75,48 @@ async fn value(response: reqwest::Response) -> Value {
     );
     response.json().await.unwrap()
 }
-async fn rpc(client: &Client, base: &str, method: &str, params: Value) -> Value {
+/// The router with MCP mounted for tools that call HMAC-signed routes.
+///
+/// A route's credential reaches it only from the MCP request: a tool argument
+/// named `authorization` is ignored. An HMAC signature covers one request (the
+/// tool's own method, path and body), never the MCP request, so the endpoint's
+/// default check cannot verify it and refuses every request; an application
+/// that exposes HMAC routes as tools supplies its own check instead. This is
+/// that check for this test: a request is admitted only when it carries a
+/// well-formed HMAC `authorization` header. The route the tool calls receives
+/// that same header and still verifies its key, signature, timestamp and nonce.
+fn mount_hmac_mcp(router: forklaunch_axum::ForkLaunchRouter) -> Router {
+    let (name, version) = router.registry().service().map_or_else(
+        || ("forklaunch-service".to_owned(), "0.1.0".to_owned()),
+        |service| (service.name.clone(), service.version.clone()),
+    );
+    let mut options = forklaunch_core::mcp::server::McpServerOptions::new(name, version);
+    options.authenticate = Some(Arc::new(|parts: axum::http::request::Parts| {
+        Box::pin(async move {
+            parts
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| {
+                    forklaunch_core::auth::request_hmac::HmacAuthorization::parse(value).is_ok()
+                })
+        })
+    }));
+    router.into_router_with_mcp(options).unwrap()
+}
+/// One MCP request. `authorization` is the credential on the MCP request
+/// itself, which is the only place a tool's route takes its credential from.
+async fn rpc(
+    client: &Client,
+    base: &str,
+    authorization: &str,
+    method: &str,
+    params: Value,
+) -> Value {
     let response = client
         .post(format!("{base}/mcp"))
         .header("accept", "application/json, text/event-stream")
+        .header("authorization", authorization)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
@@ -227,7 +265,7 @@ async fn postgres_ecommerce_http_mcp_provider_and_inventory_worker() {
     .unwrap();
     let router = EcommerceHttp::new(backend, auth, ServiceInfo::new("ecommerce", "1.0.0")).router();
     assert_eq!(router.registry().routes().len(), 33);
-    let (base, stop, task) = serve(router.into_router_with_default_mcp().unwrap()).await;
+    let (base, stop, task) = serve(mount_hmac_mcp(router)).await;
     let client = Client::new();
     // Public callbacks use provider authentication and must not require an internal session.
     for provider in ["stripe", "paypal"] {
@@ -659,36 +697,74 @@ async fn postgres_ecommerce_http_mcp_provider_and_inventory_worker() {
     .await;
     assert_eq!(paypal["providerRef"], "paypal-owned");
     assert!(paypal.get("clientSecret").is_none());
-    let initialized=rpc(&client,&base,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})).await;
+    let initialized=rpc(&client,&base,&sign("POST","/mcp",None),"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})).await;
     assert_eq!(initialized["result"]["serverInfo"]["name"], "ecommerce");
     assert_eq!(
-        rpc(&client, &base, "tools/list", json!({})).await["result"]["tools"]
+        rpc(
+            &client,
+            &base,
+            &sign("POST", "/mcp", None),
+            "tools/list",
+            json!({})
+        )
+        .await["result"]["tools"]
             .as_array()
             .unwrap()
             .len(),
         33
     );
-    let tool=rpc(&client,&base,"tools/call",json!({"name":"listProducts","arguments":{"query":{"ids":["product"]},"headers":{"authorization":sign("GET","/product",None)}}})).await;
+    let tool = rpc(
+        &client,
+        &base,
+        &sign("GET", "/product", None),
+        "tools/call",
+        json!({"name":"listProducts","arguments":{"query":{"ids":["product"]}}}),
+    )
+    .await;
     let products: Value =
         serde_json::from_str(tool["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(products.as_array().unwrap().len(), 1);
+    // No credential on the MCP request: the endpoint itself refuses it.
+    let refused = client
+        .post(format!("{base}/mcp"))
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"listProducts","arguments":{}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 401);
+    assert_eq!(refused.headers()["www-authenticate"], "Bearer");
+    // A credential passed as a tool argument is ignored. The request's own
+    // credential is signed for another route, so the route refuses the call
+    // even though the argument carries a signature that would be valid.
     let denied = rpc(
         &client,
         &base,
+        &sign("GET", "/mcp", None),
         "tools/call",
-        json!({"name":"listProducts","arguments":{}}),
+        json!({"name":"listProducts","arguments":{"headers":{"authorization":sign("GET","/product",None)}}}),
     )
     .await;
     assert_eq!(denied["result"]["isError"], true);
     let body = json!({"id":"mcp-cart"});
     let raw = body.to_string();
-    let created=rpc(&client,&base,"tools/call",json!({"name":"createCart","arguments":{"body":body,"headers":{"authorization":sign("POST","/cart",Some(&raw))}}})).await;
+    let created = rpc(
+        &client,
+        &base,
+        &sign("POST", "/cart", Some(&raw)),
+        "tools/call",
+        json!({"name":"createCart","arguments":{"body":body}}),
+    )
+    .await;
     assert_eq!(created["result"]["structuredContent"]["id"], "mcp-cart");
     assert_eq!(
         client
             .post(format!("{base}/mcp"))
             .header("origin", "https://evil.example")
             .header("accept", "application/json, text/event-stream")
+            // With a credential the endpoint admits, so the refusal below is
+            // the origin check's and not the credential check's 401.
+            .header("authorization", sign("POST", "/mcp", None))
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
             .send()
             .await

@@ -77,9 +77,9 @@ RUST_GENERATION = (E2E_RUST, PACKAGED, CLI_TESTS)
 # CLI modules that only talk to the platform or report on a project: they
 # scaffold nothing, and no E2E script runs them.
 CLI_PLATFORM_MODULES = (
-    'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context',
-    'data', 'deploy', 'dlq', 'drift', 'github', 'integrate', 'logout', 'managed', 'model',
-    'notifiers', 'observe', 'org', 'score', 'version', 'whoami', 'worker',
+    'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context', 'mcp',
+    'data', 'deploy', 'dlq', 'drift', 'gateway', 'github', 'integrate', 'logout', 'managed', 'model',
+    'notifiers', 'observe', 'org', 'payments', 'run', 'score', 'sms', 'version', 'voice', 'whoami', 'worker',
 )
 # CLI modules that write or edit projects (everything E2E exercises).
 CLI_GENERATION_MODULES = (
@@ -125,8 +125,9 @@ INERT = [
     Rule(['framework/.changeset/**', 'blueprint/.changeset/**']),
     # Workflows that are not pull-request checks, or filter themselves.
     Rule(['.github/dependabot.yml',
-          '.github/workflows/{cli_release,rust_release,ts_release,rust_parity,blueprint_depcheck_sync}.yml',
-          '.github/workflows/scripts/ts_release/**', '.github/workflows/scripts/parity_shards.py']),
+          '.github/workflows/{cli_release,rust_release,ts_release,rust_parity,blueprint_depcheck_sync,cac_tests,mlse_tests,staging_e2e_nightly}.yml',
+          '.github/workflows/scripts/ts_release/**', '.github/workflows/scripts/parity_shards.py',
+          '.github/workflows/scripts/staging_e2e/**']),
     # Release and maintenance scripts, run by the release workflows above or
     # by hand.
     Rule(['scripts/{rust_registry.py,rust_registry_smoke.rs,rust_feature_matrix.py,test_rust_release.py}',
@@ -183,10 +184,13 @@ RULES = [
           f'cli/src/{_alternatives(CLI_PLATFORM_MODULES)}/**'], CLI_TESTS),
     # The skill pack `forklaunch context` embeds, and its consistency checks.
     Rule(['cli/assets/**', 'cli/scripts/check-skill-*.sh'], CLI_TESTS),
+    # Maintainer tool that rewrites the base-image pins in constants.rs.
+    Rule('cli/scripts/base-image-pins.sh', CLI_TESTS),
     Rule(['cli/Cargo.toml', 'cli/build.rs', 'cli/.rustfmt.toml'], *GENERATION),
     Rule('cli/Cargo.toml', RUST_SECURITY),
     # npm packaging of the CLI; the version prechecks rewrite package.json.
     Rule(['cli/package.json', 'cli/bun.lock', 'cli/pnpm-lock.yaml', 'cli/scripts/install.js',
+          'cli/scripts/run.js', 'cli/scripts/verify.js', 'cli/scripts/verify.test.js',
           'cli/.npmignore', 'cli/.gitignore'], CLI_TESTS, PACKAGED, SUITE + 'ts-env-release'),
     # cli/tests/** is mapped by test_impacts().
 
@@ -203,7 +207,7 @@ RULES = [
     Rule([f'blueprint/{_alternatives(BLUEPRINT_MIXED_MODULES)}/**',
           f'blueprint/{_alternatives(BLUEPRINT_APPLICATION_FILES)}'], E2E_RUST, CLI_TESTS),
     # Linked into cli/src/templates/project, or read by CLI unit tests.
-    Rule(['blueprint/{billing-base,billing-stripe,ecommerce-stripe,messaging-base,messaging-twilio,monitoring}/**',
+    Rule(['blueprint/{billing-base,billing-stripe,ecommerce-stripe,messaging-base,messaging-twilio,mlse-base,monitoring}/**',
           'blueprint/pnpm-workspace.yaml', 'blueprint/*/.gitignore'], CLI_TESTS),
 
     # --- Rust framework and blueprint ----------------------------------------
