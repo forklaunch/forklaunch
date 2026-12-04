@@ -21,10 +21,10 @@ dotenv.config({ path: path.join(__dirname, '../.env.test') });
 // .env.test is git-ignored, so a fresh checkout (CI) has none: these test-only
 // values apply wherever it does not set its own.
 const testEnvDefaults: Record<string, string> = {
-  DATABASE_TYPE: '{{database}}',
+  {{#is_database_enabled}}DATABASE_TYPE: '{{database}}',
   MIGRATIONS_PATH: '../migrations-{{database}}',
-  ENCRYPTION_KEY: 'test-encryption-key-not-a-real-secret',
-  DB_SSL: 'false'
+  {{/is_database_enabled}}ENCRYPTION_KEY: 'test-encryption-key-not-a-real-secret'{{#is_database_enabled}},
+  DB_SSL: 'false'{{/is_database_enabled}}
 };
 for (const [key, value] of Object.entries(testEnvDefaults)) {
   process.env[key] ??= value;
