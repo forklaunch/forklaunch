@@ -495,7 +495,9 @@ mod tests {
         );
         assert!(framework_has_fips(root.path()));
         assert!(release_has_fips("0.6.0") && release_has_fips("1.0.0"));
-        assert!(!release_has_fips("0.5.2") && !release_has_fips("0.5.1") && !release_has_fips("0.4.9"));
+        assert!(
+            !release_has_fips("0.5.2") && !release_has_fips("0.5.1") && !release_has_fips("0.4.9")
+        );
     }
     #[test]
     fn registry_mode_preserves_features_and_aliases() {
