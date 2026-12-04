@@ -1,3 +1,4 @@
+import type { Request, Response } from '@forklaunch/blueprint-core';
 import type { OpenTelemetryCollector } from '@forklaunch/core/http';
 import type { Metrics } from '@forklaunch/blueprint-monitoring';
 import type { EntityManager } from '@mikro-orm/core';
@@ -12,10 +13,16 @@ import { assertFipsRuntime } from '../../domain/auth/fips';
 import { SigningKeys } from '../../domain/auth/jwks';
 import { handleAuthRequest } from '../../domain/auth/router';
 
+/**
+ * The framework's internal app (`app.internal`). Its Request and Response are
+ * Express's or hyper-express's, depending on the app's HTTP framework, so the
+ * handler takes the core aliases and reads them through Express's shape (the
+ * same cast iam-better-auth's Better Auth handler uses).
+ */
 type InternalApp = {
   all(
     path: string,
-    handler: (req: ExpressRequest, res: ExpressResponse) => void | Promise<void>
+    handler: (req: Request, res: Response) => Promise<void>
   ): unknown;
 };
 
@@ -32,6 +39,7 @@ export function createAuthDeps(
   assertFipsRuntime();
   return {
     config,
+    // forklaunch-tenancy: allow the auth API's accounts, sessions and signing keys belong to the IAM service, not a business tenant; every call runs under withEncryptionContext(AUTH_ENCRYPTION_CONTEXT) (domain/auth/router.ts)
     em: () => orm.em.fork() as EntityManager,
     keys: new SigningKeys(),
     email: createGatewayEmailSender(config.emailGateway),
@@ -72,7 +80,9 @@ async function readBody(req: ExpressRequest): Promise<Record<string, unknown>> {
 /** Mounts Better Auth wire-compatible auth under the configured base path. */
 export function mountAuthRoutes(app: InternalApp, deps: AuthDeps) {
   const { basePath } = deps.config;
-  const handler = async (req: ExpressRequest, res: ExpressResponse) => {
+  const handler = async (coreReq: Request, coreRes: Response) => {
+    const req = coreReq as unknown as ExpressRequest;
+    const res = coreRes as unknown as ExpressResponse;
     const url = new URL(req.originalUrl ?? req.url, 'http://internal');
     const path = url.pathname.slice(basePath.length) || '/';
     const query: Record<string, string> = {};

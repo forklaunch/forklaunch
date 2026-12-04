@@ -34,14 +34,17 @@ const CONTRACT_VECTORS = resolve(
 const vectors = (name: string) =>
   JSON.parse(readFileSync(resolve(VECTORS, name), 'utf8'));
 
-describe.runIf(existsSync(CONTRACT_VECTORS))('vector copies', () => {
-  for (const name of readdirSync(VECTORS))
-    it(`${name} matches the contract copy`, () => {
-      expect(vectors(name)).toEqual(
-        JSON.parse(readFileSync(resolve(CONTRACT_VECTORS, name), 'utf8'))
-      );
-    });
-});
+(existsSync(CONTRACT_VECTORS) ? describe : describe.skip)(
+  'vector copies',
+  () => {
+    for (const name of readdirSync(VECTORS))
+      it(`${name} matches the contract copy`, () => {
+        expect(vectors(name)).toEqual(
+          JSON.parse(readFileSync(resolve(CONTRACT_VECTORS, name), 'utf8'))
+        );
+      });
+  }
+);
 
 describe('signed cookies (better-auth-cookies.json)', () => {
   const fixture = vectors('better-auth-cookies.json');
