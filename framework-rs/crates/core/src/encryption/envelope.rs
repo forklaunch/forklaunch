@@ -1,10 +1,7 @@
 //! Randomized authenticated envelopes with bounded explicit key rotation.
 mod metadata;
 use super::{EnvelopeError as SecurityError, EnvelopeProfile};
-use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, Payload},
-};
+use crate::crypto;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -32,7 +29,6 @@ impl EnvelopeKey {
         purpose: &str,
         value: &[u8],
     ) -> Result<Vec<String>, SecurityError> {
-        use hmac::Mac;
         if tenant.is_nil() || value.len() > 1_048_576 {
             return Err(SecurityError::InvalidInput);
         }
@@ -44,16 +40,16 @@ impl EnvelopeKey {
             let master = self.keys.get(id).ok_or(SecurityError::Encryption)?;
             let mut derived = Zeroizing::new([0u8; 32]);
             let info = format!("{}:bi1:{tenant}:{purpose}", self.profile.namespace);
-            hkdf::Hkdf::<sha2::Sha256>::new(Some(b"forklaunch-blind-index"), master.as_ref())
-                .expand(info.as_bytes(), &mut *derived)
-                .map_err(|_| SecurityError::Encryption)?;
-            let mut mac =
-                <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(derived.as_ref())
-                    .map_err(|_| SecurityError::Encryption)?;
-            mac.update(value);
+            crypto::hkdf_sha256(
+                b"forklaunch-blind-index",
+                master.as_ref(),
+                info.as_bytes(),
+                &mut *derived,
+            )
+            .map_err(|_| SecurityError::Encryption)?;
             indexes.push(format!(
                 "bi1.{id}.{}",
-                URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+                URL_SAFE_NO_PAD.encode(crypto::hmac_sha256(derived.as_ref(), value))
             ));
         }
         Ok(indexes)
@@ -135,8 +131,7 @@ impl EnvelopeKey {
     ) -> Result<Zeroizing<[u8; 32]>, SecurityError> {
         let mut key = Zeroizing::new([0u8; 32]);
         let info = format!("{}:v3:{tenant}", self.profile.namespace);
-        hkdf::Hkdf::<sha2::Sha256>::new(Some(b"forklaunch-envelope"), master)
-            .expand(info.as_bytes(), &mut *key)
+        crypto::hkdf_sha256(b"forklaunch-envelope", master, info.as_bytes(), &mut *key)
             .map_err(|_| SecurityError::Encryption)?;
         Ok(key)
     }
@@ -168,23 +163,14 @@ impl EnvelopeKey {
         };
         let aad = self.aad(version, id, tenant, resource, purpose)?;
         let mut nonce = [0u8; 12];
-        getrandom::fill(&mut nonce).map_err(|_| SecurityError::Encryption)?;
+        crypto::random_fill(&mut nonce).map_err(|_| SecurityError::Encryption)?;
         let derived = if version == "v3" {
             Some(self.tenant_key(key.as_ref(), tenant)?)
         } else {
             None
         };
         let cipher_key = derived.as_ref().map_or(key.as_ref(), |key| key.as_ref());
-        let cipher =
-            Aes256Gcm::new_from_slice(cipher_key).map_err(|_| SecurityError::Encryption)?;
-        let encrypted = cipher
-            .encrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: plaintext,
-                    aad: &aad,
-                },
-            )
+        let encrypted = crypto::aes256gcm_seal(cipher_key, nonce, &aad, plaintext)
             .map_err(|_| SecurityError::Encryption)?;
         let prefix = match id {
             Some(id) => format!("{version}.{id}"),
@@ -243,16 +229,7 @@ impl EnvelopeKey {
             None
         };
         let cipher_key = derived.as_ref().map_or(key.as_ref(), |key| key.as_ref());
-        let cipher =
-            Aes256Gcm::new_from_slice(cipher_key).map_err(|_| SecurityError::Encryption)?;
-        cipher
-            .decrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: &ciphertext,
-                    aad: &aad,
-                },
-            )
+        crypto::aes256gcm_open(cipher_key, nonce, &aad, &ciphertext)
             .map(Zeroizing::new)
             .map_err(|_| SecurityError::Encryption)
     }

@@ -1130,6 +1130,7 @@ impl ForkLaunchRouter {
     where
         F: std::future::Future<Output = ()> + Send,
     {
+        forklaunch_core::fips::enforce();
         crate::mcp_runtime::serve(self, listener, shutdown).await
     }
 
@@ -1139,6 +1140,7 @@ impl ForkLaunchRouter {
     ///
     /// Returns an error if the listener cannot bind or the server task fails.
     pub async fn serve(self, addr: SocketAddr) -> std::io::Result<()> {
+        forklaunch_core::fips::enforce();
         let router = self.into_router();
         let listener = tokio::net::TcpListener::bind(addr).await?;
         axum::serve(listener, router.into_make_service()).await
