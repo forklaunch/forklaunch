@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-messaging-twilio",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Twilio implementation for forklaunch messaging",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {

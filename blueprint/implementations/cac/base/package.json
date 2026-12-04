@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-cac-base",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Computer-assisted coding basic implementation for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
