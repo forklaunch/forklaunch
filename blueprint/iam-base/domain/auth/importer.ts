@@ -283,7 +283,13 @@ export function planImport(
   const signingKey: Row[] = [];
   for (const k of source.jwks) {
     const publicJwk = json(k.public_key) as Record<string, unknown>;
-    const alg = optStr(k.alg) ?? (publicJwk.kty === 'OKP' ? 'EdDSA' : 'ES256');
+    const alg =
+      optStr(k.alg) ??
+      (publicJwk.kty === 'OKP'
+        ? 'EdDSA'
+        : publicJwk.crv === 'P-384'
+          ? 'ES384'
+          : 'ES256');
     // Better Auth's jwks.expires_at, when set, still bounds the key.
     const own = optDate(k.expires_at);
     const grace = new Date(now.getTime() + RETIRED_KEY_GRACE_MS);
@@ -305,7 +311,7 @@ export function planImport(
   if (signingKey.length)
     warnings.push(
       `${signingKey.length} Better Auth signing key(s) imported public-only and retired; ` +
-        'iam-base mints a fresh ES256 key on first start.'
+        'iam-base mints a fresh ES384 key on first start.'
     );
 
   return {
