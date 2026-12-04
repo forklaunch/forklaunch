@@ -333,7 +333,7 @@ export function planImport(
   };
 }
 
-const ENTITIES = {
+export const ENTITIES = {
   user: { entity: User, key: ['id'] },
   organization: { entity: Organization, key: ['id'] },
   credential: { entity: Credential, key: ['userId'] },
@@ -406,10 +406,12 @@ export async function applyImport(
 
 /** Reads every Better Auth table this import uses. */
 export async function readSource(
-  execute: (sql: string) => Promise<Row[]>
+  execute: (sql: string) => Promise<Row[]>,
+  schema?: string
 ): Promise<SourceTables> {
+  const prefix = schema ? `"${schema.replace(/"/g, '""')}".` : '';
   const tables = {} as SourceTables;
   for (const table of SOURCE_TABLES)
-    tables[table] = await execute(`select * from "${table}"`);
+    tables[table] = await execute(`select * from ${prefix}"${table}"`);
   return tables;
 }

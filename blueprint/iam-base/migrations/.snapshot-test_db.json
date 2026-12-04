@@ -275,7 +275,7 @@
       "comment": null
     },
     {
-      "name": "invitation",
+      "name": "auth_invitation",
       "schema": "public",
       "columns": {
         "created_at": {
@@ -439,7 +439,7 @@
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "invitation_email_index",
+          "keyName": "auth_invitation_email_index",
           "primary": false,
           "unique": false
         },
@@ -449,7 +449,7 @@
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "invitation_organization_id_index",
+          "keyName": "auth_invitation_organization_id_index",
           "primary": false,
           "unique": false
         },
@@ -459,7 +459,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "invitation_pkey",
+          "keyName": "auth_invitation_pkey",
           "primary": true,
           "unique": true
         }
@@ -467,12 +467,12 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
-        "invitation_inviter_id_foreign": {
+        "auth_invitation_inviter_id_foreign": {
           "columnNames": [
             "inviter_id"
           ],
-          "constraintName": "invitation_inviter_id_foreign",
-          "localTableName": "public.invitation",
+          "constraintName": "auth_invitation_inviter_id_foreign",
+          "localTableName": "public.auth_invitation",
           "referencedColumnNames": [
             "id"
           ],
@@ -480,12 +480,12 @@
           "updateRule": "cascade",
           "deleteRule": "cascade"
         },
-        "invitation_organization_id_foreign": {
+        "auth_invitation_organization_id_foreign": {
           "columnNames": [
             "organization_id"
           ],
-          "constraintName": "invitation_organization_id_foreign",
-          "localTableName": "public.invitation",
+          "constraintName": "auth_invitation_organization_id_foreign",
+          "localTableName": "public.auth_invitation",
           "referencedColumnNames": [
             "id"
           ],
@@ -497,7 +497,7 @@
       "comment": null
     },
     {
-      "name": "member",
+      "name": "auth_member",
       "schema": "public",
       "columns": {
         "created_at": {
@@ -594,7 +594,7 @@
           ],
           "composite": true,
           "constraint": true,
-          "keyName": "member_organization_id_user_id_unique",
+          "keyName": "auth_member_organization_id_user_id_unique",
           "primary": false,
           "unique": true
         },
@@ -604,7 +604,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "member_pkey",
+          "keyName": "auth_member_pkey",
           "primary": true,
           "unique": true
         },
@@ -614,7 +614,7 @@
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "member_user_id_index",
+          "keyName": "auth_member_user_id_index",
           "primary": false,
           "unique": false
         }
@@ -622,12 +622,12 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
-        "member_organization_id_foreign": {
+        "auth_member_organization_id_foreign": {
           "columnNames": [
             "organization_id"
           ],
-          "constraintName": "member_organization_id_foreign",
-          "localTableName": "public.member",
+          "constraintName": "auth_member_organization_id_foreign",
+          "localTableName": "public.auth_member",
           "referencedColumnNames": [
             "id"
           ],
@@ -635,12 +635,12 @@
           "updateRule": "cascade",
           "deleteRule": "cascade"
         },
-        "member_user_id_foreign": {
+        "auth_member_user_id_foreign": {
           "columnNames": [
             "user_id"
           ],
-          "constraintName": "member_user_id_foreign",
-          "localTableName": "public.member",
+          "constraintName": "auth_member_user_id_foreign",
+          "localTableName": "public.auth_member",
           "referencedColumnNames": [
             "id"
           ],
@@ -971,7 +971,7 @@
       "comment": null
     },
     {
-      "name": "organization_role",
+      "name": "auth_organization_role",
       "schema": "public",
       "columns": {
         "created_at": {
@@ -1085,7 +1085,7 @@
           ],
           "composite": true,
           "constraint": true,
-          "keyName": "organization_role_organization_id_role_unique",
+          "keyName": "auth_organization_role_organization_id_role_unique",
           "primary": false,
           "unique": true
         },
@@ -1095,7 +1095,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "organization_role_pkey",
+          "keyName": "auth_organization_role_pkey",
           "primary": true,
           "unique": true
         }
@@ -1103,12 +1103,12 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
-        "organization_role_organization_id_foreign": {
+        "auth_organization_role_organization_id_foreign": {
           "columnNames": [
             "organization_id"
           ],
-          "constraintName": "organization_role_organization_id_foreign",
-          "localTableName": "public.organization_role",
+          "constraintName": "auth_organization_role_organization_id_foreign",
+          "localTableName": "public.auth_organization_role",
           "referencedColumnNames": [
             "id"
           ],
@@ -1532,7 +1532,7 @@
       "comment": null
     },
     {
-      "name": "session",
+      "name": "auth_session",
       "schema": "public",
       "columns": {
         "active_organization_id": {
@@ -1747,7 +1747,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "session_pkey",
+          "keyName": "auth_session_pkey",
           "primary": true,
           "unique": true
         },
@@ -1757,7 +1757,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "session_token_hash_unique",
+          "keyName": "auth_session_token_hash_unique",
           "primary": false,
           "unique": true
         },
@@ -1767,7 +1767,7 @@
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "session_user_id_index",
+          "keyName": "auth_session_user_id_index",
           "primary": false,
           "unique": false
         }
@@ -1775,12 +1775,12 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
-        "session_user_id_foreign": {
+        "auth_session_user_id_foreign": {
           "columnNames": [
             "user_id"
           ],
-          "constraintName": "session_user_id_foreign",
-          "localTableName": "public.session",
+          "constraintName": "auth_session_user_id_foreign",
+          "localTableName": "public.auth_session",
           "referencedColumnNames": [
             "id"
           ],
@@ -1950,7 +1950,7 @@
       "comment": null
     },
     {
-      "name": "team",
+      "name": "auth_team",
       "schema": "public",
       "columns": {
         "created_at": {
@@ -2046,7 +2046,7 @@
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "team_organization_id_index",
+          "keyName": "auth_team_organization_id_index",
           "primary": false,
           "unique": false
         },
@@ -2056,7 +2056,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "team_pkey",
+          "keyName": "auth_team_pkey",
           "primary": true,
           "unique": true
         }
@@ -2064,12 +2064,12 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
-        "team_organization_id_foreign": {
+        "auth_team_organization_id_foreign": {
           "columnNames": [
             "organization_id"
           ],
-          "constraintName": "team_organization_id_foreign",
-          "localTableName": "public.team",
+          "constraintName": "auth_team_organization_id_foreign",
+          "localTableName": "public.auth_team",
           "referencedColumnNames": [
             "id"
           ],
@@ -2081,7 +2081,7 @@
       "comment": null
     },
     {
-      "name": "team_member",
+      "name": "auth_team_member",
       "schema": "public",
       "columns": {
         "created_at": {
@@ -2160,7 +2160,7 @@
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "team_member_pkey",
+          "keyName": "auth_team_member_pkey",
           "primary": true,
           "unique": true
         },
@@ -2171,7 +2171,7 @@
           ],
           "composite": true,
           "constraint": true,
-          "keyName": "team_member_team_id_user_id_unique",
+          "keyName": "auth_team_member_team_id_user_id_unique",
           "primary": false,
           "unique": true
         },
@@ -2181,7 +2181,7 @@
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "team_member_user_id_index",
+          "keyName": "auth_team_member_user_id_index",
           "primary": false,
           "unique": false
         }
@@ -2189,25 +2189,25 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
-        "team_member_team_id_foreign": {
+        "auth_team_member_team_id_foreign": {
           "columnNames": [
             "team_id"
           ],
-          "constraintName": "team_member_team_id_foreign",
-          "localTableName": "public.team_member",
+          "constraintName": "auth_team_member_team_id_foreign",
+          "localTableName": "public.auth_team_member",
           "referencedColumnNames": [
             "id"
           ],
-          "referencedTableName": "public.team",
+          "referencedTableName": "public.auth_team",
           "updateRule": "cascade",
           "deleteRule": "cascade"
         },
-        "team_member_user_id_foreign": {
+        "auth_team_member_user_id_foreign": {
           "columnNames": [
             "user_id"
           ],
-          "constraintName": "team_member_user_id_foreign",
-          "localTableName": "public.team_member",
+          "constraintName": "auth_team_member_user_id_foreign",
+          "localTableName": "public.auth_team_member",
           "referencedColumnNames": [
             "id"
           ],

@@ -81,6 +81,7 @@ where
     Q: AsyncWorkerAdmin,
     F: Future<Output = ()> + Send,
 {
+    forklaunch_core::fips::enforce();
     policy.validate()?;
     RunnerConfig::new(queue_name).validate()?;
     tokio::pin!(shutdown);
@@ -166,6 +167,7 @@ where
     H: JobHandler,
     F: Future<Output = ()> + Send,
 {
+    forklaunch_core::fips::enforce();
     config.validate()?;
     policy.validate()?;
     let (stop, receiver) = watch::channel(false);

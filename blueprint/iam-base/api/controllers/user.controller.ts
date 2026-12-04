@@ -5,6 +5,10 @@ import { IdsDto } from '@forklaunch/common';
 import { getCachedJwks } from '@forklaunch/core/http';
 import { jwtVerify } from 'jose';
 import { ci, tokens } from '../../bootstrapper';
+import {
+  surfaceScopedRoles as scopedRoles,
+  surfaceScopedPermissions as scopedPermissions
+} from '../../domain/auth/scopedSurfacing';
 
 const openTelemetryCollector = ci.resolve(tokens.OtelCollector);
 const serviceFactory = ci.scopedResolver(tokens.UserService);
@@ -325,5 +329,53 @@ export const surfacePermissions = handlers.get(
     const { id } = req.params;
     const permissions = await serviceFactory().surfacePermissions({ id });
     res.status(200).json(permissions);
+  }
+);
+
+const orm = ci.resolve(tokens.Orm);
+const scopeOf = (params: {
+  id: string;
+  organizationId: string;
+  sessionId: string;
+}) => ({
+  userId: params.id,
+  organizationId: params.organizationId,
+  sessionId: params.sessionId
+});
+
+/**
+ * Roles of the user's membership in the session's active organization, for
+ * the exact session (HMAC). Used by other services' createSurfaceRoles.
+ */
+export const surfaceScopedRoles = handlers.get(
+  schemaValidator,
+  userContract.surfaceScopedRoles.path,
+  bindRuntimeAuth(userContract.surfaceScopedRoles.details, {
+    secretKeys: { default: HMAC_SECRET_KEY }
+  }),
+  async (req, res) => {
+    const roles = await scopedRoles(
+      // forklaunch-tenancy: allow auth sessions and memberships belong to the IAM service, not a business tenant; the lookup is pinned to the organization, user and session in the HMAC-signed path (domain/auth/scopedSurfacing.ts)
+      orm.em.fork(),
+      scopeOf(req.params)
+    );
+    res.status(200).json(roles.map((name) => ({ name })));
+  }
+);
+
+/** Platform permissions of that membership (HMAC). */
+export const surfaceScopedPermissions = handlers.get(
+  schemaValidator,
+  userContract.surfaceScopedPermissions.path,
+  bindRuntimeAuth(userContract.surfaceScopedPermissions.details, {
+    secretKeys: { default: HMAC_SECRET_KEY }
+  }),
+  async (req, res) => {
+    const permissions = await scopedPermissions(
+      // forklaunch-tenancy: allow auth sessions and memberships belong to the IAM service, not a business tenant; the lookup is pinned to the organization, user and session in the HMAC-signed path (domain/auth/scopedSurfacing.ts)
+      orm.em.fork(),
+      scopeOf(req.params)
+    );
+    res.status(200).json(permissions.map((slug) => ({ slug })));
   }
 );

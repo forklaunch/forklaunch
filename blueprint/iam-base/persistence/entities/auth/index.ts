@@ -57,8 +57,8 @@ export const ExternalIdentity = defineComplianceEntity({
 
 export const AuthSession = defineComplianceEntity({
   name: 'AuthSession',
-  indexes: [{ name: 'session_user_id_index', properties: ['userId'] }],
-  tableName: 'session',
+  indexes: [{ name: 'auth_session_user_id_index', properties: ['userId'] }],
+  tableName: 'auth_session',
   properties: {
     id: fp.uuid().primary().compliance('none'),
     tokenHash: fp.string().unique().compliance('none'),
@@ -82,8 +82,8 @@ export const AuthSession = defineComplianceEntity({
 
 export const Member = defineComplianceEntity({
   name: 'Member',
-  indexes: [{ name: 'member_user_id_index', properties: ['userId'] }],
-  tableName: 'member',
+  indexes: [{ name: 'auth_member_user_id_index', properties: ['userId'] }],
+  tableName: 'auth_member',
   uniques: [{ properties: ['organizationId', 'userId'] }],
   properties: {
     id: fp.uuid().primary().compliance('none'),
@@ -109,9 +109,12 @@ export const Member = defineComplianceEntity({
 export const Invitation = defineComplianceEntity({
   name: 'Invitation',
   indexes: [
-    { name: 'invitation_organization_id_index', properties: ['organizationId'] }
+    {
+      name: 'auth_invitation_organization_id_index',
+      properties: ['organizationId']
+    }
   ],
-  tableName: 'invitation',
+  tableName: 'auth_invitation',
   properties: {
     id: fp.uuid().primary().compliance('none'),
     organizationId: () =>
@@ -140,9 +143,9 @@ export const Invitation = defineComplianceEntity({
 export const Team = defineComplianceEntity({
   name: 'Team',
   indexes: [
-    { name: 'team_organization_id_index', properties: ['organizationId'] }
+    { name: 'auth_team_organization_id_index', properties: ['organizationId'] }
   ],
-  tableName: 'team',
+  tableName: 'auth_team',
   properties: {
     id: fp.uuid().primary().compliance('none'),
     organizationId: () =>
@@ -159,8 +162,8 @@ export const Team = defineComplianceEntity({
 
 export const TeamMember = defineComplianceEntity({
   name: 'TeamMember',
-  indexes: [{ name: 'team_member_user_id_index', properties: ['userId'] }],
-  tableName: 'team_member',
+  indexes: [{ name: 'auth_team_member_user_id_index', properties: ['userId'] }],
+  tableName: 'auth_team_member',
   uniques: [{ properties: ['teamId', 'userId'] }],
   properties: {
     id: fp.uuid().primary().compliance('none'),
@@ -184,7 +187,7 @@ export const TeamMember = defineComplianceEntity({
 
 export const OrganizationRole = defineComplianceEntity({
   name: 'OrganizationRole',
-  tableName: 'organization_role',
+  tableName: 'auth_organization_role',
   uniques: [{ properties: ['organizationId', 'role'] }],
   properties: {
     id: fp.uuid().primary().compliance('none'),

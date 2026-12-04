@@ -7,16 +7,17 @@ mod async_service;
 mod directory_identities;
 mod provider_identities;
 
-use super::credentials::{hash_password, verify_password};
+use super::credentials::{hash_password, needs_rehash, verify_password};
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_core::domain::Page;
 use forklaunch_core::domain::PageRequest;
+use forklaunch_core::persistence::encryption::{FieldEncryptor, is_encrypted_ciphertext};
 use forklaunch_core::persistence::{TenantContext, begin_tenant_transaction};
 use forklaunch_iam_interface::{
     Credentials, Organization, Permission, Role, Session, User, invalid_credentials,
 };
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction, types::Json};
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub struct PostgresIamService {
     pool: PgPool,
     tenant: TenantContext,
     dummy_hash: Arc<String>,
+    encryptor: Option<Arc<FieldEncryptor>>,
     #[cfg(feature = "jwt-sessions")]
     jwt_issuer: Option<Arc<crate::jwt_sessions::RsaJwtSessionIssuer>>,
 }
@@ -79,9 +81,37 @@ impl PostgresIamService {
             pool,
             tenant,
             dummy_hash: Arc::new(dummy_hash),
+            encryptor: None,
             #[cfg(feature = "jwt-sessions")]
             jwt_issuer: None,
         })
+    }
+
+    /// Store password hashes field-encrypted (`fl_iam_credentials`, policy
+    /// `pci`) under this tenant. Without an encryptor hashes are written as
+    /// they are; encrypted rows then fail closed on read.
+    #[must_use]
+    pub fn with_encryptor(mut self, encryptor: Arc<FieldEncryptor>) -> Self {
+        self.encryptor = Some(encryptor);
+        self
+    }
+
+    fn seal_hash(&self, hash: &str) -> BlueprintResult<String> {
+        match &self.encryptor {
+            Some(encryptor) => encryptor
+                .encrypt(hash, self.tenant.id())
+                .map_err(storage_error),
+            None => Ok(hash.to_owned()),
+        }
+    }
+
+    fn open_hash(&self, stored: &str) -> Option<String> {
+        if !is_encrypted_ciphertext(stored) {
+            return Some(stored.to_owned());
+        }
+        self.encryptor
+            .as_ref()
+            .and_then(|encryptor| encryptor.decrypt(stored, self.tenant.id()).ok())
     }
 
     /// Reuses the pool and dummy hash while binding another validated tenant.
@@ -91,6 +121,7 @@ impl PostgresIamService {
             pool: self.pool.clone(),
             tenant,
             dummy_hash: Arc::clone(&self.dummy_hash),
+            encryptor: self.encryptor.clone(),
             #[cfg(feature = "jwt-sessions")]
             jwt_issuer: self.jwt_issuer.clone(),
         }
@@ -124,10 +155,28 @@ impl PostgresIamService {
         let hash = tokio::task::spawn_blocking(move || hash_password(&password))
             .await
             .map_err(storage_error)??;
+        let hash = self.seal_hash(&hash)?;
         let mut tx = self.transaction().await?;
-        sqlx::query("INSERT INTO fl_iam_users (tenant_id,id,email,user_json,password_hash) VALUES ($1,$2,$3,$4,$5)")
-            .bind(self.tenant.id()).bind(&user.id).bind(&user.email).bind(Json(&user)).bind(hash)
-            .execute(&mut *tx).await.map_err(storage_error)?;
+        sqlx::query(
+            "INSERT INTO fl_iam_users (tenant_id,id,email,user_json,name) VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(self.tenant.id())
+        .bind(&user.id)
+        .bind(&user.email)
+        .bind(Json(&user))
+        .bind(user.display_name.clone().unwrap_or_default())
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+        sqlx::query(
+            "INSERT INTO fl_iam_credentials (tenant_id,user_id,password_hash) VALUES ($1,$2,$3)",
+        )
+        .bind(self.tenant.id())
+        .bind(&user.id)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)?;
         Ok(user)
     }
@@ -199,17 +248,21 @@ impl PostgresIamService {
         let hash = tokio::task::spawn_blocking(move || hash_password(&password))
             .await
             .map_err(storage_error)??;
+        let hash = self.seal_hash(&hash)?;
         let mut tx = self.transaction().await?;
-        let updated =
-            sqlx::query("UPDATE fl_iam_users SET password_hash=$3 WHERE tenant_id=$1 AND id=$2")
-                .bind(self.tenant.id())
-                .bind(user_id)
-                .bind(hash)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage_error)?
-                .rows_affected()
-                != 0;
+        let updated = sqlx::query(
+            "INSERT INTO fl_iam_credentials (tenant_id,user_id,password_hash) \
+             SELECT tenant_id,id,$3 FROM fl_iam_users WHERE tenant_id=$1 AND id=$2 \
+             ON CONFLICT (tenant_id,user_id) DO UPDATE SET password_hash=EXCLUDED.password_hash,updated_at=now()",
+        )
+        .bind(self.tenant.id())
+        .bind(user_id)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?
+        .rows_affected()
+            != 0;
         if updated {
             sqlx::query("DELETE FROM fl_iam_sessions WHERE tenant_id=$1 AND user_id=$2")
                 .bind(self.tenant.id())
@@ -402,7 +455,7 @@ impl PostgresIamService {
     /// returns safe storage errors for backend failures.
     pub async fn authenticate(&self, credentials: Credentials) -> BlueprintResult<Session> {
         let mut tx = self.transaction().await?;
-        let row = sqlx::query("SELECT user_json,password_hash FROM fl_iam_users WHERE tenant_id=$1 AND email=$2 FOR UPDATE")
+        let row = sqlx::query("SELECT u.user_json,c.password_hash FROM fl_iam_users u LEFT JOIN fl_iam_credentials c ON c.tenant_id=u.tenant_id AND c.user_id=u.id WHERE u.tenant_id=$1 AND u.email=$2 FOR UPDATE OF u")
             .bind(self.tenant.id()).bind(credentials.email.trim().to_lowercase()).fetch_optional(&mut *tx).await.map_err(storage_error)?;
         let user: Option<User> = row
             .as_ref()
@@ -414,17 +467,36 @@ impl PostgresIamService {
             .map_err(storage_error)?;
         let hash = row
             .as_ref()
-            .map(|row| row.try_get::<String, _>("password_hash"))
+            .map(|row| row.try_get::<Option<String>, _>("password_hash"))
             .transpose()
             .map_err(storage_error)?
+            .flatten()
+            .and_then(|stored| self.open_hash(&stored))
             .unwrap_or_else(|| (*self.dummy_hash).clone());
-        let valid =
-            tokio::task::spawn_blocking(move || verify_password(&credentials.password, &hash))
-                .await
-                .map_err(storage_error)?;
+        // A FIPS build replaces a verified Argon2 hash with PBKDF2 (see
+        // credentials::needs_rehash); a non-FIPS build never rehashes.
+        let (valid, rehashed) = tokio::task::spawn_blocking(move || {
+            let valid = verify_password(&credentials.password, &hash);
+            let rehashed = (valid && needs_rehash(&hash))
+                .then(|| hash_password(&credentials.password))
+                .transpose();
+            (valid, rehashed)
+        })
+        .await
+        .map_err(storage_error)?;
         let user = user
             .filter(|user| !user.disabled && valid)
             .ok_or_else(invalid_credentials)?;
+        if let Some(rehashed) = rehashed? {
+            let rehashed = self.seal_hash(&rehashed)?;
+            sqlx::query("UPDATE fl_iam_credentials SET password_hash=$3,updated_at=now() WHERE tenant_id=$1 AND user_id=$2")
+                .bind(self.tenant.id())
+                .bind(&user.id)
+                .bind(rehashed)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+        }
         let (token, expiry) = self.persist_session(&mut tx, &user).await?;
         tx.commit().await.map_err(storage_error)?;
         Ok(Session {

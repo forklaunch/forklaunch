@@ -501,6 +501,13 @@ impl CliCommand for SyncAllCommand {
                 .help("JSON object with pre-provided answers for prompts")
                 .value_name("JSON"),
         )
+        .arg(
+            Arg::new("dryrun")
+                .short('n')
+                .long("dryrun")
+                .action(ArgAction::SetTrue)
+                .help("Show the Rust IAM /api/auth upgrade sync would make, and write nothing (other sync steps are skipped)"),
+        )
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
@@ -525,6 +532,31 @@ impl CliCommand for SyncAllCommand {
                 .with_context(|| ERROR_FAILED_TO_PARSE_MANIFEST)?;
 
         let confirm_all = matches.get_flag("confirm");
+
+        // Rust iam-base modules: /api/auth (crate features, unedited generated
+        // sources, framework pins). Edited sources get a patch instead.
+        if matches.get_flag("dryrun") {
+            anyhow::ensure!(
+                rust_project::is_rust_app_root(&app_root_path)?,
+                "--dryrun is only supported for Rust applications"
+            );
+            let outcomes = rust_project::iam_auth_upgrade::upgrade_application(
+                &app_root_path,
+                true,
+                &mut stdout,
+            )?;
+            if outcomes.iter().all(|outcome| {
+                matches!(outcome, rust_project::iam_auth_upgrade::Outcome::Current(_))
+            }) {
+                writeln!(
+                    stdout,
+                    "IAM modules are already on /api/auth; nothing to upgrade"
+                )?;
+            }
+            writeln!(stdout, "Dry run: nothing was written")?;
+            return Ok(());
+        }
+        rust_project::iam_auth_upgrade::upgrade_application(&app_root_path, false, &mut stdout)?;
 
         let _changes_made = sync_all_projects(
             &app_root_path,

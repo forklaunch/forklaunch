@@ -1084,9 +1084,9 @@ pub(crate) mod compiler;
 mod content_encoding;
 mod content_media_type;
 pub(crate) mod dereferencer;
-mod keyed_cmp;
 pub mod error;
 mod evaluation;
+mod keyed_cmp;
 pub(crate) use jsonschema_value::{
     cmp, numeric, unique, Array, Json, LazyInstance, Node, NodeIdentity, Object, SerdeJson,
 };

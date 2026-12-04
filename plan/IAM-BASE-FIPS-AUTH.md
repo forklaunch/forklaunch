@@ -822,7 +822,9 @@ Also out: plugins the platform uses but generated apps do not configure: bearer,
 
 ## 10. Data model
 
-The model is logical. Each language chooses physical names. Rust tables carry `tenant_id` (the auth service policy tenant, `iam:identity-service:v1`, the same namespace `iam-better-auth` uses) and forced RLS, like the existing `fl_iam_*` tables. Field encryption uses the framework encryptor with that policy.
+The model is logical. Each language chooses physical names.
+
+**TypeScript physical names.** `user` and `organization` keep their names. The six tables whose names Better Auth also uses carry an `auth_` prefix: `auth_session`, `auth_member`, `auth_invitation`, `auth_team`, `auth_team_member`, `auth_organization_role`. The others (`credential`, `external_identity`, `signing_key`, `reset_token`, `oauth_state`) keep their logical names. The prefix exists because a service that switches from `iam-better-auth` keeps Better Auth's tables in the same database, next to iam-base's, for rollback (section 11). Rust tables carry `tenant_id` (the auth service policy tenant, `iam:identity-service:v1`, the same namespace `iam-better-auth` uses) and forced RLS, like the existing `fl_iam_*` tables. Field encryption uses the framework encryptor with that policy.
 
 | Table | Fields | Maps onto |
 |---|---|---|
@@ -840,10 +842,46 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 | `reset_token` | `tokenHash` PK (SHA-256 of the 24-char token), `userId`, `expiresAt`, `consumedAt?` | Better Auth `verification` rows with identifier `reset-password:<token>`. Consumed atomically; expired rows are swept on write. Verification tokens need no table: they are stateless JWTs. |
 | `oauth_state` | `state` PK, `value` json (callbackURL, codeVerifier, URLs, requestSignUp), `expiresAt` | Rust `fl_iam_oidc_pending` / Better Auth `verification`. Rows are short-lived; expired rows are swept on write. |
 
+### 10.1 One set of users and organizations (directory unification)
+
+Before this work, iam-base kept two sets: the directory API's users, organizations and roles (`fl_iam_directory`, under the app's `TENANT_ID`) and the auth users and organizations above (tenant `iam:identity-service:v1`). From now on there is **one set**: the auth tables.
+
+**Adoption (once per database).**
+- Migration `0008_directory_auth` adds `directory_fields` (JSON object) to the auth `user` and `organization` tables and a marker table `fl_iam_auth_directory` (one row per auth namespace: which directory tenant it adopted, when, and the counts).
+- The service adopts the directory the first time it starts on the new version (`Auth::adopt_directory`, called from the generated `registrations.rs`). It needs the field encryptor to open directory records, so it runs in the service, not in SQL. It runs in one transaction under an advisory lock and prints what it moved.
+- Each directory user becomes an auth user with the **same id**. The email is trimmed and lowercased. Two directory users whose emails differ only in case: the first is kept, the second is skipped and reported. A directory user whose email already belongs to an auth user is merged into that user (the auth user's id wins).
+- Each legacy login user (`/auth/login`, `fl_iam_users` under `TENANT_ID`) brings its password: the hash is copied to the auth `credential`, matched by id and then by email, and rehashed at the first sign-in (section 7). A login user with no directory record also becomes an auth user. Disabled login users are not given a credential.
+- Each directory organization becomes an auth organization with the same id. Its `slug` is derived from the name (lowercase, hyphens, at most 48 characters). If it is taken: `<slug>-<first 8 characters of the id>`, then the id. Empty `domain` and `logo` become null.
+- **Memberships.** A directory user's `organization` plus `roles` becomes one `member` row. Built-in role names (section 8.2) are matched case-insensitively and kept. Any other directory role name is kept as a custom role of that organization (`organization_role`; its `permission` is `{"platform": [...]}` for the platform permission slugs it had, others are reported and dropped). A user in an organization with no roles becomes `viewer`. Several roles are stored comma-separated, as section 8.2 says. No `owner` is invented; no teams are created.
+- Adopted user and organization rows are removed from `fl_iam_directory` and an audit row is written. Directory roles and permissions stay where they are.
+- Only one directory tenant can be adopted per database. Starting the service with a different `TENANT_ID` after an adoption that moved users or organizations is an error. An adoption that moved nothing (for example, one start with the wrong `TENANT_ID`) is replaced by the next tenant's, and the report says so.
+
+**After adoption.**
+- The directory API reads and writes the auth rows. A user or organization created through either API is visible through the other. The directory-only parts (a user's directory `organization` and role ids, extra mapper fields) live in `directory_fields`. They do **not** change `member` rows after adoption: `/api/auth/organization/*` is the source for memberships from then on.
+- Emails created or changed through the directory API are lowercased, and a directory email change clears `emailVerified`.
+- Deleting a user or an organization through either API removes everything that hangs off it (memberships, credentials, sessions, teams, invitations, custom roles). Deleting an organization also clears it from sessions (`activeOrganizationId`) and from users' `directory_fields`.
+- Deleting a directory user that is linked to a sign-in identity (`fl_iam_directory_identities`) is still refused, now by the store instead of a foreign key.
+- User and organization fields are stored like the other auth columns: plain text, with the compliance levels already declared. Passwords stay field-encrypted.
+- The legacy `/auth/login` rows (under `TENANT_ID`) are left in place and are no longer kept in step: a password set through `/api/auth` does not change them, and re-running the seed does not change auth passwords.
+
+**Fix to `0007_auth`.** `fl_iam_users` has forced row-level security, so a migration owner that is not a superuser saw no rows, and `0007` dropped `password_hash` without copying any. `0007` now lifts forced RLS on that table for the copy and restores it before the column is dropped.
+
+**Grants.** Runtime roles need `SELECT, INSERT, UPDATE, DELETE` on the new tables, including `fl_iam_auth_directory` and `fl_iam_directory_identities`. The generated docker compose provisioner grants this through default privileges; other deployments must grant it.
+
+**Upgraded apps and FIPS.**
+- An app upgraded from iam-base 0.5 that keeps `SESSION_JWT_*` configured publishes that Ed25519 key in `/api/auth/jwks` next to the ES384 keys, so legacy `/auth/login` tokens keep verifying. That is not FIPS-only: with `IAM_EXPECT_FIPS=1` the `fips.jwks.rotation` check fails on it. Remove `SESSION_JWT_*` once nothing uses `/auth/login`.
+- The crate's `fips` feature must name `forklaunch-iam-base/fips` only, not `forklaunch-core/fips`. A `forklaunch-core/fips` entry also turns FIPS on for the `forklaunch-core` build-dependency, and the build fails because rustc cannot load sqlx's proc macros linked to the shared aws-lc FIPS library. `forklaunch-iam-base/fips` turns on `forklaunch-core/fips` for the runtime crates only.
+
 ## 11. Better Auth → iam-base import
 
 **When and how.**
-- The importer is a one-shot command run with the service stopped (`iam-base import-better-auth`, built later).
+- **In place (TypeScript, the usual case).** `forklaunch change module iam --to iam-base` switches a service's module without changing its database. Its migration creates iam-base's tables next to Better Auth's. `user` and `organization` are shared: Better Auth's rows are read in place and only gain nullable columns and defaults (`organization.logo_url` copied from `logo`, `provider_fields`, `user.organization_id`; `slug` becomes nullable; `subscription` and `status` get their defaults). Nothing Better Auth owns is dropped, renamed or narrowed.
+- The service runs the import at every start, before it listens (`domain/auth/betterAuthSync.ts`), and then once a minute until Better Auth's tables (other than `user` and `organization`) have been quiet for 15 minutes:
+  - The first run upserts every table by primary key; its time is the cutover.
+  - Later runs only insert rows iam-base does not have. They never overwrite: a password rehashed or changed, a session refreshed or an organization renamed in iam-base after cutover stays as it is. They also delete imported sessions that Better Auth no longer has (signed out or revoked on a previous-release task during a rolling deploy).
+  - Progress is recorded in `better_auth_import` (`cutover_at`, `completed_at`, `last_run_at`, `finalized_at`, `source_counts`); imported session ids in `better_auth_import_session`. Runs hold the state row's lock, one at a time.
+  - A failed first run stops the service from starting, so a deploy that cannot import rolls back instead of serving users without credentials.
+- **Separate database.** The importer can also run as a one-shot command with the service stopped.
 - It reads Better Auth tables through the framework ORM's connection and opens field-encrypted columns with the framework `FieldEncryptor`. That way field-encrypted columns (`account.password`, `account.*_token`, `jwks.private_key`) are decrypted with the app's `ENCRYPTION_KEY` (or `BETTER_AUTH_ENCRYPTION_KEY` when the two services used different keys) and the `iam-service-v1` policy that `iam-better-auth` uses. Only `account.password` is actually decrypted; the other encrypted columns are dropped. TS: `pnpm import:better-auth` (`blueprint/iam-base/scripts/import-better-auth.ts`) with `BETTER_AUTH_DATABASE_URL` set.
 - Rows whose `encryption_policy` marker is missing or unknown stop the import with a clear error. The importer never guesses a key (`AUTH_ENCRYPTION_POLICY.md`).
 
@@ -865,7 +903,7 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 | `team` | `team` | Copy `id`, `name`, `organization_id`, dates. `member_count` is dropped (derived). |
 | `team_member` | `team_member` | Copy `id`, `team_id`, `user_id`, `created_at`. `membership_key` is dropped. |
 | `organization_role` | `organization_role` | `permission` is parsed from its JSON string. Rows naming resources outside section 8.2 are imported but reported. |
-| `jwks` | `signing_key` (public only, retired) | Better Auth keys are EdDSA by default and wrapped in XChaCha20 under the secret. Their private keys are **not** imported. Their public JWKs are imported as retired keys with `expiresAt = cutover + 15 min`, so outstanding tokens keep verifying where Ed25519 is available (ES384 keys from `iam-better-auth` after PR #707 verify everywhere). iam-base mints a fresh ES384 key on first start. |
+| `jwks` | `signing_key` (public only, retired) | Better Auth keys are EdDSA by default and wrapped in XChaCha20 under the secret. Their private keys are **not** imported. Their public JWKs are imported as retired keys with `expiresAt = cutover + 15 min`, so outstanding tokens keep verifying where Ed25519 is available (ES384 keys from `iam-better-auth` after PR #707 verify everywhere). iam-base mints a fresh ES384 key on first start. In FIPS mode the conformance check `fips.jwks.rotation` (all published keys ES384) therefore fails until imported EdDSA keys expire, 15 minutes after cutover; run it after that window. |
 | `verification` | none | OAuth state and pending password-reset tokens are not imported. A reset link mailed before cutover stops working and the user asks again. Verification links keep working because they are stateless JWTs signed with the same secret. |
 
 ## 12. Cutover: what users notice
@@ -881,6 +919,9 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 
 **Unchanged.**
 - Frontends, SDKs, the CLI's cookie handling, and other services' JWKS URLs and claim reads.
+- Other services' role and permission checks. iam-base serves iam-better-auth's organization-scoped surfacing routes (`GET /user/:id/organizations/:organizationId/sessions/:sessionId/surface-roles` and `.../surface-permissions`, HMAC), backed by `auth_member` and the session. The generated `createSurfaceRoles`/`createSurfacePermissions` use them, uncached, when the JWT carries `activeOrganizationId` and `sessionId`, and fall back to directory roles otherwise. Built-in roles map to platform permissions as in section 8.2; a custom role contributes its `platform` statement.
+
+**Rollback.** Redeploying the previous release works on the unchanged Better Auth tables. Everything from before cutover is there. Lost: sessions created in iam-base after cutover (those users sign in again), password changes and resets made after cutover (the pre-cutover password works again), accounts created after cutover (they have no Better Auth credential), and organization, member, invitation, team and role changes made after cutover. Profile changes survive because `user` is shared. Switching back later resumes a finalized import when Better Auth's tables changed after `finalized_at`: rows created during the rollback are inserted and sessions signed out are removed; rows iam-base already has are not overwritten (a password changed on Better Auth during the rollback does not carry over).
 
 ## 13. What cannot stay wire-compatible under FIPS
 

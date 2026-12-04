@@ -5,9 +5,7 @@ use aws_smithy_runtime_api::client::auth::AuthScheme as _;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
 use forklaunch_core::common::FrameworkResult;
-use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
-use sha2::Sha256;
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
@@ -229,9 +227,9 @@ fn signing_error() -> forklaunch_core::common::FrameworkError {
 
 fn sign_policy(secret: &str, date: &str, region: &str, policy: &str) -> FrameworkResult<String> {
     fn hmac(key: &[u8], value: &[u8]) -> FrameworkResult<Zeroizing<Vec<u8>>> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| signing_error())?;
-        mac.update(value);
-        Ok(Zeroizing::new(mac.finalize().into_bytes().to_vec()))
+        Ok(Zeroizing::new(
+            forklaunch_core::crypto::hmac_sha256(key, value).to_vec(),
+        ))
     }
     let initial = Zeroizing::new(format!("AWS4{secret}"));
     let date_key = hmac(initial.as_bytes(), date.as_bytes())?;

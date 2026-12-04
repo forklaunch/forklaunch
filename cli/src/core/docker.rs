@@ -2340,8 +2340,10 @@ fn add_iam_environment_variables_to_docker_compose(
     environment.insert(
         "JWKS_PUBLIC_KEY_URL".to_string(),
         match iam_project_variant {
-            Module::BaseIam => "replace-with-jwks-public-key-url".to_string(),
-            Module::BetterAuthIam => format!("http://iam:{}/api/auth/jwks", iam_port).to_string(),
+            // Both serve Better Auth's JWKS route (iam-base since its FIPS auth).
+            Module::BaseIam | Module::BetterAuthIam => {
+                format!("http://iam:{}/api/auth/jwks", iam_port)
+            }
             _ => "replace-with-jwks-public-key-url".to_string(),
         },
     );

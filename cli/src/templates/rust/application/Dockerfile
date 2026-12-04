@@ -13,7 +13,10 @@ COPY --from=blueprint crate[s] ${FRAMEWORK_ROOT}/blueprint-rs/crates
 COPY . .
 # No database at build time: sqlx macros check queries offline.
 ENV SQLX_OFFLINE=true
-RUN cargo build --release --workspace --bins
+# FORKLAUNCH_FIPS=1 (the platform sets it for FIPS environments, building on
+# the FIPS Rust image) builds every crate on the FIPS 140-3 validated module.
+ARG FORKLAUNCH_FIPS
+RUN cargo build --release --workspace --bins ${FORKLAUNCH_FIPS:+--features fips}
 
 {{{runtime_stage}}}
 COPY --from=builder /app/target/release /app/target/release

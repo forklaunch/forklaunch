@@ -108,6 +108,31 @@ Changing the database rewrites `mikro-orm.config.ts`. A MongoDB service connects
 
 ---
 
+### Module
+
+Switch a service to another module that serves the same API. Today: a TypeScript `iam` service from `iam-better-auth` to `iam-base` (FIPS-compatible auth that speaks Better Auth's protocol). Users stay signed in; see [Moving IAM to iam-base](../changing-projects/modules.md) for what happens at deploy and how to roll back.
+
+```bash
+forklaunch change module [name] --to iam-base [OPTIONS]
+```
+
+| Option | Description | Values |
+| :----- | :---------- | :----- |
+| `[name]` | The service to switch | _string_ (default: `iam`) |
+| `--to <module>` | The module to switch to | `iam-base` |
+| `-p, --path <path>` | Application root path | _string_ (default: current directory) |
+| `-n, --dryrun` | Print the diff and the deploy plan without writing anything | Flag |
+| `--force` | Switch even with uncommitted changes in the service directory | Flag |
+
+**Aliases:** `mod`
+
+**Examples:**
+
+```bash
+forklaunch change module iam --to iam-base --dryrun
+forklaunch change module iam --to iam-base
+```
+
 ### Worker
 
 Change worker configuration, type, or convert a worker to a service.

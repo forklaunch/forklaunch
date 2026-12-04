@@ -196,7 +196,9 @@ impl CookieSession {
     }
     async fn rotate_csrf(&self) -> Result<String, Response> {
         use std::fmt::Write;
-        let bytes: [u8; 32] = rand::random();
+        // From the AWS-LC random generator (the FIPS module in a FIPS build).
+        let bytes: [u8; 32] = forklaunch_core::crypto::random_array()
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
         let mut token = String::with_capacity(64);
         for byte in bytes {
             let _ = write!(token, "{byte:02x}");

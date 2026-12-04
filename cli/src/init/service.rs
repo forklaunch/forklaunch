@@ -66,8 +66,8 @@ use crate::{
                 WORKER_REDIS_VERSION, ZOD_VERSION, project_cac_refresh_code_sets_script,
                 project_clean_script, project_dev_local_script, project_dev_local_worker_script,
                 project_dev_server_script, project_dev_worker_client_script, project_format_script,
-                project_lint_fix_script, project_lint_script, project_migrate_script,
-                project_mlse_scripts, project_retention_enforce_script,
+                project_import_better_auth_script, project_lint_fix_script, project_lint_script,
+                project_migrate_script, project_mlse_scripts, project_retention_enforce_script,
                 project_start_server_script, project_start_worker_script, project_test_script,
                 project_up_latest_script,
             },
@@ -602,6 +602,11 @@ pub(crate) fn generate_service_package_json(
                     HashMap::from([(
                         "code-sets:refresh".to_string(),
                         project_cac_refresh_code_sets_script(&manifest_data.runtime.parse()?),
+                    )])
+                } else if manifest_data.is_iam && !manifest_data.is_better_auth {
+                    HashMap::from([(
+                        "import:better-auth".to_string(),
+                        project_import_better_auth_script(&manifest_data.runtime.parse()?),
                     )])
                 } else {
                     HashMap::new()
