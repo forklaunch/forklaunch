@@ -70,6 +70,7 @@ The command:
 - Adds a migration, `migrations-postgresql/Migration<timestamp>IamBase.ts`, which creates `iam-base`'s tables next to Better Auth's.
 - Adds `scripts/import-better-auth.ts` and the `import:better-auth` script to the service's `package.json`.
 - Tells MikroORM to leave Better Auth's tables alone (`schemaGenerator.skipTables` in `mikro-orm.config.ts`), so a later `migrate:create` never plans to drop them.
+  One column it cannot protect: if a later `pnpm migrate:create` adds `alter table "organization" drop column "logo"`, delete that line for as long as you may roll back. Better Auth reads `logo`; `iam-base` uses the copy in `logo_url`.
 - Sets the service's `variant` to `iam-base` in `.forklaunch/manifest.toml`.
 
 It does not change environment variables. Keep `BETTER_AUTH_SECRET` and `ENCRYPTION_KEY` exactly as they are in every environment. `BETTER_AUTH_ENCRYPTION_KEY` is only needed if Better Auth's stored credentials were encrypted with a different key than the service's current `ENCRYPTION_KEY` (and `LEGACY_ENCRYPTION_KEYS`).
@@ -130,7 +131,7 @@ What is lost is what happened in `iam-base` after the switch:
 | New or changed organizations, members, invitations, teams and roles | Not visible to Better Auth. A new organization shows up without members. |
 | Profile changes (name, image) | Kept. The `user` table is shared. |
 
-To switch again later, deploy the `iam-base` release again. The import continues from where it stopped and does not overwrite anything changed in `iam-base`.
+To switch again later, deploy the `iam-base` release again. The import picks up what Better Auth gained while it was back (new accounts, sessions, members, invitations) and removes sessions that were signed out there. It does not overwrite rows `iam-base` already has, so a password changed on the previous release during the rollback does not carry over: the password last set on `iam-base` applies.
 
 ## Rust apps
 

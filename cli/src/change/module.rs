@@ -295,6 +295,7 @@ pub(crate) fn next_migration_name(dir: &Path, timestamp: &str) -> String {
 /// the `import:better-auth` script added.
 /// Better Auth's tables (and the import's own), which iam-base's entities do
 /// not declare and `migrate:create` would otherwise drop.
+#[cfg(test)]
 pub(crate) const BETTER_AUTH_TABLES: &[&str] = &[
     "account",
     "session",
@@ -326,8 +327,7 @@ pub(crate) const SCHEMA_GENERATOR_BLOCK: &str =
       'verification',
       'better_auth_import',
       'better_auth_import_session'
-    ],
-    skipColumns: { organization: ['logo'] }
+    ]
   },
 ";
 
@@ -506,7 +506,11 @@ pub(crate) fn plan_switch(app_root_path: &Path, name: &str, to: &str) -> Result<
             writes.insert(path, content.clone());
         }
     }
-    let mut notes = Vec::new();
+    // MikroORM cannot be told to keep one column (skipColumns does not stop a
+    // drop, and crashes on Organization's `users` collection in 7.2).
+    let mut notes = vec![
+        "If a later `pnpm migrate:create` adds `alter table \"organization\" drop column \"logo\"`, delete that line for as long as you may roll back: Better Auth reads `logo` (iam-base copied it to `logo_url`).".to_string(),
+    ];
     let mut removals = BTreeSet::new();
     for rel in old_files.keys() {
         if new_files.contains_key(rel) {

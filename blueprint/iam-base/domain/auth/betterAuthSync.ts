@@ -205,7 +205,8 @@ function readState(row: Row | undefined): SyncState | null {
 
 /**
  * One sync run in one transaction. Returns null when there is nothing to do:
- * no Better Auth tables, or a finalized import (unless `force`).
+ * no Better Auth tables, or a finalized import with no Better Auth changes
+ * since (unless `force`).
  */
 export async function syncBetterAuth(
   em: EntityManager,
@@ -242,7 +243,12 @@ export async function syncBetterAuth(
         `select * from ${state} where id = 'default' for update`
       );
       const current = readState(stateRow) as SyncState;
-      if (current.finalizedAt && !options.force) return null;
+      // A finalized import resumes when Better Auth changed since: the
+      // previous release ran again (a rollback) and this is the switch back.
+      if (current.finalizedAt && !options.force) {
+        const changed = await lastBetterAuthChange(execute, schema);
+        if (!changed || changed <= current.finalizedAt) return null;
+      }
 
       const initial = !current.completedAt;
       const cutover = initial ? now() : current.cutoverAt;
