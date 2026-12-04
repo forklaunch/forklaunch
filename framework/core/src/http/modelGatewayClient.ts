@@ -113,15 +113,29 @@ export class ModelGatewayRequestError extends InstanceGatewayRequestError {
   override readonly name = 'ModelGatewayRequestError' as const;
 }
 
+/** Per-call options for a model gateway request. */
+export interface ModelGatewayRequestOptions {
+  /** Aborts the HTTP request (and the stream) when it fires. */
+  signal?: AbortSignal;
+}
+
 export interface ModelGatewayClient {
   /** The models this instance may call, and where its monthly budget stands. */
   models(): Promise<GatewayModels>;
   chat: {
     completions: {
-      create(request: GatewayChatRequest): Promise<GatewayChatCompletion>;
+      /**
+       * One completion. Aborting `options.signal` cancels the HTTP request,
+       * so a caller that gives up (a closed chat turn) stops the upstream
+       * call instead of waiting for it.
+       */
+      create(
+        request: GatewayChatRequest,
+        options?: ModelGatewayRequestOptions
+      ): Promise<GatewayChatCompletion>;
       stream(
         request: GatewayChatRequest,
-        options?: { signal?: AbortSignal }
+        options?: ModelGatewayRequestOptions
       ): AsyncGenerator<GatewayChatChunk>;
     };
   };
@@ -161,11 +175,12 @@ export function createModelGatewayClient(
     },
     chat: {
       completions: {
-        async create(request) {
+        async create(request, createOptions = {}) {
           const response = await send(
             'POST',
             '/models/chat/completions',
-            request as unknown as Record<string, unknown>
+            request as unknown as Record<string, unknown>,
+            createOptions.signal
           );
           return (await response.json()) as GatewayChatCompletion;
         },
