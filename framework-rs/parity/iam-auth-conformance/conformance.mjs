@@ -166,7 +166,7 @@ class Actor {
     }
     const out = { method, path, status: res.status, headers: res.headers, body: parsed, setCookies };
     lastExchange = {
-      request: { method, url: url.href, headers: { ...h, cookie: h.cookie ? '<redacted>' : undefined }, body },
+      request: { method, url: url.href, headers: redactHeaders(h), body },
       response: { status: res.status, body: parsed, setCookie: setCookies.map((c) => c.raw) }
     };
     return out;
@@ -177,6 +177,16 @@ class Actor {
   post(path, body = {}, opts) {
     return this.call('POST', path, body, opts);
   }
+}
+// The verbose dump of a failed exchange never prints credentials: it shows
+// only the origin and content-type values and the names of the other request
+// headers (cookies, the conformance hooks token, bearer tokens).
+function redactHeaders(headers) {
+  return {
+    origin: headers.origin,
+    'content-type': headers['content-type'],
+    redacted: Object.keys(headers).filter((name) => name !== 'origin' && name !== 'content-type')
+  };
 }
 function sessionCookieOf(res) {
   return res.setCookies.find((c) => c.name === SESSION_COOKIE);
