@@ -9,6 +9,7 @@ use crate::{CliCommand, core::command::command};
 mod db;
 mod kafka;
 mod redis;
+mod snapshot;
 
 /// Ad-hoc access to a provisioned resource's actual data — direct Postgres
 /// queries, Redis key inspection, Kafka topic/consumer-group management.

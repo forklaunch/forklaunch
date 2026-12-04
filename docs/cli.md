@@ -201,5 +201,6 @@ For detailed information about specific commands:
 - [release](/docs/cli/release.md) - Create and manage releases
 - [deploy](/docs/cli/deploy.md) - Deploy releases to environments
 - [run and shell](/docs/cli/run.md) - Run one command, or open a shell, in a throwaway copy of a component with its environment's settings
+- [database snapshots](/docs/cli/snapshot.md) - Take and list snapshots of a deployed Postgres database
 
 
