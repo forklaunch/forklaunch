@@ -1,0 +1,16 @@
+{
+  "name": "forklaunch-iam-auth-conformance",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Black-box HTTP conformance suite for the iam-base FIPS auth contract (plan/IAM-BASE-FIPS-AUTH.md).",
+  "type": "module",
+  "scripts": {
+    "conformance": "node conformance.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "jose": "6.2.19"
+  }
+}

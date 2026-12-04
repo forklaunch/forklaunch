@@ -175,6 +175,15 @@ describe('Separate preview catalog contract', () => {
     expect(JSON.parse(String(f.calls[0].init.body))).toEqual(body);
     expect('stream' in f.client.chat.completions).toBe(true);
   });
+  it('passes the caller signal to the completion request', async () => {
+    const f = client({ id: 'r', object: 'chat.completion', choices: [] });
+    const controller = new AbortController();
+    await f.client.chat.completions.create(
+      { model: 'reviewed-model', messages: [] },
+      { signal: controller.signal }
+    );
+    expect(f.calls[0].init.signal).toBe(controller.signal);
+  });
 });
 
 const publishedModule = process.env.FL_PUBLISHED_MODEL_SDK_MODULE;

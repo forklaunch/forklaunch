@@ -68,4 +68,31 @@ describe('local account model connection', () => {
     ).rejects.toMatchObject({ status: 400 });
     expect(send).not.toHaveBeenCalled();
   });
+  it('cancels a completion when the caller aborts, keeping the timeout', async () => {
+    const seen: AbortSignal[] = [];
+    const send = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init!.signal!;
+          seen.push(signal);
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true
+          });
+        })
+    );
+    const client = createLocalModelGatewayClient({
+      credentialProvider: async () => grant(),
+      fetch: send as typeof fetch
+    });
+    const controller = new AbortController();
+    const pending = client.chat.completions.create(
+      { model: 'model-a', messages: [] },
+      { signal: controller.signal }
+    );
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(seen[0].aborted).toBe(false);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen[0].aborted).toBe(true);
+  });
 });

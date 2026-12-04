@@ -39,6 +39,7 @@ type Turn =
 /** Plays scripted model turns and records each request. */
 function scripted(turns: Turn[]) {
   const requests: GatewayChatRequest[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   let index = 0;
   const next = (request: GatewayChatRequest) => {
     requests.push(structuredClone(request));
@@ -55,7 +56,8 @@ function scripted(turns: Turn[]) {
     }),
     chat: {
       completions: {
-        async create(request) {
+        async create(request, options) {
+          signals.push(options?.signal);
           const turn = next(request);
           return {
             id: 'c',
@@ -123,7 +125,7 @@ function scripted(turns: Turn[]) {
       }
     }
   };
-  return { client: () => client, requests };
+  return { client: () => client, requests, signals };
 }
 
 const ran: string[] = [];
@@ -214,6 +216,13 @@ describe('agent', () => {
       orderId: 'A1',
       status: 'shipped'
     });
+  });
+
+  it('hands the run signal to a non-streaming model call', async () => {
+    const { agent: a, model } = agent([{ content: 'Done.' }]);
+    const ctx = context();
+    await a.run({ task: 'Anything?' }, ctx);
+    expect(model.signals).toEqual([ctx.signal]);
   });
 
   it('pauses before a tool that changes data and resumes after approval', async () => {
