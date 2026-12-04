@@ -21,7 +21,7 @@ pub(crate) const OXLINT_VERSION: &str = "^1.89.0";
 // oxlint-tsgolint
 pub(crate) const OXLINT_TSGOLINT_VERSION: &str = "^7.0.2004";
 // prettier
-pub(crate) const PRETTIER_VERSION: &str = "^3.10.1";
+pub(crate) const PRETTIER_VERSION: &str = "^3.10.2";
 // ts-jest
 pub(crate) const TS_JEST_VERSION: &str = "^29.4.15";
 // ts-node
