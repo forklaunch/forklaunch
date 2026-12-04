@@ -1699,6 +1699,12 @@ pub(crate) fn add_database_to_docker_compose(
             return Ok(());
         }
     }
+    // A service created with `--database none` gets no local database.
+    if let ManifestData::Service(service_data) = manifest_data
+        && !service_data.is_database_enabled
+    {
+        return Ok(());
+    }
 
     let app_name = match manifest_data {
         ManifestData::Service(service_data) => &service_data.app_name,
@@ -2511,7 +2517,9 @@ pub(crate) fn add_service_definition_to_docker_compose(
                 &manifest_data.app_name,
                 &manifest_data.service_name,
                 &manifest_data.runtime,
-                &Some(manifest_data.database.clone()),
+                &manifest_data
+                    .is_database_enabled
+                    .then(|| manifest_data.database.clone()),
                 manifest_data.is_cache_enabled,
                 manifest_data.is_s3_enabled,
                 manifest_data.is_in_memory_database,
@@ -2540,7 +2548,9 @@ pub(crate) fn add_service_definition_to_docker_compose(
                     &manifest_data.app_name,
                     &manifest_data.service_name,
                     &manifest_data.runtime,
-                    &Some(manifest_data.database.clone()),
+                    &manifest_data
+                        .is_database_enabled
+                        .then(|| manifest_data.database.clone()),
                     manifest_data.is_cache_enabled,
                     manifest_data.is_s3_enabled,
                     manifest_data.is_in_memory_database,

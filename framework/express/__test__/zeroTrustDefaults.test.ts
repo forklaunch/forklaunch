@@ -1,11 +1,13 @@
 import {
   generateHmacAuthHeaders,
-  OpenTelemetryCollector
+  OpenTelemetryCollector,
+  SessionObject
 } from '@forklaunch/core/http';
 import { SchemaValidator, string } from '@forklaunch/validator/zod';
 import { Server } from 'http';
 import { AddressInfo } from 'net';
 import { forklaunchExpress, forklaunchRouter } from '../index';
+import { ExpressApplicationOptions } from '../src/types/expressOptions.types';
 
 /**
  * The secure defaults, through a real server: CORS when the app names no
@@ -16,7 +18,12 @@ const openTelemetryCollector = new OpenTelemetryCollector('test', 'silent');
 
 const SECRET = 'internal-service-secret';
 
-function buildApp(options: Parameters<typeof forklaunchExpress>[2] = {}) {
+type AppOptions = ExpressApplicationOptions<
+  typeof zodSchemaValidator,
+  SessionObject<typeof zodSchemaValidator>
+>;
+
+function buildApp(options: AppOptions = {}) {
   const app = forklaunchExpress(zodSchemaValidator, openTelemetryCollector, {
     mcp: false,
     ...options
@@ -74,7 +81,7 @@ describe('CORS default (no cors option)', () => {
 
   async function start(
     env: Record<string, string | undefined>,
-    options?: Parameters<typeof forklaunchExpress>[2]
+    options?: AppOptions
   ) {
     const previous: Record<string, string | undefined> = {};
     for (const [key, value] of Object.entries(env)) {
@@ -146,9 +153,9 @@ describe('CORS default (no cors option)', () => {
     expect(await allowOrigin(host, 'https://app.example.com')).toBe(
       'https://app.example.com'
     );
-    expect(await allowOrigin(host, 'https://admin.example.com', 'OPTIONS')).toBe(
-      'https://admin.example.com'
-    );
+    expect(
+      await allowOrigin(host, 'https://admin.example.com', 'OPTIONS')
+    ).toBe('https://admin.example.com');
     expect(await allowOrigin(host, 'https://evil.example.com')).toBeNull();
     expect(await allowOrigin(host, 'http://localhost:3000')).toBeNull();
   });

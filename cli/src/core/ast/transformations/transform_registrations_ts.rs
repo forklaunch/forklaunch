@@ -101,14 +101,30 @@ pub(crate) fn transform_registrations_ts_add_router(
               }}"
     );
 
-    let (dependency, em_setup, em_resolution, service_param) = match project_type {
-        ProjectType::Worker => ("WorkerProducer", "", "", "WorkerProducer"),
-        ProjectType::Service => (em_token, "resolve,", em_resolution_text.as_str(), "em"),
-        _ => unreachable!(),
-    };
+    // A service created with `--database none` registers no entity manager,
+    // and its routers' services take none.
+    let has_entity_manager = registrations_source_text.contains("EntityMgr:")
+        || registrations_source_text.contains("EntityManager:");
 
-    let config_injector_text = format!(
-        "const configInjector = createConfigInjector(SchemaValidator(), {{
+    let config_injector_text = match project_type {
+        ProjectType::Service if !has_entity_manager => format!(
+            "const configInjector = createConfigInjector(SchemaValidator(), {{
+            {router_name_pascal_case}Service: {{
+            lifetime: Lifetime.Scoped,
+            type: Base{router_name_pascal_case}Service,
+            factory: ({{ {otel_token} }}) =>
+                new Base{router_name_pascal_case}Service({otel_token})
+            }}
+        }})"
+        ),
+        _ => {
+            let (dependency, em_setup, em_resolution, service_param) = match project_type {
+                ProjectType::Worker => ("WorkerProducer", "", "", "WorkerProducer"),
+                ProjectType::Service => (em_token, "resolve,", em_resolution_text.as_str(), "em"),
+                _ => unreachable!(),
+            };
+            format!(
+                "const configInjector = createConfigInjector(SchemaValidator(), {{
             {router_name_pascal_case}Service: {{
             lifetime: Lifetime.Scoped,
             type: Base{router_name_pascal_case}Service,
@@ -125,7 +141,9 @@ pub(crate) fn transform_registrations_ts_add_router(
             }}
             }}
         }})"
-    );
+            )
+        }
+    };
 
     let mut config_injector_injection =
         parse_ast_program(&allocator, &config_injector_text, registrations_source_type);

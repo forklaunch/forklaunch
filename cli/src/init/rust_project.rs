@@ -468,7 +468,7 @@ pub(crate) fn generate_rust_application(matches: &ArgMatches) -> Result<()> {
 }
 
 pub(crate) fn generate_rust_service(matches: &ArgMatches) -> Result<()> {
-    generate_rust_project(matches, RustProjectKind::Service)
+    generate_rust_project_with(matches, RustProjectKind::Service, true)
 }
 
 pub(crate) fn generate_rust_agent(matches: &ArgMatches) -> Result<()> {
@@ -2144,12 +2144,25 @@ pub(crate) fn delete_rust_router(
 }
 
 fn generate_rust_project(matches: &ArgMatches, kind: RustProjectKind) -> Result<()> {
+    generate_rust_project_with(matches, kind, false)
+}
+
+/// With `database_choice_required`, a new service must say `--database`
+/// (`none` or `postgresql`): `init service` has no default. An agent's
+/// starter stores nothing, so without `--database` it declares none.
+fn generate_rust_project_with(
+    matches: &ArgMatches,
+    kind: RustProjectKind,
+    database_choice_required: bool,
+) -> Result<()> {
     let dryrun = matches.get_flag("dryrun");
     if kind == RustProjectKind::Service
-        && option(matches, "database").is_some_and(|database| database != "postgresql")
+        && option(matches, "database").is_some_and(|database| {
+            database != "postgresql" && database != crate::init::service::NO_DATABASE
+        })
     {
         bail!(
-            "Rust service storage currently supports explicit --database postgresql; omit --database for the in-memory starter"
+            "Rust service storage supports --database postgresql, or --database none for a service that stores nothing"
         );
     }
     let name = required_name(matches, kind.label())?;
@@ -2195,6 +2208,15 @@ fn generate_rust_project(matches: &ArgMatches, kind: RustProjectKind) -> Result<
         bail!(
             "An existing crate occupies the destination for {name}; sync it before initialization"
         );
+    } else if database_choice_required
+        && kind == RustProjectKind::Service
+        && option(matches, "database").is_none()
+    {
+        // No silent default: a new service says whether it stores data.
+        return Err(crate::init::service::missing_database_error(&[
+            crate::init::service::NO_DATABASE,
+            "postgresql",
+        ]));
     }
     language_images::preflight(&app_root)?;
     mixed::ensure_workspace(&app_root, dryrun)?;
@@ -3883,8 +3905,13 @@ fn resources_for_project(
     let mut resources = Map::new();
     match kind {
         RustProjectKind::Service => {
-            let database = option(matches, "database").unwrap_or_else(|| "postgresql".to_string());
-            resources.insert("database".to_string(), Value::String(database));
+            // `none` (the in-memory starter) declares no database, so a
+            // deploy provisions none.
+            if let Some(database) = option(matches, "database")
+                .filter(|database| database != crate::init::service::NO_DATABASE)
+            {
+                resources.insert("database".to_string(), Value::String(database));
+            }
         }
         RustProjectKind::Worker => {
             let worker_type = option(matches, "type").unwrap_or_else(|| "database".to_string());
