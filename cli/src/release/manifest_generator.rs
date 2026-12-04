@@ -317,6 +317,12 @@ pub(crate) struct ServiceConfig {
     pub privileged: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serves: Option<Vec<ServingPortDefinition>>,
+    /// The manifest's `stopTimeout`, in seconds (see ProjectMetadata).
+    #[serde(rename = "stopTimeout", skip_serializing_if = "Option::is_none")]
+    pub stop_timeout: Option<u32>,
+    /// The manifest's `taskProtection` (see ProjectMetadata).
+    #[serde(rename = "taskProtection", skip_serializing_if = "Option::is_none")]
+    pub task_protection: Option<bool>,
 }
 
 /// Release-manifest shape of a `[[projects.serves]]` entry. The platform
@@ -967,6 +973,8 @@ pub(crate) fn generate_release_manifest(
                     is_worker_service: None,
                     privileged: project.metadata.as_ref().and_then(|m| m.privileged),
                     serves: serving_ports(project),
+                    stop_timeout: project.metadata.as_ref().and_then(|m| m.stop_timeout),
+                    task_protection: project.metadata.as_ref().and_then(|m| m.task_protection),
                 }),
                 build_context: project_build_context(app_root, manifest, project),
                 dockerfile: Some(project_dockerfile(app_root, manifest, project)),
@@ -1108,6 +1116,8 @@ pub(crate) fn generate_release_manifest(
                         is_worker_service: Some(true),
                         privileged: project.metadata.as_ref().and_then(|m| m.privileged),
                         serves: serving_ports(project),
+                        stop_timeout: project.metadata.as_ref().and_then(|m| m.stop_timeout),
+                        task_protection: project.metadata.as_ref().and_then(|m| m.task_protection),
                     }),
                     build_context: project_build_context(app_root, manifest, project),
                     dockerfile: Some(project_dockerfile(app_root, manifest, project)),
@@ -2484,9 +2494,52 @@ mod tests {
             is_worker_service: None,
             privileged: None,
             serves: None,
+            stop_timeout: None,
+            task_protection: None,
         };
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["hostingType"], "ecs-ec2");
+    }
+
+    #[test]
+    fn test_service_config_carries_stop_timeout_and_task_protection() {
+        let metadata: ProjectMetadata =
+            toml::from_str("type = \"database\"\nstopTimeout = 120\ntaskProtection = true\n")
+                .unwrap();
+        assert_eq!(metadata.stop_timeout, Some(120));
+        assert_eq!(metadata.task_protection, Some(true));
+        let config = ServiceConfig {
+            service_type: ConfigType::Service,
+            controllers: None,
+            integrations: None,
+            open_api_spec: None,
+            dependencies: None,
+            runtime_dependencies: None,
+            instance_size: None,
+            hosting_type: None,
+            health_check: None,
+            is_worker_service: Some(true),
+            privileged: None,
+            serves: None,
+            stop_timeout: metadata.stop_timeout,
+            task_protection: metadata.task_protection,
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["stopTimeout"], 120);
+        assert_eq!(json["taskProtection"], true);
+        // Kept when the manifest is written back.
+        let written = toml::to_string(&metadata).unwrap();
+        assert!(written.contains("stopTimeout = 120"), "{written}");
+        assert!(written.contains("taskProtection = true"), "{written}");
+
+        let absent = ServiceConfig {
+            stop_timeout: None,
+            task_protection: None,
+            ..config
+        };
+        let json = serde_json::to_value(&absent).unwrap();
+        assert!(json.get("stopTimeout").is_none());
+        assert!(json.get("taskProtection").is_none());
     }
 
     #[test]
@@ -2504,6 +2557,8 @@ mod tests {
             is_worker_service: None,
             privileged: None,
             serves: None,
+            stop_timeout: None,
+            task_protection: None,
         };
         let json = serde_json::to_value(&config).unwrap();
         assert!(
