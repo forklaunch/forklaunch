@@ -158,7 +158,7 @@ export function createLocalModelGatewayClient(
           }
           yield* readModelStream(response);
         },
-        async create(request: GatewayChatRequest) {
+        async create(request: GatewayChatRequest, requestOptions = {}) {
           const c = await connection();
           if (request.model !== c.model)
             throw new ModelGatewayRequestError(
@@ -170,7 +170,12 @@ export function createLocalModelGatewayClient(
             {
               method: 'POST',
               redirect: 'error',
-              signal: AbortSignal.timeout(60000),
+              signal: requestOptions.signal
+                ? AbortSignal.any([
+                    requestOptions.signal,
+                    AbortSignal.timeout(60000)
+                  ])
+                : AbortSignal.timeout(60000),
               headers: {
                 authorization: `Bearer ${c.capability}`,
                 'content-type': 'application/json'
