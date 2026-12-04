@@ -206,8 +206,8 @@ fn release_has_fips(version: &str) -> bool {
 }
 
 /// The first published blueprint release whose `forklaunch-iam-base` has the
-/// Better Auth wire-compatible `auth` feature.
-const IAM_AUTH_RELEASE: [u64; 3] = [0, 5, 2];
+/// Better Auth wire-compatible `auth` feature. 0.5.2 was published without it.
+const IAM_AUTH_RELEASE: [u64; 3] = [0, 5, 3];
 
 /// Whether the application's selected blueprint crates serve `/api/auth`
 /// (iam-base's `auth` feature): a local checkout's sibling blueprint-rs when
