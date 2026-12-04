@@ -2,7 +2,7 @@
 //! wire-compatible auth (`/api/auth`, plan/IAM-BASE-FIPS-AUTH.md).
 //!
 //! It runs only when the selected blueprint crates have `/api/auth`
-//! (iam-base's `auth` feature: a published release from 0.5.2, or a local
+//! (iam-base's `auth` feature: a published release from 0.5.3, or a local
 //! checkout that declares it); otherwise it changes nothing and says how to
 //! select one. What it changes, per iam-base module:
 //! - the `[framework]` crate pins, when they are older than this CLI's release;
@@ -448,7 +448,7 @@ pub(crate) fn upgrade_application(
             .unwrap_or_else(|| crate::core::cargo_toml::BLUEPRINT_VERSION.to_owned());
         log_warn!(
             stdout,
-            "IAM: the selected blueprint crates ({}) have no /api/auth, so the IAM modules were left as they are. Select a blueprint release that has it (0.5.2 or later) with `forklaunch change application --framework-version <version>`, or a local checkout with `--framework-path`, then run `forklaunch sync all` again.",
+            "IAM: the selected blueprint crates ({}) have no /api/auth, so the IAM modules were left as they are. Select a blueprint release that has it (0.5.3 or later) with `forklaunch change application --framework-version <version>`, or a local checkout with `--framework-path`, then run `forklaunch sync all` again.",
             selection
         );
         outcomes.push(Outcome::Unavailable);
