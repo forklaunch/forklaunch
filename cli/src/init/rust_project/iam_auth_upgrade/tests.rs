@@ -230,3 +230,79 @@ fn the_patch_applies_to_the_previous_generated_file() {
         normalize(&current)
     );
 }
+
+fn upgrade_quietly(root: &Path, dryrun: bool) -> Vec<Outcome> {
+    let mut stdout = StandardStream::stdout(ColorChoice::Never);
+    upgrade_application(root, dryrun, &mut stdout).unwrap()
+}
+
+/// Published 0.5.1 crates have no `/api/auth`: the upgrade changes nothing
+/// rather than leave a manifest Cargo cannot resolve.
+#[test]
+fn a_blueprint_without_auth_is_left_alone() {
+    let root = previous_app();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"src/iam\"]\n",
+    )
+    .unwrap();
+    let crate_dir = root.path().join("src/iam");
+    let before = std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap();
+    let outcomes = upgrade_quietly(root.path(), false);
+    assert!(outcomes.contains(&Outcome::Unavailable), "{outcomes:?}");
+    assert_eq!(
+        std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap(),
+        before
+    );
+    assert!(
+        std::fs::read_to_string(crate_dir.join("registrations.rs"))
+            .unwrap()
+            .ends_with(PREVIOUS_REGISTRATIONS_GENERATED)
+    );
+}
+
+/// A local checkout whose iam-base has `auth` gets the upgrade, and the
+/// rewritten sources carry the template's `auth` section.
+#[test]
+fn a_local_checkout_with_auth_is_upgraded() {
+    let root = previous_app();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"src/iam\"]\n",
+    )
+    .unwrap();
+    let framework = Path::new(env!("CARGO_MANIFEST_DIR")).join("../framework-rs");
+    let manifest = root.path().join(".forklaunch/manifest.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap().replace(
+        "[framework]\nversion = \"0.5.1\"\nblueprint_version = \"0.5.1\"\n",
+        &format!("[framework]\npath = {:?}\n", framework.to_string_lossy()),
+    );
+    std::fs::write(&manifest, source).unwrap();
+    let outcomes = upgrade_quietly(root.path(), false);
+    assert!(!outcomes.contains(&Outcome::Unavailable), "{outcomes:?}");
+    let registrations =
+        std::fs::read_to_string(root.path().join("src/iam/registrations.rs")).unwrap();
+    assert!(registrations.contains("adopt_directory"));
+    assert!(registrations.contains("AuthConfig::from_env"));
+}
+
+/// What this CLI generates for a blueprint without `auth` is the previous
+/// output, so applications generated today on 0.5.1 upgrade cleanly later.
+#[test]
+fn todays_output_without_auth_counts_as_previous() {
+    for source in SOURCES {
+        let path = Path::new("/app/src/iam").join(source.relative);
+        let without_auth = native_layout::format_source(
+            &path,
+            &render_rust_template(source.template, &AuthTemplate { auth: false }),
+        );
+        assert!(
+            source
+                .previous
+                .iter()
+                .any(|previous| same_source(&path, &without_auth, previous)),
+            "{} without auth differs from the previous generator's output",
+            source.relative
+        );
+    }
+}

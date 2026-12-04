@@ -1,7 +1,10 @@
 //! `forklaunch sync` upgrade of Rust iam-base modules to the Better Auth
 //! wire-compatible auth (`/api/auth`, plan/IAM-BASE-FIPS-AUTH.md).
 //!
-//! What it changes, per iam-base module:
+//! It runs only when the selected blueprint crates have `/api/auth`
+//! (iam-base's `auth` feature: a published release from 0.5.2, or a local
+//! checkout that declares it); otherwise it changes nothing and says how to
+//! select one. What it changes, per iam-base module:
 //! - the `[framework]` crate pins, when they are older than this CLI's release;
 //! - `Cargo.toml`: the `auth` feature on `forklaunch-iam-base` and the `fips`
 //!   and `conformance-hooks` crate features the generator now writes;
@@ -62,6 +65,9 @@ pub(crate) enum Outcome {
     Cargo(PathBuf, Vec<String>),
     /// `[framework]` pins moved from one release to another.
     Framework(String, String),
+    /// The selected blueprint crates have no `/api/auth` (iam-base's `auth`
+    /// feature): nothing was changed.
+    Unavailable,
 }
 
 /// Strips the ForkLaunch header, every whitespace character and trailing
@@ -107,8 +113,18 @@ pub(crate) fn same_source(path: &Path, actual: &str, expected: &str) -> bool {
 }
 
 /// The file the current generator writes (formatted like `init` does).
+/// Template data for the IAM sources: only the `auth` section switch, which
+/// the upgrade only renders for a blueprint that has it.
+#[derive(Content)]
+struct AuthTemplate {
+    auth: bool,
+}
+
 fn rendered(path: &Path, template: &str) -> String {
-    native_layout::format_source(path, &render_static_rust_template(template))
+    native_layout::format_source(
+        path,
+        &render_rust_template(template, &AuthTemplate { auth: true }),
+    )
 }
 
 /// A unified diff of `old` → `new` with three lines of context, labelled
@@ -408,8 +424,35 @@ pub(crate) fn upgrade_application(
         return Ok(Vec::new());
     }
     let mut outcomes = Vec::new();
-    if let Some(outcome) = bump_framework(root, dryrun)? {
+    let bump = bump_framework(root, dryrun)?;
+    // A dry run has not moved the pins: judge the release it would move to.
+    let available = match &bump {
+        Some(_) if dryrun => {
+            dependencies::release_has_iam_auth(crate::core::cargo_toml::BLUEPRINT_VERSION)
+        }
+        _ => dependencies::blueprint_has_iam_auth(root),
+    };
+    if let Some(outcome) = bump {
+        report(stdout, root, "", std::slice::from_ref(&outcome), dryrun)?;
         outcomes.push(outcome);
+    }
+    if !available {
+        let selection = crate::core::forklaunch_state::framework(root)
+            .and_then(|config| {
+                config
+                    .get("path")
+                    .or_else(|| config.get("blueprint_version"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| crate::core::cargo_toml::BLUEPRINT_VERSION.to_owned());
+        log_warn!(
+            stdout,
+            "IAM: the selected blueprint crates ({}) have no /api/auth, so the IAM modules were left as they are. Select a blueprint release that has it (0.5.2 or later) with `forklaunch change application --framework-version <version>`, or a local checkout with `--framework-path`, then run `forklaunch sync all` again.",
+            selection
+        );
+        outcomes.push(Outcome::Unavailable);
+        return Ok(outcomes);
     }
     for (name, crate_dir) in &modules {
         let mut module = upgrade_module(root, crate_dir, dryrun)?;
@@ -418,7 +461,7 @@ pub(crate) fn upgrade_application(
     }
     let changed = outcomes
         .iter()
-        .any(|outcome| !matches!(outcome, Outcome::Current(_)));
+        .any(|outcome| !matches!(outcome, Outcome::Current(_) | Outcome::Unavailable));
     if changed {
         for (name, _) in &modules {
             writeln!(
@@ -452,7 +495,7 @@ fn report(
     };
     for outcome in outcomes {
         match outcome {
-            Outcome::Current(_) => {}
+            Outcome::Current(_) | Outcome::Unavailable => {}
             Outcome::Framework(from, to) => {
                 if dryrun {
                     writeln!(stdout, "{will} move framework crates {from} -> {to}")?;

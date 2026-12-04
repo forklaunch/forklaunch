@@ -3628,6 +3628,10 @@ const FIPS_FORWARDS: [&str; 2] = ["forklaunch-core", "forklaunch-axum"];
 /// member that already declares `fips` is the user's and is left alone.
 /// Returns the members that changed.
 pub(crate) fn ensure_fips_features(root: &Path) -> Result<Vec<String>> {
+    // A framework selection before `fips` would reject the forward.
+    if dependencies::configured(root) && !dependencies::framework_has_fips(root) {
+        return Ok(Vec::new());
+    }
     let Ok(workspace) = read_to_string(root.join("Cargo.toml")) else {
         return Ok(Vec::new());
     };
@@ -3641,7 +3645,7 @@ pub(crate) fn ensure_fips_features(root: &Path) -> Result<Vec<String>> {
     };
     let mut changed = Vec::new();
     for member in members.iter().filter_map(toml_edit::Value::as_str) {
-        if member.contains('*') {
+        if member.contains('*') || is_generated_artifact_crate(root, member) {
             continue;
         }
         let path = root.join(member).join("Cargo.toml");
@@ -3680,6 +3684,21 @@ pub(crate) fn ensure_fips_features(root: &Path) -> Result<Vec<String>> {
         changed.push(member.to_owned());
     }
     Ok(changed)
+}
+
+/// Crates the CLI renders from a service or worker rather than from a project
+/// template: contracts hosts under `.forklaunch/`, the generated Rust SDK and
+/// event crates, and generated SDK consumers. Their templates have no `fips`
+/// feature and they are compared with them before being regenerated; the
+/// project crates' `fips` reaches them through feature unification.
+fn is_generated_artifact_crate(root: &Path, member: &str) -> bool {
+    let member = Path::new(member);
+    member
+        .components()
+        .any(|component| component.as_os_str() == ".forklaunch")
+        || member.ends_with("sdk/rust")
+        || member.ends_with("events/rust")
+        || root.join(member).join(".forklaunch-sdk-consumer").is_file()
 }
 
 fn add_cargo_member(app_root: &Path, member: &str, dryrun: bool) -> Result<()> {
@@ -5460,6 +5479,75 @@ mod dockerfile_template_tests {
         );
         // Idempotent.
         assert!(ensure_fips_features(r).unwrap().is_empty());
+    }
+
+    /// Generated contracts, SDK and event crates are regenerated from their
+    /// own templates, which carry no `fips`; sync leaves them as rendered.
+    #[test]
+    fn sync_leaves_generated_artifact_crates_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let members = [
+            "src/jobs/.forklaunch/contracts",
+            "src/jobs/sdk/rust",
+            "src/jobs/events/rust",
+            "src/consumer",
+        ];
+        write(
+            r.join("Cargo.toml"),
+            format!("[workspace]\nmembers = {members:?}\n"),
+        )
+        .unwrap();
+        let body =
+            "[package]\nname = \"x\"\n\n[dependencies]\nforklaunch-core = { path = \"x\" }\n";
+        for member in members {
+            create_dir_all(r.join(member)).unwrap();
+            write(r.join(member).join("Cargo.toml"), body).unwrap();
+        }
+        write(
+            r.join("src/consumer/.forklaunch-sdk-consumer"),
+            "forklaunch.sdk.consumer.v2\n",
+        )
+        .unwrap();
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        for member in members {
+            assert_eq!(
+                read_to_string(r.join(member).join("Cargo.toml")).unwrap(),
+                body
+            );
+        }
+    }
+
+    /// An application on a published framework before `fips` gets no
+    /// forward Cargo would reject.
+    #[test]
+    fn sync_adds_no_fips_feature_before_the_framework_has_it() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        create_dir_all(r.join(".forklaunch")).unwrap();
+        write(
+            r.join(".forklaunch/manifest.toml"),
+            "[framework]\nversion = \"0.5.1\"\nblueprint_version = \"0.5.1\"\n",
+        )
+        .unwrap();
+        write(
+            r.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"src/api\"]\n",
+        )
+        .unwrap();
+        create_dir_all(r.join("src/api")).unwrap();
+        write(
+            r.join("src/api/Cargo.toml"),
+            "[package]\nname = \"api\"\n\n[dependencies]\nforklaunch-core = { version = \"=0.5.1\" }\n",
+        )
+        .unwrap();
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        write(
+            r.join(".forklaunch/manifest.toml"),
+            "[framework]\nversion = \"0.5.2\"\nblueprint_version = \"0.5.2\"\n",
+        )
+        .unwrap();
+        assert_eq!(ensure_fips_features(r).unwrap(), vec!["src/api".to_owned()]);
     }
 
     #[test]
