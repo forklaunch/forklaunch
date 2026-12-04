@@ -1,29 +1,23 @@
 import { resolveBetterAuthBaseUrl } from './domain/utils/betterAuthBaseUrl.util';
 import { betterAuthMikroOrmAdapter } from './domain/utils/betterAuthAdapter.util';
-import { organizationRoleStatements } from './domain/utils/organizationRoleStatements.util';
+import {
+  ac,
+  adminRole,
+  editorRole,
+  ownerRole,
+  systemRole,
+  viewerRole
+} from './domain/utils/organizationAccessControl.util';
 import { withAuthEncryptionPolicy } from './domain/utils/authEncryptionPolicy.util';
 import { logBetterAuthApiError } from './domain/utils/betterAuthErrorLogging.util';
-import { PERMISSIONS, ROLES } from '@forklaunch/blueprint-core';
+import { ROLES } from '@forklaunch/blueprint-core';
 import { Metrics } from '@forklaunch/blueprint-monitoring';
 import { getEnvVar } from '@forklaunch/common';
 import { OpenTelemetryCollector } from '@forklaunch/core/http';
 import type { AnyMikroORM } from '@forklaunch/core/persistence';
 import { betterAuth, BetterAuthOptions } from 'better-auth';
-import { createAccessControl } from 'better-auth/plugins/access';
 import { jwt, openAPI, organization } from 'better-auth/plugins';
 import type { JWKOptions } from 'better-auth/plugins/jwt';
-
-const statement = {
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-} as const;
-
-const ac = createAccessControl(statement);
-
-const ownerRole = ac.newRole(organizationRoleStatements.owner);
-const adminRole = ac.newRole(organizationRoleStatements[ROLES.ADMIN]);
-const editorRole = ac.newRole(organizationRoleStatements[ROLES.EDITOR]);
-const viewerRole = ac.newRole(organizationRoleStatements[ROLES.VIEWER]);
-const systemRole = ac.newRole(organizationRoleStatements[ROLES.SYSTEM]);
 
 /**
  * Session JWTs are signed ES384 (ECDSA P-384). The 2026 NSA advisory keeps
@@ -59,7 +53,10 @@ const plugins = [
         sub: user.id,
         sessionId: session.id,
         email: user.email,
-        activeOrganizationId: (session.activeOrganizationId as string) ?? null
+        activeOrganizationId:
+          typeof session.activeOrganizationId === 'string'
+            ? session.activeOrganizationId
+            : null
       })
     }
   }),
