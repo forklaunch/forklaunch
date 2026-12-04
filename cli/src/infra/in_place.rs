@@ -934,33 +934,116 @@ pub(crate) fn set_test_harness_flag(text: &str, key: &str, adding: bool) -> Resu
 
 /// The top-level `"dependencies"` object of a package.json.
 fn dependencies_object(text: &str, class: &[Class]) -> Result<(usize, usize)> {
+    package_object(text, class, "dependencies")
+}
+
+/// A top-level object of a package.json (`dependencies`, `scripts`, …).
+fn package_object(text: &str, class: &[Class], section: &str) -> Result<(usize, usize)> {
     let root = (0..text.len())
         .find(|&i| class[i] == Class::Code && text.as_bytes()[i] == b'{')
         .context("package.json is not an object")?;
     let root_close = matching_close(text, class, root).context("unbalanced package.json")?;
     let item = list_items(text, class, root, root_close)
         .into_iter()
-        .find(|i| item_key(text, i) == "dependencies")
-        .context("package.json has no dependencies")?;
+        .find(|i| item_key(text, i) == section)
+        .with_context(|| format!("package.json has no {section}"))?;
     let open = (item.start..item.end)
         .find(|&i| class[i] == Class::Code && text.as_bytes()[i] == b'{')
-        .context("dependencies is not an object")?;
-    let close = matching_close(text, class, open).context("unbalanced dependencies")?;
+        .with_context(|| format!("{section} is not an object"))?;
+    let close =
+        matching_close(text, class, open).with_context(|| format!("unbalanced {section}"))?;
     Ok((open, close))
+}
+
+/// Remove `"name": …` from the package.json's top-level `section`; a missing
+/// section or entry changes nothing. Key order and formatting are kept.
+pub(crate) fn remove_package_entry(text: &str, section: &str, name: &str) -> Result<String> {
+    let class = classify(text);
+    let Ok((open, close)) = package_object(text, &class, section) else {
+        return Ok(text.to_string());
+    };
+    let items = list_items(text, &class, open, close);
+    Ok(match items.iter().position(|i| item_key(text, i) == name) {
+        Some(idx) => remove_item(text, &items, idx),
+        None => text.to_string(),
+    })
+}
+
+/// Remove the top-level `name` key of a package.json (and its value),
+/// keeping every other line as it is.
+pub(crate) fn remove_package_key(text: &str, name: &str) -> Result<String> {
+    let class = classify(text);
+    let open = (0..text.len())
+        .find(|&i| class[i] == Class::Code && text.as_bytes()[i] == b'{')
+        .context("package.json is not an object")?;
+    let close = matching_close(text, &class, open).context("package.json is unbalanced")?;
+    let items = list_items(text, &class, open, close);
+    Ok(match items.iter().position(|i| item_key(text, i) == name) {
+        Some(idx) => remove_item(text, &items, idx),
+        None => text.to_string(),
+    })
+}
+
+/// Add a top-level `"name": value` to a package.json (after the last key)
+/// unless it is there. `value` is JSON, indented as the file's first level.
+pub(crate) fn add_package_key(text: &str, name: &str, value: &serde_json::Value) -> Result<String> {
+    let class = classify(text);
+    let open = (0..text.len())
+        .find(|&i| class[i] == Class::Code && text.as_bytes()[i] == b'{')
+        .context("package.json is not an object")?;
+    let close = matching_close(text, &class, open).context("package.json is unbalanced")?;
+    let items = list_items(text, &class, open, close);
+    if items.is_empty() {
+        bail!("package.json has no keys");
+    }
+    if items.iter().any(|i| item_key(text, i) == name) {
+        return Ok(text.to_string());
+    }
+    let indent = indent_of(text, items[0].start).to_string();
+    let rendered = serde_json::to_string_pretty(value)?
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            if i == 0 {
+                line.to_string()
+            } else {
+                format!("{indent}{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let entry = format!("{}: {rendered}", serde_json::to_string(name)?);
+    let sep = separator(text, open, &items);
+    Ok(append_item(text, &items, &entry, &sep))
 }
 
 /// Add `"name": "version"` to dependencies: alphabetically when the list is
 /// sorted, else after the last `@forklaunch/*` entry, else at the end. Key
 /// order, formatting and the trailing newline are kept.
 pub(crate) fn add_dependency(text: &str, name: &str, version: &str) -> Result<String> {
+    add_package_entry(text, "dependencies", name, version)
+}
+
+/// [`add_dependency`] for any top-level object of a package.json
+/// (`devDependencies`, `scripts`, …). The section must exist.
+pub(crate) fn add_package_entry(
+    text: &str,
+    section: &str,
+    name: &str,
+    version: &str,
+) -> Result<String> {
     let class = classify(text);
-    let (open, close) = dependencies_object(text, &class)?;
+    let (open, close) = package_object(text, &class, section)?;
     let items = list_items(text, &class, open, close);
     let keys: Vec<String> = items.iter().map(|i| item_key(text, i)).collect();
     if keys.iter().any(|k| k == name) {
         return Ok(text.to_string());
     }
-    let entry = format!("\"{name}\": \"{version}\"");
+    let entry = format!(
+        "{}: {}",
+        serde_json::to_string(name)?,
+        serde_json::to_string(version)?
+    );
     if items.is_empty() {
         let indent = indent_of(text, open);
         return Ok(format!(
