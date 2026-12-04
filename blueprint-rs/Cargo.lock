@@ -1111,7 +1111,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forklaunch-axum"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "bytes",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-billing-base"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base16ct",
  "chrono",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-billing-interface"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-core",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-billing-stripe"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "base16ct",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-cac-base"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "chrono",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-cac-interface"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "schemars 1.2.3",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-common"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "forklaunch-regress",
  "ryu-js",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-core-macros"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "forklaunch-common",
  "proc-macro-crate",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-base"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-core",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-interface"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "schemars 1.2.3",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-paypal"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-core",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-stripe"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-axum",
@@ -1362,10 +1362,11 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-iam-base"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base16ct",
  "base64 0.22.1",
@@ -1391,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-iam-interface"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-core",
@@ -1452,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-validator"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-common",
@@ -1466,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-database"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-core",
@@ -1483,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-interface"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "apalis",
  "apalis-core",
@@ -1502,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-kafka"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base16ct",
  "forklaunch-core",
@@ -1517,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-redis"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-core",
@@ -1534,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ws"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "serde",

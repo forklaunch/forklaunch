@@ -14,14 +14,14 @@ default = []
 kafka-client = ["dep:rdkafka", "dep:tokio", "dep:serde", "dep:serde_json", "forklaunch-core/crypto", "forklaunch-core/http", "dep:forklaunch-worker-database", "dep:tracing"]
 
 [dependencies]
-forklaunch-worker-interface = { version = "=0.5.1", path = "../../../interfaces/worker-interface" }
+forklaunch-worker-interface = { version = "=0.5.2", path = "../../../interfaces/worker-interface" }
 
 rdkafka = { version = "0.39", default-features = false, features = ["tokio", "cmake-build", "ssl-vendored"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-forklaunch-core = { version = "=0.5.1", path = "../../../../../framework-rs/crates/core", features = ["domain"] }
-forklaunch-worker-database = { version = "=0.5.1", path = "../worker-database", features = ["runtime"], optional = true }
+forklaunch-core = { version = "=0.5.2", path = "../../../../../framework-rs/crates/core", features = ["domain"] }
+forklaunch-worker-database = { version = "=0.5.2", path = "../worker-database", features = ["runtime"], optional = true }
 base16ct = { version = "1", features = ["alloc"] }
 tracing = { version = "0.1", optional = true }
 

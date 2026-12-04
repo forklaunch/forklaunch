@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 pub mod jwt;
 
+/// ML-DSA-65 (FIPS 204) JSON Web Signatures per RFC 9964.
+pub mod ml_dsa;
+
 #[cfg(feature = "session-client")]
 pub mod session_client;
 

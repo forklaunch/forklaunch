@@ -322,7 +322,9 @@ export function defineAgent(definition: AgentDefinition): Agent {
         : {})
     };
     if (!streaming()) {
-      const result = await client().chat.completions.create(request);
+      const result = await client().chat.completions.create(request, {
+        signal: context.signal
+      });
       const message = result.choices[0]?.message ?? { content: null };
       const calls = (
         (message.tool_calls as {

@@ -77,10 +77,10 @@ rmcp = { version = "3.9.0", default-features = false, features = ["server", "tra
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 form_urlencoded = { version = "1", optional = true }
-forklaunch-validator = { version = "0.5.1", path = "../validator", optional = true }
+forklaunch-validator = { version = "0.5.2", path = "../validator", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
-forklaunch-common = { version = "0.5.1", path = "../common" }
-forklaunch-core-macros = { version = "0.5.1", path = "../core-macros" }
+forklaunch-common = { version = "0.5.2", path = "../common" }
+forklaunch-core-macros = { version = "0.5.2", path = "../core-macros" }
 
 opentelemetry = { version = "0.33", features = ["metrics", "trace"] }
 tracing = "0.1"
@@ -93,6 +93,8 @@ tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"], optional = true }
 url = { version = "2", optional = true }
 
+# AWS-LC: crate::crypto, and ML-DSA (FIPS 204) JWS signing/verification
+# (jsonwebtoken has no ML-DSA algorithm).
 aws-lc-rs = { version = "1.19", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
 # Build-time artifact hashing (build/provenance.rs) only.
