@@ -23,6 +23,7 @@
     "dev:bun": "DOTENV_FILE_PATH=.env.local bun run migrate:up && DOTENV_FILE_PATH=.env.local bun --watch server.ts",
     "docs": "typedoc --out docs *",
     "format": "prettier --ignore-path=.prettierignore --config .prettierrc '**/*.{ts,tsx,json}' --write",
+    "import:better-auth": "tsx scripts/import-better-auth.ts",
     "lint": "eslint . -c eslint.config.mjs",
     "lint:fix": "eslint . -c eslint.config.mjs --fix",
     "migrate:create": "NODE_OPTIONS='--import=tsx' mikro-orm migration:create",
