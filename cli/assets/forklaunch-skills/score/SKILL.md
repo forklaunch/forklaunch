@@ -46,6 +46,8 @@ report-card contract.
 | `--prompt-scope not-met\|undecided\|both` | what the prompt covers: open findings and failed requirements, the requirements the reviewers could not decide (the agent first checks whether each is already met, makes it demonstrable if so, implements it if not), or both (default) |
 | `--pretty` | pretty-print the JSON |
 | `--min-score N` | exit non-zero if `overall` is below N — for CI |
+| `--job <id>` | pick up an analysis that is already running or finished, by its job id, instead of uploading again |
+| `--cancel <id>` | stop a queued or running analysis: nothing is recorded and its uploaded source is deleted (the person who started it, or an org admin) |
 | `-p, --path <dir>` | app root (defaults to the manifest in the current directory) |
 
 **In a build loop, use `--offline`.** The per-pass check is supposed to be free
