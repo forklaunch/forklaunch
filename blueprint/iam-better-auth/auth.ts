@@ -11,6 +11,7 @@ import type { AnyMikroORM } from '@forklaunch/core/persistence';
 import { betterAuth, BetterAuthOptions } from 'better-auth';
 import { createAccessControl } from 'better-auth/plugins/access';
 import { jwt, openAPI, organization } from 'better-auth/plugins';
+import type { JWKOptions } from 'better-auth/plugins/jwt';
 
 const statement = {
   platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
@@ -24,8 +25,29 @@ const editorRole = ac.newRole(organizationRoleStatements[ROLES.EDITOR]);
 const viewerRole = ac.newRole(organizationRoleStatements[ROLES.VIEWER]);
 const systemRole = ac.newRole(organizationRoleStatements[ROLES.SYSTEM]);
 
+/**
+ * Session JWTs are signed ES384 (ECDSA P-384). The 2026 NSA advisory keeps
+ * P-384/P-521 for classical signatures and flags Ed25519 (Better Auth's
+ * default) and P-256 for replacement. These tokens are published at the JWKS
+ * endpoint for any verifier, including third-party OAuth/OIDC clients that
+ * cannot verify ML-DSA, and Better Auth may carry them in a cookie (JWT cookie
+ * cache), where a ~5 KB ML-DSA-65 token does not fit. So: ES384 here, and
+ * ML-DSA-65 (`createAppTokenSigner` from `@forklaunch/core/http`) for tokens
+ * the app signs and verifies itself.
+ *
+ * Better Auth's types list EdDSA/ES256/ES512/PS256/RS256, but it generates
+ * and signs keys through jose, which supports ES384; the cast only widens the
+ * type. ES384 rather than ES512 because the Rust framework's verifier
+ * (`jsonwebtoken`) has no ES512. Apps generated earlier keep their own copy
+ * of this module (EdDSA); every ForkLaunch verifier still accepts EdDSA. An
+ * app that switches keeps signing with its newest stored key (its `alg` is
+ * recorded) until that key is rotated.
+ */
+const SESSION_JWT_KEY_PAIR = { alg: 'ES384' } as unknown as JWKOptions;
+
 const plugins = [
   jwt({
+    jwks: { keyPairConfig: SESSION_JWT_KEY_PAIR },
     jwt: {
       definePayload: async ({
         user,

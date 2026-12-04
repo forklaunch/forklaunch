@@ -17,7 +17,7 @@ openapi = ["json-schema", "typescript"]
 default = []
 schema-validation = ["json-schema", "dep:jsonschema", "dep:regex"]
 http = ["schema-validation", "dep:serde", "dep:serde_json", "dep:multer", "dep:mime", "dep:encoding_rs", "dep:percent-encoding", "dep:flate2", "dep:brotli", "dep:futures-util"]
-auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "dep:hmac", "dep:sha2", "dep:subtle", "dep:chrono", "dep:base64"]
+auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "dep:aws-lc-rs", "dep:hmac", "dep:sha2", "dep:subtle", "dep:chrono", "dep:base64"]
 session-client = ["auth", "dep:reqwest", "dep:zeroize"]
 remote-jwks = ["auth", "dep:reqwest", "dep:tokio"]
 oidc = ["auth", "dep:oauth2", "dep:openidconnect", "dep:reqwest"]
@@ -105,6 +105,8 @@ flate2 = { version = "1", optional = true }
 brotli = { version = "9", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
+# ML-DSA (FIPS 204) JWS signing/verification; jsonwebtoken has no ML-DSA algorithm.
+aws-lc-rs = { version = "1.19", optional = true }
 subtle = { version = "2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query"], optional = true }

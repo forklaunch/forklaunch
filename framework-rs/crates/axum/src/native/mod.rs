@@ -184,4 +184,6 @@ pub use session_policy::SessionPolicy;
 #[cfg(feature = "native-jwt")]
 mod jwt;
 #[cfg(feature = "native-jwt")]
-pub use jwt::{jwt_policy, jwt_policy_from_env, optional_jwt_policy_from_env};
+pub use jwt::{
+    jwt_policy, jwt_policy_from_env, jwt_policy_with_post_quantum, optional_jwt_policy_from_env,
+};

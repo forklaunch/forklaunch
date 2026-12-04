@@ -3,7 +3,9 @@
 //! (also part of `agent`).
 use super::SessionPolicy;
 use crate::session::{AuthenticatedSession, AuthenticationFuture};
-use forklaunch_core::auth::jwt::{Algorithm, RemoteJwks, RemoteJwksConfig, Validation};
+use forklaunch_core::auth::jwt::{
+    Algorithm, PqAlgorithm, RemoteJwks, RemoteJwksConfig, Validation,
+};
 use forklaunch_core::auth::{AuthError, JwtClaims, Principal, parse_bearer};
 use forklaunch_core::config;
 use forklaunch_core::contract::RouteContract;
@@ -15,7 +17,19 @@ use std::sync::Arc;
 /// algorithms are accepted.
 #[must_use]
 pub fn jwt_policy(jwks: RemoteJwks, validation: Validation) -> SessionPolicy {
-    let verifier = Arc::new((jwks, validation));
+    jwt_policy_with_post_quantum(jwks, validation, Vec::new())
+}
+
+/// [`jwt_policy`], also accepting the listed post-quantum algorithms
+/// (ML-DSA-65, RFC 9964) from AKP keys in the JWKS. The list is explicit;
+/// a token never selects its own algorithm family.
+#[must_use]
+pub fn jwt_policy_with_post_quantum(
+    jwks: RemoteJwks,
+    validation: Validation,
+    post_quantum: Vec<PqAlgorithm>,
+) -> SessionPolicy {
+    let verifier = Arc::new((jwks, validation, post_quantum));
     SessionPolicy::new(
         Arc::new(move |request: FrameworkRequest, _: RouteContract| {
             let verifier = verifier.clone();
@@ -27,8 +41,10 @@ pub fn jwt_policy(jwks: RemoteJwks, validation: Validation) -> SessionPolicy {
                 let token = parse_bearer(header)
                     .filter(|token| token.len() <= 8192)
                     .ok_or(AuthError::InvalidCredentials)?;
-                let (jwks, validation) = &*verifier;
-                let claims: serde_json::Value = jwks.verify(token, validation).await?;
+                let (jwks, validation, post_quantum) = &*verifier;
+                let claims: serde_json::Value = jwks
+                    .verify_with_post_quantum(token, validation, post_quantum)
+                    .await?;
                 let typed: JwtClaims = serde_json::from_value(claims.clone())
                     .map_err(|_| AuthError::InvalidCredentials)?;
                 Ok(AuthenticatedSession::new(
@@ -43,7 +59,8 @@ pub fn jwt_policy(jwks: RemoteJwks, validation: Validation) -> SessionPolicy {
 
 /// [`jwt_policy`] from the service settings: `JWKS_PUBLIC_KEY_URL` (required),
 /// optional `JWT_ISSUER` and `JWT_AUDIENCE` (each unenforced when unset), with
-/// the asymmetric algorithms the framework's other services accept.
+/// the asymmetric algorithms the framework's other services accept, plus
+/// ML-DSA-65 (post-quantum) from AKP keys.
 /// # Errors
 /// Names a missing JWKS URL and rejects an invalid one.
 pub fn jwt_policy_from_env() -> Result<SessionPolicy, Box<dyn std::error::Error + Send + Sync>> {
@@ -72,7 +89,11 @@ pub fn jwt_policy_from_env() -> Result<SessionPolicy, Box<dyn std::error::Error 
         validation.validate_aud = true;
         validation.set_audience(&[audience]);
     }
-    Ok(jwt_policy(jwks, validation))
+    Ok(jwt_policy_with_post_quantum(
+        jwks,
+        validation,
+        vec![PqAlgorithm::MlDsa65],
+    ))
 }
 
 /// [`jwt_policy_from_env`] when `JWKS_PUBLIC_KEY_URL` is set; otherwise a

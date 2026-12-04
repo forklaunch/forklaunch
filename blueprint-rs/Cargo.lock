@@ -1231,6 +1231,7 @@ version = "0.5.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "brotli",
@@ -1370,6 +1371,7 @@ version = "0.5.1"
 dependencies = [
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base16ct",
  "base64 0.22.1",
