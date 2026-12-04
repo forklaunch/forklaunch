@@ -39,7 +39,7 @@
   "dependencies": {
     "@forklaunch/blueprint-core": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
-    "@forklaunch/core": "^4.6.0",
+    "@forklaunch/core": "^4.8.0",
     "@forklaunch/hyper-express-fork": "^6.18.1",
     "@forklaunch/implementation-iam-base": "workspace:^",
     "@forklaunch/interfaces-iam": "workspace:^",
@@ -68,7 +68,7 @@
     "@types/qs": "^6.15.1",
     "depcheck": "^1.4.7",
     "ioredis": "^6.1.1",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "testcontainers": "^12.2.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2",

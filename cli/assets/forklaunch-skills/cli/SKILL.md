@@ -362,20 +362,42 @@ changed by a CLI upgrade: their keys and dependencies stay as they are.
   Redis's rustls connection gets aws-lc-rs too.
   This reaches a new app once it is generated against a crate release after 0.5.0.
 
+- **Token signatures the app signs and verifies itself.** New Rust IAM modules get an
+  **ML-DSA-65** (FIPS 204, post-quantum) development key once the pinned crates are
+  past 0.5.1 (Ed25519 for 0.5.1, RSA-3072 for 0.5.0 and earlier). JOSE form per
+  RFC 9964: `alg: "ML-DSA-65"`, JWKS keys `kty: "AKP"` with `pub`. Every generated
+  verifier accepts it explicitly: Rust module services through
+  `HmacJwksAuth::with_post_quantum_algorithms([PqAlgorithm::MlDsa65])`, custom Rust
+  services through `jwt_policy_from_env`, TypeScript through jose on Node 26. In
+  TypeScript, `createAppTokenSigner` / `createAppTokenVerifier` /
+  `generateAppTokenKey` (`@forklaunch/core/http`) sign and verify internal tokens
+  with ML-DSA-65 by default.
+- **Token size.** An ML-DSA-65 signature is 3309 bytes, so a token is about 4.5–5 KB.
+  Send it as `Authorization: Bearer` (framework limit 8 KB; Node and AWS ALB allow
+  16 KB per header; API Gateway REST caps all headers at 10 KB). **Never put one in a
+  cookie**: browsers cap a cookie at 4096 bytes and drop larger ones silently.
+
 **Classical, and why:**
-- **Session token signatures.** New Rust IAM modules get an **Ed25519 (EdDSA)**
-  development key (crate releases after 0.5.0; RSA-2048 before, because 0.5.0 signs
-  only RS256). TypeScript IAM (`iam-better-auth`) already signs EdDSA (Better Auth's
-  default). ML-DSA-65 (the PQ signature) is NOT the default: aws-lc-rs and Node 26 can
-  make ML-DSA keys, but no generated verifier can check an ML-DSA JWT yet (Rust
-  `jsonwebtoken` has no ML-DSA algorithm and Better Auth cannot sign one). Moving
-  session tokens to ML-DSA is the PQ migration step once those libraries support it;
-  the TypeScript verifier already accepts an `AKP` key that names its algorithm.
-  Every generated verifier keeps accepting RS*/PS*/ES*/EdDSA, because identity
-  providers sign with them.
+- **Tokens other software verifies.** TypeScript IAM (`iam-better-auth`) signs its
+  session JWTs **ES384** (P-384) for new apps. Its JWKS is read by third-party
+  OAuth/OIDC clients that cannot verify ML-DSA, and Better Auth can carry the JWT in a
+  cookie. (Better Auth's types list EdDSA/ES256/ES512/PS256/RS256; it signs through
+  jose, which does ES384. ES512 is not used because Rust `jsonwebtoken` cannot verify
+  it.) Use ES384 for any token an outside verifier must check.
+- **NSA 2026 advisory.** It flags elliptic curves other than P-384/P-521, and EdDSA,
+  for replacement (no attack details given). New apps therefore no longer default to
+  Ed25519 or P-256. Existing apps are not changed: every generated verifier keeps
+  accepting EdDSA, RS*/PS* and ES256/ES384, because existing keys and identity
+  providers use them. Migrate by rotating to an ML-DSA-65 key (internal) or ES384
+  (external) and leaving the old key in the JWKS until its tokens expire.
+- **No hybrid signatures.** A compact JWT carries one signature; an ES384 +
+  ML-DSA-65 dual signature needs JWS JSON serialization or nested tokens, which the
+  generated verifiers and most libraries do not support, so it is not offered.
 - **Production signing key.** Generate a separate one and keep it in your secret
-  store: `openssl genpkey -algorithm ed25519 | base64` (Ed25519, crate releases after
-  0.5.0) or `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | base64`.
+  store: `openssl genpkey -algorithm ML-DSA-65 | base64` (OpenSSL 3.5+; crate releases
+  after 0.5.1), `openssl genpkey -algorithm ed25519 | base64` (EdDSA), or
+  `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 | base64` (RS256;
+  3072 bits or more).
 - **Field encryption** stays AES-256-GCM (a 256-bit key is already considered safe
   against quantum attacks). New compliant fields (`CompliantField`, `seal`) use a
   random IV; legacy encrypted columns keep their deterministic IV so equality lookups

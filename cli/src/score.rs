@@ -185,6 +185,20 @@ impl CliCommand for ScoreCommand {
                 .conflicts_with("offline"),
         )
         .arg(
+            Arg::new("cancel")
+                .long("cancel")
+                .value_name("JOB_ID")
+                .help(
+                    "Stop an analysis that is queued or running, by its job id. Its source and \
+                     partial results are discarded and nothing is recorded. Only the person who \
+                     started it, or an admin of its organization, can cancel it.",
+                )
+                .conflicts_with_all([
+                    "offline", "job", "reshare", "share", "share_expires", "no_share",
+                    "min_score", "prompt", "prompt_scope",
+                ]),
+        )
+        .arg(
             Arg::new("min_score")
                 .long("min-score")
                 .help("Exit non-zero if the overall score is below this (0-100). For CI gating.")
@@ -203,6 +217,9 @@ impl CliCommand for ScoreCommand {
                 .copied()
                 .unwrap_or(ShareExpiry::Default),
         )?;
+        if let Some(job_id) = matches.get_one::<String>("cancel") {
+            return cancel_job(&AuthMode::detect(), job_id, matches.get_flag("json"));
+        }
         if let Some(link) = matches.get_one::<String>("reshare") {
             return reshare(
                 &AuthMode::detect(),
@@ -670,7 +687,8 @@ fn poll_job(auth: &AuthMode, job_id: &str, prompt_scope: &str, quiet: bool) -> R
         if started.elapsed() > POLL_TIMEOUT {
             anyhow::bail!(
                 "analysis did not finish within {} minutes. It is still running on the server: pick \
-                 it up with `forklaunch score --job {job_id}`.",
+                 it up with `forklaunch score --job {job_id}`, or stop it with \
+                 `forklaunch score --cancel {job_id}`.",
                 POLL_TIMEOUT.as_secs() / 60
             );
         }
@@ -729,6 +747,77 @@ fn poll_job(auth: &AuthMode, job_id: &str, prompt_scope: &str, quiet: bool) -> R
 
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// The cancel route for a job id. Job ids are v4 UUIDs; anything else is
+/// refused here rather than spliced into the request path.
+fn cancel_path(job_id: &str) -> Result<String> {
+    let id = job_id.trim();
+    let valid = id.len() == 36
+        && id.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    if !valid {
+        anyhow::bail!("{job_id} is not an analysis job id");
+    }
+    Ok(format!("/job/{}/cancel", id.to_ascii_lowercase()))
+}
+
+/// What the cancel route's answer means for the person who asked.
+fn cancel_outcome(job_id: &str, status: u16, body: &str) -> Result<String> {
+    let reason = || {
+        serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+    };
+    match status {
+        200..=299 => Ok(format!(
+            "Cancelled analysis {job_id}. Nothing was recorded and its uploaded source was \
+             deleted."
+        )),
+        404 => anyhow::bail!(
+            "no analysis job {job_id} in your organization. Check the id, and that you are \
+             signed in to the organization that started it (`forklaunch whoami`)."
+        ),
+        403 => anyhow::bail!(
+            "{}",
+            reason().unwrap_or_else(|| {
+                "only the person who started this analysis, or an admin of your organization, \
+                 can cancel it."
+                    .to_string()
+            })
+        ),
+        409 => anyhow::bail!(
+            "analysis {job_id} has already finished, so there is nothing to cancel. Read its \
+             card with `forklaunch score --job {job_id}`."
+        ),
+        _ => Err(api_error(status, body)),
+    }
+}
+
+/// `--cancel`: stop a queued or running analysis on the platform.
+fn cancel_job(auth: &AuthMode, job_id: &str, json_out: bool) -> Result<()> {
+    let path = cancel_path(job_id)?;
+    let response = post_with_auth(auth, &studio_url(&path), json!({}))
+        .context("could not reach the analysis API")?;
+    let status = response.status().as_u16();
+    let body = response.text().unwrap_or_default();
+    let message = cancel_outcome(job_id, status, &body)?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::from_str::<Value>(&body).unwrap_or_else(|_| json!({ "jobId": job_id }))
+        );
+    } else {
+        println!();
+        println!("  {message}");
+        println!();
+    }
+    Ok(())
 }
 
 /// How long a share link lives.
@@ -1209,6 +1298,62 @@ mod tests {
         // a mismatch here 404s against a service that is up and healthy.
         assert!(studio_url("/zip").ends_with("/studio-orchestrator/analysis/zip"));
         assert!(studio_url("/share").ends_with("/studio-orchestrator/analysis/share"));
+    }
+
+    #[test]
+    fn cancel_posts_to_the_jobs_own_cancel_route() {
+        assert_eq!(
+            studio_url(&cancel_path("0F8FAD5B-D9CB-469F-A165-70867728950E").unwrap()),
+            format!(
+                "{}/studio-orchestrator/analysis/job/0f8fad5b-d9cb-469f-a165-70867728950e/cancel",
+                get_studio_orchestrator_api_url()
+            )
+        );
+        for bad in [
+            "",
+            "../share",
+            "0f8fad5b-d9cb-469f-a165-70867728950e/x",
+            "not-a-job",
+        ] {
+            assert!(cancel_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cancel_answers_say_what_happened() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert!(
+            cancel_outcome(id, 200, "{}")
+                .unwrap()
+                .starts_with("Cancelled analysis")
+        );
+        let not_found = cancel_outcome(id, 404, "").unwrap_err().to_string();
+        assert!(not_found.contains("no analysis job"), "{not_found}");
+        let refused = cancel_outcome(id, 403, r#"{"error":"Only the person who started it."}"#)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(refused, "Only the person who started it.");
+        let finished = cancel_outcome(id, 409, "").unwrap_err().to_string();
+        assert!(finished.contains("already finished"), "{finished}");
+        let signed_out = cancel_outcome(id, 401, "").unwrap_err().to_string();
+        assert!(signed_out.contains("not signed in"), "{signed_out}");
+    }
+
+    #[test]
+    fn cancel_stands_alone() {
+        // The binary gives the root command its version; standing alone it needs one.
+        let command = ScoreCommand::new().command().version("0.0.0");
+        assert!(
+            command
+                .clone()
+                .try_get_matches_from(["score", "--cancel", "x", "--job", "y"])
+                .is_err()
+        );
+        assert!(
+            command
+                .try_get_matches_from(["score", "--cancel", "0f8fad5b-d9cb-469f-a165-70867728950e"])
+                .is_ok()
+        );
     }
 
     #[test]
