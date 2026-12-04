@@ -1,0 +1,14 @@
+# GitGuardian (ggshield and the GitHub check) configuration.
+#
+# The paths below hold test vectors only: hashes, signed cookies, JWTs and a
+# throwaway Ed25519 key that Better Auth produced from fixed fixture secrets
+# (see framework-rs/parity/iam-auth-conformance/vectors/
+# generate-better-auth-vectors.mjs). None of them is a credential for any
+# deployed system; the conformance suite and the iam-base tests compare
+# implementations against them byte for byte, so they must stay committed.
+# Keep this list to fixture directories; never add source paths.
+version: 2
+secret:
+  ignored_paths:
+    - framework-rs/parity/iam-auth-conformance/vectors/*.json
+    - blueprint/iam-base/__test__/vectors/*.json
