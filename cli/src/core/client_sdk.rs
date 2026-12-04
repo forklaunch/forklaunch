@@ -95,6 +95,11 @@ pub(crate) fn regenerate_client_sdk_compliance(
         return Ok(());
     }
 
+    // An iam service switched from iam-better-auth to iam-base keeps the
+    // Better Auth client factory (iam-base speaks the same wire protocol), so
+    // its SDK still wraps the API in `core`.
+    let iam_client_wraps_core = client_sdk_wraps_iam_core(base_path);
+
     let mut imports: Vec<String> = Vec::new();
     let mut type_aliases: Vec<String> = Vec::new();
     let mut config_fields: Vec<String> = Vec::new();
@@ -119,7 +124,8 @@ pub(crate) fn regenerate_client_sdk_compliance(
         // Only the TypeScript Better Auth factory wraps its API in `core`.
         let is_better_auth = !native
             && project.name == "iam"
-            && project.variant.as_deref() == Some("iam-better-auth");
+            && (project.variant.as_deref() == Some("iam-better-auth")
+                || (project.variant.as_deref() == Some("iam-base") && iam_client_wraps_core));
         let access = if is_better_auth {
             format!("config.{}.core.compliance", camel)
         } else {
@@ -291,6 +297,14 @@ pub(crate) fn get_client_sdk_additional_deps(
         additional_deps.insert(format!("@{app_name}/mlse"), "workspace:*".to_string());
     }
     additional_deps
+}
+
+/// Whether `client-sdk/clientSdk.ts` builds `iamSdkClient` as the Better Auth
+/// factory (`{ core, betterAuth }`) rather than the plain universal SDK.
+pub(crate) fn client_sdk_wraps_iam_core(base_path: &Path) -> bool {
+    std::fs::read_to_string(base_path.join("client-sdk").join("clientSdk.ts"))
+        .map(|content| content.contains("betterAuth: createAuthClient("))
+        .unwrap_or(false)
 }
 
 pub(crate) fn add_project_to_client_sdk(

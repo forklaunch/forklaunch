@@ -23,7 +23,9 @@ Authorization service that handles:
 
 Authentication flavors:
 - BetterAuth (https://www.better-auth.com/)
-- BYO Authentication (Base IAM + custom code)
+- Base IAM: the same Better Auth-compatible API with FIPS-approved cryptography, plus the directory API
+
+An app on BetterAuth can move to Base IAM without signing anyone out: see [Moving IAM to iam-base](./changing-projects/modules.md).
 
 [View IAM API Documentation →](https://forklaunch.com/iam-api/docs)
 

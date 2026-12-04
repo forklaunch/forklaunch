@@ -15,6 +15,7 @@ The `forklaunch change` command family allows you to modify:
 - **Workers**: Worker types, queue systems, and processing logic
 - **Routers**: Router configuration and naming
 - **Libraries**: Library metadata and configuration
+- **Modules**: Switch the `iam` service from `iam-better-auth` to `iam-base` ([guide](./changing-projects/modules.md))
 
 All change operations are designed to be safe, reversible, and maintain project integrity.
 

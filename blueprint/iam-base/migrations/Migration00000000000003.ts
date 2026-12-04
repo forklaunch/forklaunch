@@ -45,55 +45,57 @@ export class Migration00000000000003 extends Migration {
     );
 
     this.addSql(
-      `create table "session" ("id" uuid not null, "token_hash" text not null, "token" text not null, "user_id" uuid not null, "expires_at" timestamptz not null, "ip_address" text null, "user_agent" text null, "active_organization_id" uuid null, "active_team_id" uuid null, "dont_remember" boolean not null default false, "created_at" timestamptz not null, "updated_at" timestamptz not null, constraint "session_pkey" primary key ("id"));`
+      `create table "auth_session" ("id" uuid not null, "token_hash" text not null, "token" text not null, "user_id" uuid not null, "expires_at" timestamptz not null, "ip_address" text null, "user_agent" text null, "active_organization_id" uuid null, "active_team_id" uuid null, "dont_remember" boolean not null default false, "created_at" timestamptz not null, "updated_at" timestamptz not null, constraint "auth_session_pkey" primary key ("id"));`
     );
     this.addSql(
-      `alter table "session" add constraint "session_token_hash_unique" unique ("token_hash");`
+      `alter table "auth_session" add constraint "auth_session_token_hash_unique" unique ("token_hash");`
     );
     this.addSql(
-      `create index "session_user_id_index" on "session" ("user_id");`
-    );
-
-    this.addSql(
-      `create table "member" ("id" uuid not null, "organization_id" uuid not null, "user_id" uuid not null, "role" text not null, "created_at" timestamptz not null, constraint "member_pkey" primary key ("id"));`
-    );
-    this.addSql(
-      `alter table "member" add constraint "member_organization_id_user_id_unique" unique ("organization_id", "user_id");`
-    );
-    this.addSql(`create index "member_user_id_index" on "member" ("user_id");`);
-
-    this.addSql(
-      `create table "invitation" ("id" uuid not null, "organization_id" uuid not null, "email" text not null, "role" text not null, "status" text not null, "inviter_id" uuid not null, "team_id" uuid null, "expires_at" timestamptz not null, "created_at" timestamptz not null, constraint "invitation_pkey" primary key ("id"));`
-    );
-    this.addSql(
-      `create index "invitation_organization_id_index" on "invitation" ("organization_id");`
-    );
-    this.addSql(
-      `create index "invitation_email_index" on "invitation" ("email");`
+      `create index "auth_session_user_id_index" on "auth_session" ("user_id");`
     );
 
     this.addSql(
-      `create table "team" ("id" uuid not null, "organization_id" uuid not null, "name" text not null, "created_at" timestamptz not null, "updated_at" timestamptz not null, constraint "team_pkey" primary key ("id"));`
+      `create table "auth_member" ("id" uuid not null, "organization_id" uuid not null, "user_id" uuid not null, "role" text not null, "created_at" timestamptz not null, constraint "auth_member_pkey" primary key ("id"));`
     );
     this.addSql(
-      `create index "team_organization_id_index" on "team" ("organization_id");`
-    );
-
-    this.addSql(
-      `create table "team_member" ("id" uuid not null, "team_id" uuid not null, "user_id" uuid not null, "created_at" timestamptz not null, constraint "team_member_pkey" primary key ("id"));`
+      `alter table "auth_member" add constraint "auth_member_organization_id_user_id_unique" unique ("organization_id", "user_id");`
     );
     this.addSql(
-      `alter table "team_member" add constraint "team_member_team_id_user_id_unique" unique ("team_id", "user_id");`
-    );
-    this.addSql(
-      `create index "team_member_user_id_index" on "team_member" ("user_id");`
+      `create index "auth_member_user_id_index" on "auth_member" ("user_id");`
     );
 
     this.addSql(
-      `create table "organization_role" ("id" uuid not null, "organization_id" uuid not null, "role" text not null, "permission" jsonb not null, "created_at" timestamptz not null, "updated_at" timestamptz not null, constraint "organization_role_pkey" primary key ("id"));`
+      `create table "auth_invitation" ("id" uuid not null, "organization_id" uuid not null, "email" text not null, "role" text not null, "status" text not null, "inviter_id" uuid not null, "team_id" uuid null, "expires_at" timestamptz not null, "created_at" timestamptz not null, constraint "auth_invitation_pkey" primary key ("id"));`
     );
     this.addSql(
-      `alter table "organization_role" add constraint "organization_role_organization_id_role_unique" unique ("organization_id", "role");`
+      `create index "auth_invitation_organization_id_index" on "auth_invitation" ("organization_id");`
+    );
+    this.addSql(
+      `create index "auth_invitation_email_index" on "auth_invitation" ("email");`
+    );
+
+    this.addSql(
+      `create table "auth_team" ("id" uuid not null, "organization_id" uuid not null, "name" text not null, "created_at" timestamptz not null, "updated_at" timestamptz not null, constraint "auth_team_pkey" primary key ("id"));`
+    );
+    this.addSql(
+      `create index "auth_team_organization_id_index" on "auth_team" ("organization_id");`
+    );
+
+    this.addSql(
+      `create table "auth_team_member" ("id" uuid not null, "team_id" uuid not null, "user_id" uuid not null, "created_at" timestamptz not null, constraint "auth_team_member_pkey" primary key ("id"));`
+    );
+    this.addSql(
+      `alter table "auth_team_member" add constraint "auth_team_member_team_id_user_id_unique" unique ("team_id", "user_id");`
+    );
+    this.addSql(
+      `create index "auth_team_member_user_id_index" on "auth_team_member" ("user_id");`
+    );
+
+    this.addSql(
+      `create table "auth_organization_role" ("id" uuid not null, "organization_id" uuid not null, "role" text not null, "permission" jsonb not null, "created_at" timestamptz not null, "updated_at" timestamptz not null, constraint "auth_organization_role_pkey" primary key ("id"));`
+    );
+    this.addSql(
+      `alter table "auth_organization_role" add constraint "auth_organization_role_organization_id_role_unique" unique ("organization_id", "role");`
     );
 
     this.addSql(
@@ -118,15 +120,15 @@ export class Migration00000000000003 extends Migration {
       );
     fk('credential', 'user_id', 'user');
     fk('external_identity', 'user_id', 'user');
-    fk('session', 'user_id', 'user');
-    fk('member', 'organization_id', 'organization');
-    fk('member', 'user_id', 'user');
-    fk('invitation', 'organization_id', 'organization');
-    fk('invitation', 'inviter_id', 'user');
-    fk('team', 'organization_id', 'organization');
-    fk('team_member', 'team_id', 'team');
-    fk('team_member', 'user_id', 'user');
-    fk('organization_role', 'organization_id', 'organization');
+    fk('auth_session', 'user_id', 'user');
+    fk('auth_member', 'organization_id', 'organization');
+    fk('auth_member', 'user_id', 'user');
+    fk('auth_invitation', 'organization_id', 'organization');
+    fk('auth_invitation', 'inviter_id', 'user');
+    fk('auth_team', 'organization_id', 'organization');
+    fk('auth_team_member', 'team_id', 'auth_team');
+    fk('auth_team_member', 'user_id', 'user');
+    fk('auth_organization_role', 'organization_id', 'organization');
     fk('reset_token', 'user_id', 'user');
   }
 
@@ -135,12 +137,12 @@ export class Migration00000000000003 extends Migration {
       'oauth_state',
       'reset_token',
       'signing_key',
-      'organization_role',
-      'team_member',
-      'team',
-      'invitation',
-      'member',
-      'session',
+      'auth_organization_role',
+      'auth_team_member',
+      'auth_team',
+      'auth_invitation',
+      'auth_member',
+      'auth_session',
       'external_identity',
       'credential'
     ])

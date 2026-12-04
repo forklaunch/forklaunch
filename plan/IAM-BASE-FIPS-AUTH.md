@@ -821,7 +821,9 @@ Also out: plugins the platform uses but generated apps do not configure: bearer,
 
 ## 10. Data model
 
-The model is logical. Each language chooses physical names. Rust tables carry `tenant_id` (the auth service policy tenant, `iam:identity-service:v1`, the same namespace `iam-better-auth` uses) and forced RLS, like the existing `fl_iam_*` tables. Field encryption uses the framework encryptor with that policy.
+The model is logical. Each language chooses physical names.
+
+**TypeScript physical names.** `user` and `organization` keep their names. The six tables whose names Better Auth also uses carry an `auth_` prefix: `auth_session`, `auth_member`, `auth_invitation`, `auth_team`, `auth_team_member`, `auth_organization_role`. The others (`credential`, `external_identity`, `signing_key`, `reset_token`, `oauth_state`) keep their logical names. The prefix exists because a service that switches from `iam-better-auth` keeps Better Auth's tables in the same database, next to iam-base's, for rollback (section 11). Rust tables carry `tenant_id` (the auth service policy tenant, `iam:identity-service:v1`, the same namespace `iam-better-auth` uses) and forced RLS, like the existing `fl_iam_*` tables. Field encryption uses the framework encryptor with that policy.
 
 | Table | Fields | Maps onto |
 |---|---|---|
@@ -842,7 +844,13 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 ## 11. Better Auth → iam-base import
 
 **When and how.**
-- The importer is a one-shot command run with the service stopped (`iam-base import-better-auth`, built later).
+- **In place (TypeScript, the usual case).** `forklaunch change module iam --to iam-base` switches a service's module without changing its database. Its migration creates iam-base's tables next to Better Auth's. `user` and `organization` are shared: Better Auth's rows are read in place and only gain nullable columns and defaults (`organization.logo_url` copied from `logo`, `provider_fields`, `user.organization_id`; `slug` becomes nullable; `subscription` and `status` get their defaults). Nothing Better Auth owns is dropped, renamed or narrowed.
+- The service runs the import at every start, before it listens (`domain/auth/betterAuthSync.ts`), and then once a minute until Better Auth's tables (other than `user` and `organization`) have been quiet for 15 minutes:
+  - The first run upserts every table by primary key; its time is the cutover.
+  - Later runs only insert rows iam-base does not have. They never overwrite: a password rehashed or changed, a session refreshed or an organization renamed in iam-base after cutover stays as it is. They also delete imported sessions that Better Auth no longer has (signed out or revoked on a previous-release task during a rolling deploy).
+  - Progress is recorded in `better_auth_import` (`cutover_at`, `completed_at`, `last_run_at`, `finalized_at`, `source_counts`); imported session ids in `better_auth_import_session`. Runs hold the state row's lock, one at a time.
+  - A failed first run stops the service from starting, so a deploy that cannot import rolls back instead of serving users without credentials.
+- **Separate database.** The importer can also run as a one-shot command with the service stopped.
 - It reads Better Auth tables through the framework ORM's connection and opens field-encrypted columns with the framework `FieldEncryptor`. That way field-encrypted columns (`account.password`, `account.*_token`, `jwks.private_key`) are decrypted with the app's `ENCRYPTION_KEY` (or `BETTER_AUTH_ENCRYPTION_KEY` when the two services used different keys) and the `iam-service-v1` policy that `iam-better-auth` uses. Only `account.password` is actually decrypted; the other encrypted columns are dropped. TS: `pnpm import:better-auth` (`blueprint/iam-base/scripts/import-better-auth.ts`) with `BETTER_AUTH_DATABASE_URL` set.
 - Rows whose `encryption_policy` marker is missing or unknown stop the import with a clear error. The importer never guesses a key (`AUTH_ENCRYPTION_POLICY.md`).
 
@@ -864,7 +872,7 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 | `team` | `team` | Copy `id`, `name`, `organization_id`, dates. `member_count` is dropped (derived). |
 | `team_member` | `team_member` | Copy `id`, `team_id`, `user_id`, `created_at`. `membership_key` is dropped. |
 | `organization_role` | `organization_role` | `permission` is parsed from its JSON string. Rows naming resources outside section 8.2 are imported but reported. |
-| `jwks` | `signing_key` (public only, retired) | Better Auth keys are EdDSA by default and wrapped in XChaCha20 under the secret. Their private keys are **not** imported. Their public JWKs are imported as retired keys with `expiresAt = cutover + 15 min`, so outstanding tokens keep verifying where Ed25519 is available. iam-base mints a fresh ES256 key on first start. |
+| `jwks` | `signing_key` (public only, retired) | Better Auth keys are EdDSA by default and wrapped in XChaCha20 under the secret. Their private keys are **not** imported. Their public JWKs are imported as retired keys with `expiresAt = cutover + 15 min`, so outstanding tokens keep verifying where Ed25519 is available. iam-base mints a fresh ES256 key on first start. In FIPS mode the conformance check `fips.jwks.rotation` (all published keys ES256) therefore fails until these retired keys expire, 15 minutes after cutover; run it after that window. |
 | `verification` | none | OAuth state and pending password-reset tokens are not imported. A reset link mailed before cutover stops working and the user asks again. Verification links keep working because they are stateless JWTs signed with the same secret. |
 
 ## 12. Cutover: what users notice
@@ -880,6 +888,9 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 
 **Unchanged.**
 - Frontends, SDKs, the CLI's cookie handling, and other services' JWKS URLs and claim reads.
+- Other services' role and permission checks. iam-base serves iam-better-auth's organization-scoped surfacing routes (`GET /user/:id/organizations/:organizationId/sessions/:sessionId/surface-roles` and `.../surface-permissions`, HMAC), backed by `auth_member` and the session. The generated `createSurfaceRoles`/`createSurfacePermissions` use them, uncached, when the JWT carries `activeOrganizationId` and `sessionId`, and fall back to directory roles otherwise. Built-in roles map to platform permissions as in section 8.2; a custom role contributes its `platform` statement.
+
+**Rollback.** Redeploying the previous release works on the unchanged Better Auth tables. Everything from before cutover is there. Lost: sessions created in iam-base after cutover (those users sign in again), password changes and resets made after cutover (the pre-cutover password works again), accounts created after cutover (they have no Better Auth credential), and organization, member, invitation, team and role changes made after cutover. Profile changes survive because `user` is shared.
 
 ## 13. What cannot stay wire-compatible under FIPS
 

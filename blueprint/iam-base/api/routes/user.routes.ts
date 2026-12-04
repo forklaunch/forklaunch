@@ -10,6 +10,8 @@ import {
   getUser,
   surfacePermissions,
   surfaceRoles,
+  surfaceScopedPermissions,
+  surfaceScopedRoles,
   updateBatchUsers,
   updateUser
 } from '../controllers/user.controller';
@@ -58,4 +60,12 @@ export const deleteBatchUsersRoute = userRouter.delete(
 export const deleteUserRoute = userRouter.delete(
   userContract.deleteUser.path,
   deleteUser
+);
+export const surfaceScopedRolesRoute = userRouter.get(
+  userContract.surfaceScopedRoles.path,
+  surfaceScopedRoles
+);
+export const surfaceScopedPermissionsRoute = userRouter.get(
+  userContract.surfaceScopedPermissions.path,
+  surfaceScopedPermissions
 );
