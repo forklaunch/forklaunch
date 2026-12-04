@@ -162,15 +162,13 @@ impl EnvelopeKey {
             ),
         };
         let aad = self.aad(version, id, tenant, resource, purpose)?;
-        let mut nonce = [0u8; 12];
-        crypto::random_fill(&mut nonce).map_err(|_| SecurityError::Encryption)?;
         let derived = if version == "v3" {
             Some(self.tenant_key(key.as_ref(), tenant)?)
         } else {
             None
         };
         let cipher_key = derived.as_ref().map_or(key.as_ref(), |key| key.as_ref());
-        let encrypted = crypto::aes256gcm_seal(cipher_key, nonce, &aad, plaintext)
+        let (nonce, encrypted) = crypto::aes256gcm_seal_random_nonce(cipher_key, &aad, plaintext)
             .map_err(|_| SecurityError::Encryption)?;
         let prefix = match id {
             Some(id) => format!("{version}.{id}"),
