@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-mlse-base",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Medical literature search basic implementation for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
