@@ -190,8 +190,8 @@ fn rewrite_in_place(root: &Path, source: &str) -> Result<Option<String>> {
 }
 
 /// The first published framework release whose `forklaunch-core` has the
-/// `fips` feature.
-const FIPS_RELEASE: [u64; 3] = [0, 5, 2];
+/// `fips` feature. 0.5.2 was published without it.
+const FIPS_RELEASE: [u64; 3] = [0, 5, 3];
 
 fn release_at_least(version: &str, release: [u64; 3]) -> bool {
     let parts: Vec<u64> = version
@@ -206,8 +206,8 @@ fn release_has_fips(version: &str) -> bool {
 }
 
 /// The first published blueprint release whose `forklaunch-iam-base` has the
-/// Better Auth wire-compatible `auth` feature.
-const IAM_AUTH_RELEASE: [u64; 3] = [0, 5, 2];
+/// Better Auth wire-compatible `auth` feature. 0.5.2 was published without it.
+const IAM_AUTH_RELEASE: [u64; 3] = [0, 5, 3];
 
 /// Whether a published blueprint release has iam-base's `auth` feature.
 pub(crate) fn release_has_iam_auth(version: &str) -> bool {
@@ -525,6 +525,10 @@ mod tests {
         let kept: Value = toml::from_str(&render(root.path(), &own).unwrap()).unwrap();
         assert_eq!(kept["features"]["fips"].as_array().unwrap().len(), 2);
         select("0.5.2");
+        let published_without: Value =
+            toml::from_str(&render(root.path(), source).unwrap()).unwrap();
+        assert!(published_without.get("features").is_none());
+        select("0.5.3");
         let after: Value = toml::from_str(&render(root.path(), source).unwrap()).unwrap();
         assert_eq!(
             after["features"]["fips"][0].as_str(),
@@ -532,7 +536,9 @@ mod tests {
         );
         assert!(framework_has_fips(root.path()));
         assert!(release_has_fips("0.6.0") && release_has_fips("1.0.0"));
-        assert!(!release_has_fips("0.5.1") && !release_has_fips("0.4.9"));
+        assert!(
+            !release_has_fips("0.5.2") && !release_has_fips("0.5.1") && !release_has_fips("0.4.9")
+        );
     }
     #[test]
     fn registry_mode_preserves_features_and_aliases() {

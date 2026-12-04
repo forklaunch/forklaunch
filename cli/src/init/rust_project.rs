@@ -5650,6 +5650,13 @@ mod dockerfile_template_tests {
             "[framework]\nversion = \"0.5.2\"\nblueprint_version = \"0.5.2\"\n",
         )
         .unwrap();
+        // 0.5.2 was published without the feature.
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        write(
+            r.join(".forklaunch/manifest.toml"),
+            "[framework]\nversion = \"0.5.3\"\nblueprint_version = \"0.5.3\"\n",
+        )
+        .unwrap();
         assert_eq!(ensure_fips_features(r).unwrap(), vec!["src/api".to_owned()]);
     }
 
