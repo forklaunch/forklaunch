@@ -9,13 +9,16 @@ description = "{{{description}}}"
 [features]
 # FIPS 140-3 build (`cargo build --features fips`, which the Dockerfile runs when
 # FORKLAUNCH_FIPS is set): forklaunch-core and every crate it unifies with use
-# the validated AWS-LC module.
-{{#auth}}fips = ["forklaunch-core/fips", "forklaunch-iam-base/fips"]
+# the validated AWS-LC module. Forwarded through a runtime-only dependency:
+# "forklaunch-core/fips" would also reach the build script's forklaunch-core
+# and put proc macros on the FIPS library, which is a shared library on macOS
+# that rustc cannot load them with.
+{{#auth}}fips = ["forklaunch-iam-base/fips"]
 # The auth contract's test-only routes (`{base}/__conformance`), for the
 # conformance suite. Never enabled by the generated images; they also need
 # IAM_CONFORMANCE_HOOKS_TOKEN at runtime and refuse to start in production.
 conformance-hooks = ["forklaunch-iam-base/conformance-hooks"]
-{{/auth}}{{^auth}}fips = ["forklaunch-core/fips"]
+{{/auth}}{{^auth}}fips = ["forklaunch-axum/fips"]
 {{/auth}}
 [dependencies]
 serde_json = {}
