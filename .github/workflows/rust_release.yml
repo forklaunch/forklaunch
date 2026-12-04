@@ -110,7 +110,7 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Bump framework-rs and blueprint-rs together
@@ -171,7 +171,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
@@ -211,7 +211,7 @@ jobs:
             framework=(--framework-release "$RUNNER_TEMP/rust-release-framework")
           fi
           python3 scripts/rust_release.py verify --output "$RUNNER_TEMP/rust-release" --target-dir "$RUNNER_TEMP/rust-release-target" "${framework[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rust-crate-release-${{ matrix.scope }}-${{ github.sha }}
           retention-days: 30
@@ -239,10 +239,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: rust-crate-release-${{ inputs.scope }}-${{ github.sha }}
           path: ${{ runner.temp }}/rust-release
@@ -290,7 +290,7 @@ jobs:
         run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/rust-release/publication.json" --clobber
       - name: Preserve publication receipt, including partial releases
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rust-${{ inputs.scope }}-publication-${{ github.sha }}
           if-no-files-found: ignore
@@ -315,7 +315,7 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Every crate is on crates.io

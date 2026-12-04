@@ -26,7 +26,7 @@ try:
         assert not (app / 'vendor').exists()
         manifest = tomllib.loads((app / '.forklaunch/manifest.toml').read_text())
         assert manifest.get('language') not in ('rust', 'mixed')
-        run(cli, 'init', 'service', 'api', '--language', 'rust', '--path', app, '-D', 'API')
+        run(cli, 'init', 'service', 'api', '--language', 'rust', '--database', 'none', '--path', app, '-D', 'API')
         assert not (app / 'vendor/framework').exists()
         assert not (app / 'vendor/serde_json').exists()
         if profile == 'local':
