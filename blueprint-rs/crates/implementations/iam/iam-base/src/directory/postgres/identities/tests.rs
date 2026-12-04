@@ -41,7 +41,7 @@ impl Fixture {
         .execute(&owner)
         .await
         .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("GRANT SELECT,INSERT,UPDATE,DELETE ON fl_iam_users,fl_iam_roles,fl_iam_sessions,fl_iam_provider_identities,fl_iam_directory,fl_iam_directory_unique_claims,fl_iam_directory_audit,fl_iam_directory_identities TO {role}"))).execute(&owner).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("GRANT SELECT,INSERT,UPDATE,DELETE ON fl_iam_credentials,fl_iam_users,fl_iam_roles,fl_iam_sessions,fl_iam_provider_identities,fl_iam_directory,fl_iam_directory_unique_claims,fl_iam_directory_audit,fl_iam_directory_identities TO {role}"))).execute(&owner).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "GRANT USAGE ON SEQUENCE fl_iam_directory_sequence_seq TO {role}"
         )))

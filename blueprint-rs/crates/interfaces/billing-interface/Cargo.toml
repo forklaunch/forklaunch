@@ -7,6 +7,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
+
 [dependencies]
 forklaunch-core = { version = "=0.5.1", path = "../../../../framework-rs/crates/core", features = ["http", "domain"] }
 

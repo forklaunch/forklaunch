@@ -4,7 +4,6 @@ use crate::{
     common::{FrameworkError, FrameworkResult},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::{
     future::Future,
@@ -133,7 +132,7 @@ impl PostgresExportSnapshot {
             if total > MAX_SNAPSHOT {
                 return Err(error("export_snapshot_too_large"));
             }
-            hashes.extend_from_slice(&Sha256::digest(&bytes));
+            hashes.extend_from_slice(&crate::crypto::sha256(&bytes));
             let mut payload = Zeroizing::new(Vec::with_capacity(bytes.len() + 24));
             payload.extend_from_slice(operation.as_bytes());
             payload.extend_from_slice(

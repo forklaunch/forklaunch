@@ -181,6 +181,7 @@ where
     H: JobHandler,
     F: Future<Output = ()> + Send,
 {
+    forklaunch_core::fips::enforce();
     config.validate()?;
     let (stop, receiver) = watch::channel(false);
     let mut consumers: FuturesUnordered<_> = (0..config.concurrency)

@@ -6,6 +6,16 @@ license.workspace = true
 authors.workspace = true
 description = "{{{description}}}"
 
+[features]
+# FIPS 140-3 build (`cargo build --features fips`, which the Dockerfile runs when
+# FORKLAUNCH_FIPS is set): forklaunch-core and every crate it unifies with use
+# the validated AWS-LC module.
+fips = ["forklaunch-core/fips", "forklaunch-iam-base/fips"]
+# The auth contract's test-only routes (`{base}/__conformance`), for the
+# conformance suite. Never enabled by the generated images; they also need
+# IAM_CONFORMANCE_HOOKS_TOKEN at runtime and refuse to start in production.
+conformance-hooks = ["forklaunch-iam-base/conformance-hooks"]
+
 [dependencies]
 serde_json = {}
 axum = {}
@@ -14,5 +24,5 @@ tokio = { features = ["macros", "rt-multi-thread", "net", "signal"] }
 sqlx = { default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"] }
 forklaunch-core = {path = "../../.forklaunch/framework-rs/crates/core", features = ["openapi", "auth", "encryption", "oidc", "otlp", "postgres", "remote-jwks", "domain"] }
 forklaunch-iam-interface = { path = "../../.forklaunch/blueprint-rs/crates/interfaces/iam-interface" }
-forklaunch-iam-base = { path = "../../.forklaunch/blueprint-rs/crates/implementations/iam/iam-base", features = ["postgres", "jwt-sessions", "browser-sessions", "oidc-sessions", "http", "seed"] }
+forklaunch-iam-base = { path = "../../.forklaunch/blueprint-rs/crates/implementations/iam/iam-base", features = ["postgres", "jwt-sessions", "browser-sessions", "oidc-sessions", "http", "seed", "auth"] }
 jsonwebtoken = {}

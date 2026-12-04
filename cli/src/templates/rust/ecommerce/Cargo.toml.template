@@ -6,6 +6,12 @@ license.workspace = true
 authors.workspace = true
 description = "{{{description}}}"
 
+[features]
+# FIPS 140-3 build (`cargo build --features fips`, which the Dockerfile runs when
+# FORKLAUNCH_FIPS is set): forklaunch-core and every crate it unifies with use
+# the validated AWS-LC module.
+fips = ["forklaunch-core/fips"]
+
 [dependencies]
 serde_json = {}
 axum = {}
