@@ -10,7 +10,7 @@ description = "{{{description}}}"
 # FIPS 140-3 build (`cargo build --features fips`, which the Dockerfile runs when
 # FORKLAUNCH_FIPS is set): forklaunch-core and every crate it unifies with use
 # the validated AWS-LC module.
-fips = ["forklaunch-core/fips", "forklaunch-iam-base/fips"]
+fips = ["forklaunch-iam-base/fips"]
 # The auth contract's test-only routes (`{base}/__conformance`), for the
 # conformance suite. Never enabled by the generated images; they also need
 # IAM_CONFORMANCE_HOOKS_TOKEN at runtime and refuse to start in production.

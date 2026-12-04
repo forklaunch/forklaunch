@@ -545,11 +545,13 @@ impl CliCommand for SyncAllCommand {
                 true,
                 &mut stdout,
             )?;
-            if outcomes
-                .iter()
-                .all(|outcome| matches!(outcome, rust_project::iam_auth_upgrade::Outcome::Current(_)))
-            {
-                writeln!(stdout, "IAM modules are already on /api/auth; nothing to upgrade")?;
+            if outcomes.iter().all(|outcome| {
+                matches!(outcome, rust_project::iam_auth_upgrade::Outcome::Current(_))
+            }) {
+                writeln!(
+                    stdout,
+                    "IAM modules are already on /api/auth; nothing to upgrade"
+                )?;
             }
             writeln!(stdout, "Dry run: nothing was written")?;
             return Ok(());

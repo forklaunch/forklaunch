@@ -62,9 +62,15 @@ fn unified_diff_has_hunks_with_context() {
 fn cargo_manifest_gains_auth_and_the_crate_features_once() {
     let source = "[package]\nname = \"iam\"\n\n[dependencies]\n# kept\nforklaunch-core = { version = \"=0.5.1\" }\nforklaunch-iam-base = { version = \"=0.5.1\", features = [\"postgres\", \"http\"] }\n";
     let (updated, added) = upgrade_cargo_manifest(source).unwrap().unwrap();
-    assert_eq!(added, vec!["forklaunch-iam-base/auth", "fips", "conformance-hooks"]);
-    assert!(updated.contains("features = [\"postgres\", \"http\", \"auth\"]"), "{updated}");
-    assert!(updated.contains("fips = [\"forklaunch-core/fips\", \"forklaunch-iam-base/fips\"]"));
+    assert_eq!(
+        added,
+        vec!["forklaunch-iam-base/auth", "fips", "conformance-hooks"]
+    );
+    assert!(
+        updated.contains("features = [\"postgres\", \"http\", \"auth\"]"),
+        "{updated}"
+    );
+    assert!(updated.contains("fips = [\"forklaunch-iam-base/fips\"]"));
     assert!(updated.contains("# kept"));
     assert!(
         updated.find("[features]").unwrap() < updated.find("[dependencies]").unwrap(),
@@ -74,7 +80,11 @@ fn cargo_manifest_gains_auth_and_the_crate_features_once() {
     assert!(parsed["features"]["conformance-hooks"].is_array());
     assert!(upgrade_cargo_manifest(&updated).unwrap().is_none());
     // Not an IAM crate: untouched.
-    assert!(upgrade_cargo_manifest("[dependencies]\nserde = \"1\"\n").unwrap().is_none());
+    assert!(
+        upgrade_cargo_manifest("[dependencies]\nserde = \"1\"\n")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -84,11 +94,20 @@ fn unedited_generated_sources_are_rewritten_to_the_auth_template() {
     // Dry run: reports, writes nothing.
     let before = std::fs::read_to_string(crate_dir.join("registrations.rs")).unwrap();
     let planned = upgrade_module(root.path(), &crate_dir, true).unwrap();
-    assert!(matches!(&planned[0], Outcome::Cargo(_, added) if added.contains(&"forklaunch-iam-base/auth".to_owned())));
+    assert!(
+        matches!(&planned[0], Outcome::Cargo(_, added) if added.contains(&"forklaunch-iam-base/auth".to_owned()))
+    );
     assert!(planned.contains(&Outcome::Rewritten(crate_dir.join("registrations.rs"))));
     assert!(planned.contains(&Outcome::Rewritten(crate_dir.join("api/routes/mod.rs"))));
-    assert_eq!(std::fs::read_to_string(crate_dir.join("registrations.rs")).unwrap(), before);
-    assert!(!std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap().contains("\"seed\", \"auth\""));
+    assert_eq!(
+        std::fs::read_to_string(crate_dir.join("registrations.rs")).unwrap(),
+        before
+    );
+    assert!(
+        !std::fs::read_to_string(crate_dir.join("Cargo.toml"))
+            .unwrap()
+            .contains("\"seed\", \"auth\"")
+    );
 
     let done = upgrade_module(root.path(), &crate_dir, false).unwrap();
     assert_eq!(done, planned);
@@ -98,12 +117,25 @@ fn unedited_generated_sources_are_rewritten_to_the_auth_template() {
     assert!(registrations.contains("Auth::new("));
     let routes = std::fs::read_to_string(crate_dir.join("api/routes/mod.rs")).unwrap();
     assert!(routes.contains("state.auth.mount(router)"));
-    assert!(std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap().contains("\"seed\", \"auth\""));
-    assert!(!crate_dir.join(format!("registrations.rs{PATCH_SUFFIX}")).exists());
+    assert!(
+        std::fs::read_to_string(crate_dir.join("Cargo.toml"))
+            .unwrap()
+            .contains("\"seed\", \"auth\"")
+    );
+    assert!(
+        !crate_dir
+            .join(format!("registrations.rs{PATCH_SUFFIX}"))
+            .exists()
+    );
 
     // Second run: everything current.
     let again = upgrade_module(root.path(), &crate_dir, false).unwrap();
-    assert!(again.iter().all(|outcome| matches!(outcome, Outcome::Current(_))), "{again:?}");
+    assert!(
+        again
+            .iter()
+            .all(|outcome| matches!(outcome, Outcome::Current(_))),
+        "{again:?}"
+    );
 }
 
 #[test]
@@ -127,7 +159,10 @@ fn edited_sources_are_left_alone_with_a_patch_next_to_them() {
             "    let pool = database::connect().await?;\n    tracing::info!(\"custom startup step\");\n",
         )
     );
-    assert_ne!(edited, format!("{HEADER}{PREVIOUS_REGISTRATIONS_GENERATED}"));
+    assert_ne!(
+        edited,
+        format!("{HEADER}{PREVIOUS_REGISTRATIONS_GENERATED}")
+    );
     std::fs::write(crate_dir.join("registrations.rs"), &edited).unwrap();
 
     let planned = upgrade_module(root.path(), &crate_dir, true).unwrap();
@@ -136,7 +171,11 @@ fn edited_sources_are_left_alone_with_a_patch_next_to_them() {
 
     let outcomes = upgrade_module(root.path(), &crate_dir, false).unwrap();
     assert_eq!(outcomes, planned);
-    let Some(Outcome::Patch { path, patch_path: written, patch }) = outcomes
+    let Some(Outcome::Patch {
+        path,
+        patch_path: written,
+        patch,
+    }) = outcomes
         .iter()
         .find(|outcome| matches!(outcome, Outcome::Patch { .. }))
     else {
@@ -149,7 +188,10 @@ fn edited_sources_are_left_alone_with_a_patch_next_to_them() {
     assert!(patch.contains("+    pub auth: Arc<Auth>,"), "{patch}");
     assert!(patch.contains("+    if let Some(report) = auth.adopt_directory(&tenant).await? {"));
     // The edited file is untouched; the unedited routes file was upgraded.
-    assert_eq!(std::fs::read_to_string(crate_dir.join("registrations.rs")).unwrap(), edited);
+    assert_eq!(
+        std::fs::read_to_string(crate_dir.join("registrations.rs")).unwrap(),
+        edited
+    );
     assert!(outcomes.contains(&Outcome::Rewritten(crate_dir.join("api/routes/mod.rs"))));
 }
 
@@ -162,7 +204,11 @@ fn the_patch_applies_to_the_previous_generated_file() {
     source.push_str("// local note\n");
     std::fs::write(crate_dir.join("registrations.rs"), &source).unwrap();
     upgrade_module(root.path(), &crate_dir, false).unwrap();
-    if std::process::Command::new("patch").arg("--version").output().is_err() {
+    if std::process::Command::new("patch")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
         return;
     }
     let status = std::process::Command::new("patch")

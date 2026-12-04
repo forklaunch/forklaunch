@@ -839,6 +839,36 @@ The model is logical. Each language chooses physical names. Rust tables carry `t
 | `reset_token` | `tokenHash` PK (SHA-256 of the 24-char token), `userId`, `expiresAt`, `consumedAt?` | Better Auth `verification` rows with identifier `reset-password:<token>`. Consumed atomically; expired rows are swept on write. Verification tokens need no table: they are stateless JWTs. |
 | `oauth_state` | `state` PK, `value` json (callbackURL, codeVerifier, URLs, requestSignUp), `expiresAt` | Rust `fl_iam_oidc_pending` / Better Auth `verification`. Rows are short-lived; expired rows are swept on write. |
 
+### 10.1 One set of users and organizations (directory unification)
+
+Before this work, iam-base kept two sets: the directory API's users, organizations and roles (`fl_iam_directory`, under the app's `TENANT_ID`) and the auth users and organizations above (tenant `iam:identity-service:v1`). From now on there is **one set**: the auth tables.
+
+**Adoption (once per database).**
+- Migration `0008_directory_auth` adds `directory_fields` (JSON object) to the auth `user` and `organization` tables and a marker table `fl_iam_auth_directory` (one row per auth namespace: which directory tenant it adopted, when, and the counts).
+- The service adopts the directory the first time it starts on the new version (`Auth::adopt_directory`, called from the generated `registrations.rs`). It needs the field encryptor to open directory records, so it runs in the service, not in SQL. It runs in one transaction under an advisory lock and prints what it moved.
+- Each directory user becomes an auth user with the **same id**. The email is trimmed and lowercased. Two directory users whose emails differ only in case: the first is kept, the second is skipped and reported. A directory user whose email already belongs to an auth user is merged into that user (the auth user's id wins).
+- Each legacy login user (`/auth/login`, `fl_iam_users` under `TENANT_ID`) brings its password: the hash is copied to the auth `credential`, matched by id and then by email, and rehashed at the first sign-in (section 7). A login user with no directory record also becomes an auth user. Disabled login users are not given a credential.
+- Each directory organization becomes an auth organization with the same id. Its `slug` is derived from the name (lowercase, hyphens, at most 48 characters). If it is taken: `<slug>-<first 8 characters of the id>`, then the id. Empty `domain` and `logo` become null.
+- **Memberships.** A directory user's `organization` plus `roles` becomes one `member` row. Built-in role names (section 8.2) are matched case-insensitively and kept. Any other directory role name is kept as a custom role of that organization (`organization_role`; its `permission` is `{"platform": [...]}` for the platform permission slugs it had, others are reported and dropped). A user in an organization with no roles becomes `viewer`. Several roles are stored comma-separated, as section 8.2 says. No `owner` is invented; no teams are created.
+- Adopted user and organization rows are removed from `fl_iam_directory` and an audit row is written. Directory roles and permissions stay where they are.
+- Only one directory tenant can be adopted per database. Starting the service with a different `TENANT_ID` after adoption is an error.
+
+**After adoption.**
+- The directory API reads and writes the auth rows. A user or organization created through either API is visible through the other. The directory-only parts (a user's directory `organization` and role ids, extra mapper fields) live in `directory_fields`. They do **not** change `member` rows after adoption: `/api/auth/organization/*` is the source for memberships from then on.
+- Emails created or changed through the directory API are lowercased, and a directory email change clears `emailVerified`.
+- Deleting a user or an organization through either API removes everything that hangs off it (memberships, credentials, sessions, teams, invitations, custom roles). Deleting an organization also clears it from sessions (`activeOrganizationId`) and from users' `directory_fields`.
+- Deleting a directory user that is linked to a sign-in identity (`fl_iam_directory_identities`) is still refused, now by the store instead of a foreign key.
+- User and organization fields are stored like the other auth columns: plain text, with the compliance levels already declared. Passwords stay field-encrypted.
+- The legacy `/auth/login` rows (under `TENANT_ID`) are left in place and are no longer kept in step: a password set through `/api/auth` does not change them, and re-running the seed does not change auth passwords.
+
+**Fix to `0007_auth`.** `fl_iam_users` has forced row-level security, so a migration owner that is not a superuser saw no rows, and `0007` dropped `password_hash` without copying any. `0007` now lifts forced RLS on that table for the copy and restores it before the column is dropped.
+
+**Grants.** Runtime roles need `SELECT, INSERT, UPDATE, DELETE` on the new tables, including `fl_iam_auth_directory` and `fl_iam_directory_identities`. The generated docker compose provisioner grants this through default privileges; other deployments must grant it.
+
+**Upgraded apps and FIPS.**
+- An app upgraded from iam-base 0.5 that keeps `SESSION_JWT_*` configured publishes that Ed25519 key in `/api/auth/jwks` next to the ES256 keys, so legacy `/auth/login` tokens keep verifying. That is not FIPS-only: with `IAM_EXPECT_FIPS=1` the `fips.jwks.rotation` check fails on it. Remove `SESSION_JWT_*` once nothing uses `/auth/login`.
+- The crate's `fips` feature must name `forklaunch-iam-base/fips` only, not `forklaunch-core/fips`. A `forklaunch-core/fips` entry also turns FIPS on for the `forklaunch-core` build-dependency, and the build fails because rustc cannot load sqlx's proc macros linked to the shared aws-lc FIPS library. `forklaunch-iam-base/fips` turns on `forklaunch-core/fips` for the runtime crates only.
+
 ## 11. Better Auth → iam-base import
 
 **When and how.**

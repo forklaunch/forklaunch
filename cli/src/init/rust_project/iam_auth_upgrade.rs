@@ -208,10 +208,6 @@ pub(crate) fn upgrade_cargo_manifest(source: &str) -> Result<Option<(String, Vec
             added.push("forklaunch-iam-base/auth".to_owned());
         }
     }
-    let has_core = document
-        .get("dependencies")
-        .and_then(|table| table.get("forklaunch-core"))
-        .is_some();
     let has_iam = document
         .get("dependencies")
         .and_then(|table| table.get("forklaunch-iam-base"))
@@ -224,10 +220,12 @@ pub(crate) fn upgrade_cargo_manifest(source: &str) -> Result<Option<(String, Vec
             bail!("[features] must be a table");
         };
         if !features.contains_key("fips") {
+            // Not "forklaunch-core/fips": a `dep/feature` entry also reaches
+            // the forklaunch-core build-dependency, which puts the host graph
+            // (sqlx's proc macros) on the shared aws-lc FIPS library, and
+            // rustc then cannot load those proc macros. iam-base's `fips`
+            // turns on forklaunch-core's for the runtime graph only.
             let mut fips = toml_edit::Array::new();
-            if has_core {
-                fips.push("forklaunch-core/fips");
-            }
             fips.push("forklaunch-iam-base/fips");
             features.insert("fips", toml_edit::value(fips));
             added.push("fips".to_owned());
@@ -245,8 +243,10 @@ pub(crate) fn upgrade_cargo_manifest(source: &str) -> Result<Option<(String, Vec
     // Keep `[features]` before `[dependencies]`, where the generator puts it.
     let mut updated = document.to_string();
     if !source.contains("[features]")
-        && let (Some(features), Some(dependencies)) =
-            (updated.find("\n[features]\n"), updated.find("\n[dependencies]\n"))
+        && let (Some(features), Some(dependencies)) = (
+            updated.find("\n[features]\n"),
+            updated.find("\n[dependencies]\n"),
+        )
         && features > dependencies
     {
         let end = updated[features + 1..]
@@ -254,7 +254,10 @@ pub(crate) fn upgrade_cargo_manifest(source: &str) -> Result<Option<(String, Vec
             .map_or(updated.len(), |offset| features + 1 + offset);
         let block = updated[features + 1..end].to_owned();
         updated.replace_range(features + 1..end, "");
-        let at = updated.find("\n[dependencies]\n").expect("dependencies table") + 1;
+        let at = updated
+            .find("\n[dependencies]\n")
+            .expect("dependencies table")
+            + 1;
         updated.insert_str(at, &format!("{}\n", block.trim_end()));
         updated = updated.replace("\n\n\n", "\n\n");
     }
@@ -290,10 +293,11 @@ fn bump_framework(root: &Path, dryrun: bool) -> Result<Option<Outcome>> {
         .and_then(toml::Value::as_str)
         .unwrap_or(&current)
         .to_owned();
-    let older = |pinned: &str, release: &str| match (version_triple(pinned), version_triple(release)) {
-        (Some(pinned), Some(release)) => pinned < release,
-        _ => false,
-    };
+    let older =
+        |pinned: &str, release: &str| match (version_triple(pinned), version_triple(release)) {
+            (Some(pinned), Some(release)) => pinned < release,
+            _ => false,
+        };
     if !older(&current, FRAMEWORK_VERSION) && !older(&blueprint, BLUEPRINT_VERSION) {
         return Ok(None);
     }
@@ -441,7 +445,11 @@ fn report(
     dryrun: bool,
 ) -> Result<()> {
     let will = "Would";
-    let written = if dryrun { "would be written to" } else { "written to" };
+    let written = if dryrun {
+        "would be written to"
+    } else {
+        "written to"
+    };
     for outcome in outcomes {
         match outcome {
             Outcome::Current(_) => {}
