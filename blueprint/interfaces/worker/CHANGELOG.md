@@ -1,5 +1,11 @@
 # @forklaunch/interfaces-worker
 
+## 1.0.41
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+
 ## 1.0.40
 
 ### Patch Changes
