@@ -6,6 +6,7 @@ use crate::{CliCommand, core::command::command};
 pub(crate) mod capabilities;
 mod compose_edit;
 mod config_set;
+mod database;
 mod delete;
 mod in_place;
 mod lifecycle;

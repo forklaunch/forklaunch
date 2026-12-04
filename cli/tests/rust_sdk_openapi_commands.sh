@@ -58,7 +58,7 @@ try:
             '--formatter', 'prettier', '--linter', 'oxlint', '--http-framework', 'express', '--runtime', 'node',
             '--test-framework', 'vitest', '-D', 'SDK command fixture', '-A', 'ForkLaunch', '-L', 'MIT')
     for service, router in [('accounts', 'users'), ('billing', 'invoices')]:
-        command('init', 'service', service, '--language', 'rust', '-D', service)
+        command('init', 'service', service, '--language', 'rust', '--database', 'none', '-D', service)
         command('init', 'router', router, '--language', 'rust', path=app / 'src' / service)
         assert (app / 'src' / service / '.forklaunch/contracts/Cargo.toml').is_file()
         assert '#[forklaunch_core::contract::api]' in (app / 'src' / service / 'api/controllers' / (router+'.rs')).read_text()

@@ -785,6 +785,84 @@ pub(crate) fn manifest_application(manifest_root: &Path) -> Option<(String, Opti
 
 static SELECTION: OnceLock<Selection> = OnceLock::new();
 
+/// The organization the invocation's application belongs to
+/// (`platform_organization_id` in its manifest), when there is one.
+static APP_ORGANIZATION: OnceLock<Option<String>> = OnceLock::new();
+
+fn manifest_organization(manifest_root: &Path) -> Option<String> {
+    let content = read_to_string(manifest_root.join(".forklaunch").join("manifest.toml")).ok()?;
+    let value: toml::Value = toml::from_str(&content).ok()?;
+    value
+        .get("platform_organization_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// What to add to a failed command's error when the login in use is for
+/// another organization than the application's, naming the stored account
+/// that is signed in to the right one. `None` when the login matches or
+/// nothing is known.
+pub(crate) fn wrong_account_hint(
+    app_organization: &str,
+    in_use: Option<&str>,
+    in_use_organization: Option<&str>,
+    accounts: &[AccountInfo],
+) -> Option<String> {
+    if in_use_organization == Some(app_organization) {
+        return None;
+    }
+    let matching: Vec<&str> = accounts
+        .iter()
+        .filter(|account| {
+            account.logged_in
+                && account.identity.organization_id.as_deref() == Some(app_organization)
+        })
+        .filter_map(|account| account.name.as_deref())
+        .collect();
+    // Without an organization for the login in use there is no mismatch to
+    // report unless another account clearly is the right one.
+    if in_use_organization.is_none() && matching.is_empty() {
+        return None;
+    }
+    let using = match in_use {
+        Some(name) => format!("account '{name}'"),
+        None => "the default login".to_string(),
+    };
+    let mut hint = format!(
+        "This application belongs to organization {app_organization}, but {using} is signed in to {}.",
+        in_use_organization.unwrap_or("another organization")
+    );
+    match matching.as_slice() {
+        [] => hint.push_str(
+            " No login on this machine is signed in to it: `forklaunch login --account <name>` adds one.",
+        ),
+        [name] => hint.push_str(&format!(
+            " Account '{name}' is: rerun with `--account {name}`, or run `forklaunch account bind {name}` here to always use it for this application."
+        )),
+        names => hint.push_str(&format!(
+            " These accounts are: {}. Rerun with `--account <name>`, or `forklaunch account bind <name>` here.",
+            names.join(", ")
+        )),
+    }
+    Some(hint)
+}
+
+/// [`wrong_account_hint`] for this process: its application and its login.
+pub(crate) fn current_wrong_account_hint() -> Option<String> {
+    let app_organization = APP_ORGANIZATION.get()?.as_deref()?;
+    let selection = SELECTION.get()?;
+    let in_use = identity(&selection.token_path);
+    let dir = forklaunch_dir().ok()?;
+    let accounts = list(&dir).ok()?;
+    wrong_account_hint(
+        app_organization,
+        selection.name.as_deref(),
+        in_use.organization_id.as_deref(),
+        &accounts,
+    )
+}
+
 /// `--account` is a global flag, and clap leaves a global's value on the
 /// level it was typed at, so look at every level of the invocation.
 fn account_flag(matches: &ArgMatches) -> Option<String> {
@@ -818,7 +896,9 @@ pub(crate) fn init_selection(matches: &ArgMatches, sub_matches: &ArgMatches) -> 
     }
     let flag = account_flag(matches);
     let env = var(ACCOUNT_ENV).ok().filter(|name| !name.is_empty());
-    let app = invocation_manifest_root(sub_matches).and_then(|root| manifest_application(&root));
+    let manifest_root = invocation_manifest_root(sub_matches);
+    let _ = APP_ORGANIZATION.set(manifest_root.as_deref().and_then(manifest_organization));
+    let app = manifest_root.and_then(|root| manifest_application(&root));
     let selection = resolve(
         &dir,
         flag.as_deref(),
