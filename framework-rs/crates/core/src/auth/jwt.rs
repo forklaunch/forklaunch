@@ -8,6 +8,8 @@ use jsonwebtoken::{DecodingKey, decode, decode_header};
 use serde::de::DeserializeOwned;
 
 use crate::auth::AuthError;
+pub use crate::auth::ml_dsa::{MlDsa65SigningKey, MlDsaPublicJwk, PqAlgorithm, SplitKeySet};
+use crate::auth::ml_dsa::{is_ml_dsa_name, peek_header, verify_ml_dsa};
 pub use jsonwebtoken::{Algorithm, Validation};
 
 // jsonwebtoken 9 ignores extension fields in its typed Header. Reject critical
@@ -102,14 +104,36 @@ pub fn verify_jwks<T: DeserializeOwned>(
     verify_jwk(token, select_key(set, header.kid.as_deref())?, validation)
 }
 
+/// Verifies against a key set that may hold ML-DSA (`kty: AKP`) keys next to
+/// classical ones. Classical tokens go through [`verify_jwks`] with
+/// `validation.algorithms`; ML-DSA tokens are accepted only when their
+/// algorithm is in `post_quantum` and only with an AKP key bound to it. An
+/// empty `post_quantum` list behaves exactly like [`verify_jwks`].
+///
+/// # Errors
+/// Returns invalid credentials for a disallowed algorithm, missing or
+/// ambiguous key, bad signature or failed claim check.
+pub fn verify_key_set<T: DeserializeOwned>(
+    token: &str,
+    set: &SplitKeySet,
+    validation: &Validation,
+    post_quantum: &[PqAlgorithm],
+) -> Result<T, AuthError> {
+    let (alg, _) = peek_header(token)?;
+    if is_ml_dsa_name(&alg) {
+        return verify_ml_dsa(token, &set.ml_dsa, validation, post_quantum);
+    }
+    verify_jwks(token, &set.classical, validation)
+}
+
 #[cfg(feature = "remote-jwks")]
 pub use remote::{RemoteJwks, RemoteJwksConfig};
 
 #[cfg(feature = "remote-jwks")]
 mod remote {
     use super::{
-        Algorithm, AuthError, DeserializeOwned, JwkSet, Validation, decode_header, select_key,
-        verify_jwks,
+        Algorithm, AuthError, DeserializeOwned, PqAlgorithm, SplitKeySet, Validation,
+        is_ml_dsa_name, peek_header, verify_key_set,
     };
     use std::{
         sync::Arc,
@@ -143,7 +167,7 @@ mod remote {
     }
 
     struct CachedKeys {
-        keys: Option<JwkSet>,
+        keys: Option<SplitKeySet>,
         expires_at: Instant,
         last_attempt: Option<Instant>,
         refresh_failed: bool,
@@ -194,7 +218,8 @@ mod remote {
 
         /// Verifies a token, refreshing expired or rotated keys as needed.
         /// Remote key sets accept only asymmetric algorithms; caller policy still
-        /// determines which of those algorithms and claims are valid.
+        /// determines which of those algorithms and claims are valid. Accepts
+        /// classical algorithms only; see [`Self::verify_with_post_quantum`].
         ///
         /// # Errors
         /// Fails closed on fetch/parse failures, unknown keys, cooldown, or invalid tokens.
@@ -203,14 +228,35 @@ mod remote {
             token: &str,
             validation: &Validation,
         ) -> Result<T, AuthError> {
+            self.verify_with_post_quantum(token, validation, &[]).await
+        }
+
+        /// [`Self::verify`], also accepting the listed post-quantum algorithms
+        /// (ML-DSA-65) from AKP keys in the remote set. The list is the
+        /// caller's explicit allow-list; the token never selects it.
+        ///
+        /// # Errors
+        /// Fails closed on fetch/parse failures, unknown keys, cooldown, or invalid tokens.
+        pub async fn verify_with_post_quantum<T: DeserializeOwned>(
+            &self,
+            token: &str,
+            validation: &Validation,
+            post_quantum: &[PqAlgorithm],
+        ) -> Result<T, AuthError> {
             super::check_header_policy(token)?;
-            let header = decode_header(token).map_err(|_| AuthError::InvalidCredentials)?;
-            if !validation.algorithms.contains(&header.alg)
-                || matches!(
-                    header.alg,
-                    Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
-                )
-            {
+            let (alg, kid) = peek_header(token)?;
+            let allowed = if is_ml_dsa_name(&alg) {
+                PqAlgorithm::from_name(&alg).is_some_and(|pq| post_quantum.contains(&pq))
+            } else {
+                let header =
+                    super::decode_header(token).map_err(|_| AuthError::InvalidCredentials)?;
+                validation.algorithms.contains(&header.alg)
+                    && !matches!(
+                        header.alg,
+                        Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
+                    )
+            };
+            if !allowed {
                 return Err(AuthError::InvalidCredentials);
             }
             let mut cache = self.cache.lock().await;
@@ -218,7 +264,7 @@ mod remote {
             let known = cache
                 .keys
                 .as_ref()
-                .is_some_and(|keys| select_key(keys, header.kid.as_deref()).is_ok());
+                .is_some_and(|keys| keys.has_key(kid.as_deref()));
             if cache.expires_at <= now || !known {
                 if (!known || cache.refresh_failed)
                     && cache
@@ -234,14 +280,15 @@ mod remote {
                 cache.keys = Some(keys);
                 cache.expires_at = Instant::now() + ttl;
             }
-            verify_jwks(
+            verify_key_set(
                 token,
                 cache.keys.as_ref().ok_or(AuthError::InvalidCredentials)?,
                 validation,
+                post_quantum,
             )
         }
 
-        async fn fetch(&self) -> Result<(JwkSet, Duration), AuthError> {
+        async fn fetch(&self) -> Result<(SplitKeySet, Duration), AuthError> {
             let mut response = self
                 .client
                 .get(&self.config.url)
@@ -262,12 +309,9 @@ mod remote {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            let set: JwkSet =
-                serde_json::from_slice(&bytes).map_err(|_| AuthError::InvalidCredentials)?;
-            if set.keys.is_empty() {
-                return Err(AuthError::InvalidCredentials);
-            }
-            Ok((set, ttl))
+            // Split by family: `jsonwebtoken` cannot parse AKP (ML-DSA) keys,
+            // and one such key must not make the whole set unusable.
+            Ok((SplitKeySet::parse(&bytes)?, ttl))
         }
     }
 
