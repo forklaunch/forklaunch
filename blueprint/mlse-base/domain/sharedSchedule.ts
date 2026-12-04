@@ -2,7 +2,7 @@ import {
   InProcessSchedule,
   type RequestSchedule
 } from '@forklaunch/implementation-mlse-base/services';
-import { scryptSync } from 'node:crypto';
+import { getFips, pbkdf2Sync, scryptSync } from 'node:crypto';
 
 /** The one Redis call the schedule needs (node-redis's `eval`). */
 export type RedisEval = {
@@ -67,10 +67,25 @@ export class RedisRequestSchedule implements RequestSchedule {
 
 /**
  * The Redis key for NCBI's limit: one per API key, never the key itself.
- * scrypt, not a fast hash, because the input is a secret; it runs once per
- * client at startup.
+ * A slow key derivation, not a fast hash, because the input is a secret; it
+ * runs once per client at startup.
+ *
+ * scrypt is not available in FIPS mode (the validated OpenSSL module refuses
+ * it), so a FIPS process uses PBKDF2-HMAC-SHA256 instead, with the 128-bit
+ * output the module requires. Every process sharing one limit runs in the
+ * same mode (one image), so they still agree on the key.
  */
 export function ncbiScheduleKey(apiKey: string | undefined): string {
-  const id = scryptSync(apiKey || 'no-api-key', 'mlse-ncbi-rate-limit', 8).toString('hex');
+  const secret = apiKey || 'no-api-key';
+  const id =
+    getFips() === 1
+      ? pbkdf2Sync(
+          secret,
+          'mlse-ncbi-rate-limit',
+          10_000,
+          16,
+          'sha256'
+        ).toString('hex')
+      : scryptSync(secret, 'mlse-ncbi-rate-limit', 8).toString('hex');
   return `mlse:rate-limit:ncbi:${id}`;
 }

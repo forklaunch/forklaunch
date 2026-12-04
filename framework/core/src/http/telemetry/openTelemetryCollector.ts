@@ -27,6 +27,7 @@ import {
 } from '@opentelemetry/semantic-conventions';
 import dotenv from 'dotenv';
 import { LevelWithSilent, LevelWithSilentOrString } from 'pino';
+import { assertFipsRuntime } from '../../environment/fips';
 import { isForklaunchRequest } from '../guards/isForklaunchRequest';
 import {
   LogFn,
@@ -63,6 +64,8 @@ export class OpenTelemetryCollector<
     level?: LevelWithSilentOrString,
     metricDefinitions?: AppliedMetricsDefinition
   ) {
+    // A FIPS environment must never run on a non-FIPS runtime.
+    assertFipsRuntime();
     this._serviceName = serviceName;
     this._logger = logger(level || 'info');
 

@@ -3,6 +3,11 @@ import { betterAuthMikroOrmAdapter } from './domain/utils/betterAuthAdapter.util
 import { organizationRoleStatements } from './domain/utils/organizationRoleStatements.util';
 import { withAuthEncryptionPolicy } from './domain/utils/authEncryptionPolicy.util';
 import { logBetterAuthApiError } from './domain/utils/betterAuthErrorLogging.util';
+import {
+  hashPassword,
+  jwksOptions,
+  verifyPassword
+} from './domain/utils/fipsCrypto.util';
 import { PERMISSIONS, ROLES } from '@forklaunch/blueprint-core';
 import { Metrics } from '@forklaunch/blueprint-monitoring';
 import { getEnvVar } from '@forklaunch/common';
@@ -26,6 +31,9 @@ const systemRole = ac.newRole(organizationRoleStatements[ROLES.SYSTEM]);
 
 const plugins = [
   jwt({
+    // ES256 in a FIPS process (the validated module has no Ed25519);
+    // Better Auth's EdDSA default otherwise.
+    jwks: jwksOptions(),
     jwt: {
       definePayload: async ({
         user,
@@ -155,7 +163,10 @@ export const betterAuthConfig = ({
       }
     }),
     emailAndPassword: {
-      enabled: true
+      enabled: true,
+      // PBKDF2-HMAC-SHA256 in a FIPS process, Better Auth's scrypt otherwise;
+      // either kind of stored hash verifies in either mode.
+      password: { hash: hashPassword, verify: verifyPassword }
     },
     session: {
       expiresIn: 60 * 60 * 24, // 24 hours
