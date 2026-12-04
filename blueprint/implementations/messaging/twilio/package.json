@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.6.0",
+    "@forklaunch/core": "^4.7.0",
     "@forklaunch/implementation-messaging-base": "workspace:^",
     "@forklaunch/interfaces-messaging": "workspace:^",
     "@forklaunch/internal": "^1.2.38",

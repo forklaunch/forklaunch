@@ -43,7 +43,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.6.0",
+    "@forklaunch/core": "^4.7.0",
     "@forklaunch/implementation-ecommerce-base": "workspace:^",
     "@forklaunch/interfaces-ecommerce": "workspace:^",
     "@forklaunch/internal": "^1.2.38",
