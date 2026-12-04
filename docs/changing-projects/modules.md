@@ -10,7 +10,7 @@ Every ForkLaunch app has an identity service, `iam`. It signs people up and in, 
 
 TypeScript apps created with the `iam-better-auth` module run this service on Better Auth, an open-source auth library. Better Auth cannot run under FIPS 140-3, which some customers (US federal agencies, some hospitals) require. `iam-base` serves the same API at the same URLs, with the same cookies, and does all of its cryptography with FIPS-approved algorithms.
 
-Rust apps already run `iam-base`. They get the same Better Auth-compatible sign-in through `forklaunch sync` (see [Rust apps](#rust-apps)).
+Rust apps already run `iam-base`. They get the same Better Auth-compatible sign-in through `forklaunch sync all` (see [Rust apps](#rust-apps)).
 
 This page explains how to switch, what your users notice, and how to roll back.
 
@@ -135,13 +135,36 @@ To switch again later, deploy the `iam-base` release again. The import picks up 
 
 ## Rust apps
 
-Rust apps already run `iam-base` and keep their directory users and organizations. To get the Better Auth-compatible sign-in:
+Rust apps already run `iam-base`. Upgrading adds the Better Auth-compatible sign-in at `/api/auth` and merges the directory's users and organizations into it, so there is one set of users and organizations.
 
-```bash
-forklaunch sync
-```
+### Steps
 
-RUST_SECTION_PLACEHOLDER
+1. Back up the IAM database. A Rust upgrade cannot be undone in place (see [Rolling back a Rust app](#rolling-back-a-rust-app)).
+2. Upgrade the CLI, preview, then apply:
+
+   ```bash
+   forklaunch sync all --dryrun
+   forklaunch sync all
+   ```
+
+   This adds the `auth`, `fips` and `conformance-hooks` features to the `iam` crate and rewrites `registrations.rs` and `api/routes/mod.rs` if you have not edited them. If you have, the file is left as it is and `<file>.auth-upgrade.patch` is written next to it. Apply it from the application root with `patch -p1 < <file>.auth-upgrade.patch`, or by hand. The upgrade needs blueprint crates 0.5.2 or later; on older ones the command says so and changes nothing.
+3. Set `BETTER_AUTH_SECRET` (at least 32 characters) in every deployed environment. Local `.env` and compose get it automatically.
+4. Run the migrations as the schema owner: `cargo run -p iam -- --migrate`, or `docker compose run --rm iam-migrate`.
+5. If you do not use the generated compose provisioner, grant the runtime role SELECT, INSERT, UPDATE and DELETE on the new tables: `fl_iam_credentials`, `fl_iam_members`, `fl_iam_teams`, `fl_iam_team_members`, `fl_iam_invitations`, `fl_iam_organization_roles`, `fl_iam_signing_keys`, `fl_iam_reset_tokens`, `fl_iam_oauth_states`, `fl_iam_auth_directory`, `fl_iam_directory_identities`.
+6. Start the service. On first start it moves the directory's users and organizations into `/api/auth` and prints what it moved.
+7. Once nothing calls the old `/auth/login`, remove `SESSION_JWT_*`. Until then that key is published in the JWKS, and FIPS-only verifiers reject it.
+
+### What users notice
+
+- Anyone with a password signs in at `/api/auth` with the same password. It is rehashed on first sign-in.
+- Users created through the directory API never had a password. They use password reset (needs the email gateway) or Google sign-in.
+- Emails become lowercase. Organizations get a URL slug.
+- Each user's organization and roles become a membership: built-in roles (owner, admin, editor, system, viewer) as they are, other roles as roles of that organization, and no roles as `viewer`.
+- Tokens from the old `/auth/login` keep working while `SESSION_JWT_*` is set.
+
+### Rolling back a Rust app
+
+Restore the database backup and deploy the previous build. There is no in-place downgrade: the upgrade removes the old password column and moves directory users and organizations into the auth tables. Everything after the upgrade is lost: `/api/auth` sessions, new sign-ups, password changes, resets and rehashes, organizations, members, invitations, teams and roles created after it, and directory edits made after it.
 
 ## Related
 
