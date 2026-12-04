@@ -221,6 +221,7 @@ export async function syncBetterAuth(
   const schema = options.schema;
   const conn = em.getConnection();
   const run: Execute = (sql, params) =>
+    // forklaunch-tenancy: allow the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
     conn.execute(sql, params ?? []) as Promise<Row[]>;
   if (!(await detectBetterAuth(run, schema))) return null;
 
@@ -228,6 +229,7 @@ export async function syncBetterAuth(
     em.transactional(async (tx) => {
       const txConn = tx.getConnection();
       const execute: Execute = (sql, params) =>
+        // forklaunch-tenancy: allow the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
         txConn.execute(
           sql,
           params ?? [],
@@ -361,6 +363,7 @@ export async function startBetterAuthSync(
   const schema =
     (orm.config.get('schema' as never) as string | undefined) || undefined;
   const once = () =>
+    // forklaunch-tenancy: allow the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
     syncBetterAuth(orm.em.fork() as EntityManager, {
       open: options.open,
       schema

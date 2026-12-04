@@ -154,15 +154,14 @@ impl AuthConfig {
                 "BETTER_AUTH_SECRET must be at least 32 characters in production",
             ));
         }
-        let mut trusted_origins: Vec<String> = env("CORS_ORIGINS")
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(|origin| origin.trim().trim_end_matches('/').to_owned())
-                    .filter(|origin| !origin.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut trusted_origins: Vec<String> = match env("CORS_ORIGINS") {
+            Some(value) => value
+                .split(',')
+                .map(|origin| origin.trim().trim_end_matches('/').to_owned())
+                .filter(|origin| !origin.is_empty())
+                .collect(),
+            None => Vec::new(),
+        };
         if !trusted_origins.contains(&issuer) {
             trusted_origins.push(issuer.clone());
         }

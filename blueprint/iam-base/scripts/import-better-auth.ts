@@ -52,6 +52,7 @@ async function sameDatabase(dryRun: boolean) {
       (orm.config.get('schema') as string | undefined) || undefined;
     const em = orm.em.fork() as unknown as EntityManager;
     const execute = (sql: string) =>
+      // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
       em.getConnection().execute(sql) as Promise<Record<string, unknown>[]>;
     if (!(await detectBetterAuth(execute, schema))) {
       console.log(
@@ -65,6 +66,7 @@ async function sameDatabase(dryRun: boolean) {
         console.log(`  read ${table}: ${tables[table].length}`);
       return;
     }
+    // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
     const result = await syncBetterAuth(em, {
       open: await betterAuthOpener(),
       schema,
@@ -109,6 +111,7 @@ async function main() {
   const target = await MikroORM.init({ ...targetConfig, debug: false });
   try {
     const tables = await readSource((sql) =>
+      // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
       source.em.getConnection().execute(sql)
     );
     const now = new Date();
@@ -124,6 +127,7 @@ async function main() {
         console.log(`  would import ${table}: ${rows.length}`);
       return;
     }
+    // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
     const results = await applyImport(target.em as EntityManager, plan);
     let mismatch = false;
     for (const r of results) {

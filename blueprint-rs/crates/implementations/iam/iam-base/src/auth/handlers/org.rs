@@ -181,11 +181,13 @@ impl Auth {
                 if custom.is_none() {
                     custom = Some(self.store.roles(tx, org_id).await?);
                 }
-                custom
+                match custom
                     .as_ref()
                     .and_then(|roles| roles.iter().find(|row| row.role == name))
-                    .map(|row| access::grants_of(&row.permission.0))
-                    .unwrap_or_default()
+                {
+                    Some(row) => access::grants_of(&row.permission.0),
+                    None => std::collections::BTreeMap::default(),
+                }
             };
             for (resource, actions) in role_grants {
                 grants.entry(resource).or_default().extend(actions);

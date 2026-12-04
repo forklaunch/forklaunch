@@ -354,7 +354,11 @@ export const surfaceScopedRoles = handlers.get(
     secretKeys: { default: HMAC_SECRET_KEY }
   }),
   async (req, res) => {
-    const roles = await scopedRoles(orm.em.fork(), scopeOf(req.params));
+    const roles = await scopedRoles(
+      // forklaunch-tenancy: allow auth sessions and memberships belong to the IAM service, not a business tenant; the lookup is pinned to the organization, user and session in the HMAC-signed path (domain/auth/scopedSurfacing.ts)
+      orm.em.fork(),
+      scopeOf(req.params)
+    );
     res.status(200).json(roles.map((name) => ({ name })));
   }
 );
@@ -368,6 +372,7 @@ export const surfaceScopedPermissions = handlers.get(
   }),
   async (req, res) => {
     const permissions = await scopedPermissions(
+      // forklaunch-tenancy: allow auth sessions and memberships belong to the IAM service, not a business tenant; the lookup is pinned to the organization, user and session in the HMAC-signed path (domain/auth/scopedSurfacing.ts)
       orm.em.fork(),
       scopeOf(req.params)
     );

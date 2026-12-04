@@ -109,10 +109,10 @@ impl KeyRing {
     /// The published keys, current first.
     pub async fn jwks(&self, store: &Store) -> Vec<Value> {
         self.refresh_if_stale(store).await;
-        self.state
-            .read()
-            .map(|state| state.jwks.clone())
-            .unwrap_or_default()
+        match self.state.read() {
+            Ok(state) => state.jwks.clone(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// A compact ES384 JWS over `claims` with header `{"alg","kid"}`.

@@ -199,16 +199,14 @@ pub(crate) fn custom_role_permission(slugs: &[String]) -> (Value, Vec<String>) {
 }
 
 fn string_ids(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    match value.and_then(Value::as_array) {
+        Some(values) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        None => Vec::new(),
+    }
 }
 
 /// Decides what to write. Pure, so the rules are unit tested.
