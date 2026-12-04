@@ -36,7 +36,7 @@ def forklaunch(*arguments):
 # Every generator, including the worker type that maps onto another backend.
 PROJECTS = [
     ('service', 'notes', ['--database', 'postgresql', '--infrastructure', 'redis', 's3', '--mappers']),
-    ('service', 'plain', []),
+    ('service', 'plain', ['--database', 'postgresql']),
     # An agent over the plain service and one external MCP server.
     ('agent', 'assistant', ['--service', 'plain', '--mcp', 'linear=https://mcp.linear.app/mcp']),
     ('worker', 'jobs', ['--type', 'database', '--database', 'postgresql', '--runtime', 'apalis']),

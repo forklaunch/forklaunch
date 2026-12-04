@@ -13,7 +13,7 @@ def tree():return {str(p.relative_to(app)):hashlib.sha256(p.read_bytes()).hexdig
 try:
  command('init','application','conversion-proof','--language','rust','-D','Conversions','-A','ForkLaunch','-L','MIT')
  command('init','worker','jobs','--language','rust','-t','database','-d','postgresql','-D','Jobs')
- command('init','service','api','--language','rust','-D','API')
+ command('init','service','api','--language', 'rust', '--database', 'postgresql','-D','API')
  run([sys.executable,str(repo/'cli/tests/fixtures/worker_runtime_lock.py'),'-c',shlex.join(['cargo','+stable','check','--manifest-path',str(app/'Cargo.toml'),'-p','api','-p','jobs'])],repo)
  # Since e3842817d each project owns its SDK under sdk/; builds emit their HTTP contracts there, which
  # renames require to be current before they reach the lifecycle-customization checks below.

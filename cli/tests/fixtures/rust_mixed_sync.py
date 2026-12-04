@@ -40,7 +40,7 @@ try:
         '-D', 'Mixed sync', '-A', 'ForkLaunch', '-L', 'MIT')
     run('init', 'service', 'legacy-api', '--language', 'typescript', '-d', 'postgresql', '-D', 'Legacy API')
     run('init', 'library', 'discovered-models', '--language', 'typescript', '-D', 'Discovered models')
-    run('init', 'service', 'native-api', '--language', 'rust', '-D', 'Native API')
+    run('init', 'service', 'native-api', '--language', 'rust', '--database', 'postgresql', '-D', 'Native API')
     run('init', 'library', 'native-models', '--language', 'rust', '-D', 'Native models')
     manifest_path = app / '.forklaunch/manifest.toml'
     # Both language exporters must refresh the registered custom OpenAPI paths.

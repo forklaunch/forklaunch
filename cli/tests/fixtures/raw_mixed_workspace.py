@@ -18,7 +18,7 @@ try:
         assert manifest['modules_path'] == 'src', manifest
         assert set(manifest.get('sdkTargets', manifest.get('sdk_targets', []))) == {'typescript', 'rust'}, manifest
         assert (app / 'Dockerfile').is_file() and not (app / 'src/Dockerfile').exists()
-        steps = [('service', 'api', '--language', 'rust', '-D', 'API'), ('module', '--language', 'typescript', '-m', 'iam-better-auth', '-d', 'postgresql')]
+        steps = [('service', 'api', '--language', 'rust', '--database', 'postgresql', '-D', 'API'), ('module', '--language', 'typescript', '-m', 'iam-better-auth', '-d', 'postgresql')]
         if case == 'typescript-first': steps.reverse()
         for step in steps: command(app, 'init', *step)
         manifest = tomllib.loads((app / '.forklaunch/manifest.toml').read_text())

@@ -42,7 +42,7 @@ for runtime in os.environ.get('FORKLAUNCH_TEST_WORKSPACE_RUNTIMES', 'node,bun').
         '--http-framework', 'express', '--runtime', runtime, '--test-framework', 'vitest',
         '-D', 'SDK workspace fixture', '-A', 'ForkLaunch', '-L', 'MIT')
     cli('init', 'service', 'legacy-api', '--language', 'typescript', '-d', 'postgresql', '-D', 'Legacy API')
-    cli('init', 'service', 'native-api', '--language', 'rust', '-D', 'Native API')
+    cli('init', 'service', 'native-api', '--language', 'rust', '--database', 'postgresql', '-D', 'Native API')
     # Ordinary compilation supplies the current service-local HTTP contract and
     # both clients. The socket fixture below is authored compiler input; wire
     # behavior is covered by the separate WebSocket runtime suites.
