@@ -1,9 +1,11 @@
 //! Google sign-in (contract section 9.3): authorization URL with PKCE, code
 //! exchange and ID token verification. RS256 (and ES256) signatures are
-//! verified with AWS-LC against Google's JWKS.
+//! verified with AWS-LC against Google's JWKS. [`verify_with_jwk`] also
+//! verifies ES384, the algorithm of iam-base's own tokens.
 use super::{GoogleConfig, cookies::encode_uri_component, tokens};
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
+    ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, EcdsaVerificationAlgorithm,
+    RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use forklaunch_core::domain::{BlueprintError, BlueprintResult};
@@ -243,18 +245,28 @@ pub fn verify_with_jwk(alg: &str, key: &Value, message: &[u8], signature: &[u8])
                 .verify(&RSA_PKCS1_2048_8192_SHA256, message, signature)
                 .is_ok()
         }
-        ("ES256", Some("EC")) => {
+        (alg @ ("ES256" | "ES384"), Some("EC")) => {
+            // The curve must match the algorithm: P-256 for ES256, P-384 for ES384.
+            let (curve, size, algorithm): (_, _, &'static EcdsaVerificationAlgorithm) =
+                if alg == "ES256" {
+                    ("P-256", 32, &ECDSA_P256_SHA256_FIXED)
+                } else {
+                    ("P-384", 48, &ECDSA_P384_SHA384_FIXED)
+                };
             let (Some(x), Some(y)) = (field("x"), field("y")) else {
                 return false;
             };
-            if x.len() != 32 || y.len() != 32 {
+            if key.get("crv").and_then(Value::as_str) != Some(curve)
+                || x.len() != size
+                || y.len() != size
+            {
                 return false;
             }
-            let mut point = Vec::with_capacity(65);
+            let mut point = Vec::with_capacity(1 + 2 * size);
             point.push(4);
             point.extend_from_slice(&x);
             point.extend_from_slice(&y);
-            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+            UnparsedPublicKey::new(algorithm, point)
                 .verify(message, signature)
                 .is_ok()
         }

@@ -42,7 +42,7 @@ pub async fn register(config: ServiceConfig) -> Result<AppState> {
     let pool = database::connect().await?;
     let tenant = TenantContext::new(config.tenant_id.clone())?;
     let issuer = RsaJwtSessionIssuer::from_env()?;
-{{#auth}}    // Other services verify JWTs against /api/auth/jwks: the auth ES256 keys,
+{{#auth}}    // Other services verify JWTs against /api/auth/jwks: the auth ES384 keys,
     // then the optional SESSION_JWT_* signer's key.
     let legacy_jwks: Vec<serde_json::Value> = issuer
         .as_ref()

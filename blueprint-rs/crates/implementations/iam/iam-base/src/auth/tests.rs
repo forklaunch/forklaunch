@@ -1,6 +1,6 @@
 //! Unit tests against the conformance suite's Better Auth vectors.
 use super::{access, cookies, handlers, keys, tokens};
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair};
 use serde_json::{Value, json};
 
 const VECTORS: &str = concat!(
@@ -109,7 +109,7 @@ fn hs256_verification_tokens_round_trip_and_fail_closed() {
 }
 
 #[test]
-fn es256_keys_publish_public_p256_jwks() {
+fn es384_keys_publish_public_p384_jwks() {
     let (kid, pkcs8, jwk) = keys::generate().unwrap();
     assert_eq!(jwk["kid"], kid);
     assert_eq!(
@@ -118,25 +118,32 @@ fn es256_keys_publish_public_p256_jwks() {
             jwk["crv"].as_str(),
             jwk["alg"].as_str()
         ),
-        (Some("EC"), Some("P-256"), Some("ES256"))
+        (Some("EC"), Some("P-384"), Some("ES384"))
     );
     assert!(jwk.get("d").is_none());
     // Sign with the key and verify with the published JWK through the
     // Google verifier path, all in AWS-LC.
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8).unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &pkcs8).unwrap();
     let signature = pair
         .sign(&aws_lc_rs::rand::SystemRandom::new(), b"message")
         .unwrap();
     assert!(super::google::verify_with_jwk(
-        "ES256",
+        "ES384",
         &jwk,
         b"message",
         signature.as_ref()
     ));
     assert!(!super::google::verify_with_jwk(
-        "ES256",
+        "ES384",
         &jwk,
         b"other",
+        signature.as_ref()
+    ));
+    // The algorithm has to match the key's curve.
+    assert!(!super::google::verify_with_jwk(
+        "ES256",
+        &jwk,
+        b"message",
         signature.as_ref()
     ));
 }

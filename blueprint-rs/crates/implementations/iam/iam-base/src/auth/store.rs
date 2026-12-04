@@ -1235,7 +1235,7 @@ impl Store {
 
     async fn insert_signing_key(&self, tx: &mut Tx<'_>) -> BlueprintResult<String> {
         let (kid, pkcs8, jwk) = keys::generate()?;
-        sqlx::query("INSERT INTO fl_iam_signing_keys (tenant_id,id,alg,crv,public_jwk,private_key) VALUES ($1,$2,'ES256','P-256',$3,$4)")
+        sqlx::query("INSERT INTO fl_iam_signing_keys (tenant_id,id,alg,crv,public_jwk,private_key) VALUES ($1,$2,'ES384','P-384',$3,$4)")
             .bind(self.tenant())
             .bind(&kid)
             .bind(Json(&jwk))
@@ -1261,7 +1261,7 @@ impl Store {
         self.lock_signing_keys(&mut tx).await?;
         let current = || {
             sqlx::query_as::<_, (String, String)>(
-                "SELECT id,private_key FROM fl_iam_signing_keys WHERE tenant_id=$1 AND retired_at IS NULL AND private_key IS NOT NULL AND alg='ES256' ORDER BY created_at DESC LIMIT 1",
+                "SELECT id,private_key FROM fl_iam_signing_keys WHERE tenant_id=$1 AND retired_at IS NULL AND private_key IS NOT NULL AND alg='ES384' ORDER BY created_at DESC LIMIT 1",
             )
             .bind(self.tenant())
         };

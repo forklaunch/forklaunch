@@ -9,7 +9,7 @@
 //!
 //! Every cryptographic operation runs in AWS-LC, the FIPS 140-3 validated
 //! module when the crate is built with `fips`: PBKDF2 passwords, HMAC-SHA-256
-//! cookies and verification tokens, ES256 JWTs, AES-256-GCM at rest (through
+//! cookies and verification tokens, ES384 JWTs, AES-256-GCM at rest (through
 //! the framework field encryptor), SHA-256, the CSPRNG, and RS256/ES256
 //! verification of Google ID tokens. Better Auth scrypt and Argon2id hashes
 //! are verified outside the module, once per user, then replaced (section 7).
@@ -231,7 +231,7 @@ pub struct Auth {
 }
 
 impl Auth {
-    /// Loads (or mints) the ES256 signing key and binds storage to
+    /// Loads (or mints) the ES384 signing key and binds storage to
     /// [`AUTH_TENANT`].
     ///
     /// # Errors
