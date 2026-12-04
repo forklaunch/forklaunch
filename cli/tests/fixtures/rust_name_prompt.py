@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='forklaunch-name-prompts-') as directory
              'Rust application name', 'prompt-app')
     assert tomllib.loads((app / '.forklaunch/manifest.toml').read_text())['app_name'] == 'prompt-app'
     for kind, answer, name in [('service', 'accounts', 'accounts'), ('library', '', 'my-library'), ('worker', 'jobs', 'jobs')]:
-        terminal(['init', kind, '--language', 'rust', *(['--database', 'postgresql'] if kind == 'service' else []),
+        terminal(['init', kind, '--language', 'rust', *(['--database', 'none'] if kind == 'service' else []),
                   '--path', str(app), '-D', 'Prompt fixture'],
                  f'Rust {kind} crate name', answer)
         # Current layout: src/<name>, libraries under src/core/<name>.
@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='forklaunch-name-prompts-') as directory
         assert cargo['package']['name'] == name
     manifest = (app / '.forklaunch/manifest.toml').read_bytes()
     for name in [None, 'bad name']:
-        args = [str(binary), 'init', 'service', '--language', 'rust', '--database', 'postgresql', '--path', str(app)]
+        args = [str(binary), 'init', 'service', '--language', 'rust', '--database', 'none', '--path', str(app)]
         if name is not None:
             args.append(name)
         result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)

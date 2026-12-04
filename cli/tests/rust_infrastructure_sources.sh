@@ -11,7 +11,7 @@ for source in path registry; do
     if [ "$source" = path ]; then options=(--framework-path "$REPO_ROOT/framework-rs"); fi
     if [ "$source" = registry ]; then options=(--framework-version 0.1.0); fi
     "$CLI" init application infra-check --path "$RUN_ROOT/$source" --language rust ${options[@]+"${options[@]}"}
-    "$CLI" init service storage --path "$RUN_ROOT/$source" --language rust --database postgresql
+    "$CLI" init service storage --path "$RUN_ROOT/$source" --language rust --database none
     cp "$RUN_ROOT/$source/src/storage/Cargo.toml" "$RUN_ROOT/$source.before.toml"
     cp "$RUN_ROOT/$source/src/storage/lib.rs" "$RUN_ROOT/$source.before.rs"
     "$CLI" infra add storage redis --path "$RUN_ROOT/$source"

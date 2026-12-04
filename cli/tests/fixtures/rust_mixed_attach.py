@@ -129,7 +129,7 @@ try:
             path.write_text(json.dumps(package, indent=2) + '\n')
         original = typescript_sources()
         before = snapshot()
-        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'postgresql', '-D', 'Native API', '--dryrun')
+        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API', '--dryrun')
         assert snapshot() == before, 'Dry run changed the TypeScript application'
         assert not (app / 'modules/native-api').exists()
 
@@ -141,11 +141,11 @@ try:
         # an edit keeps the stamp, while a file without one is a custom image.
         managed_image.write_bytes(generated_image + b'# local edit\n')
         before = snapshot()
-        failed = run('init', 'service', 'native-api', '--language', 'rust', '--database', 'postgresql', '-D', 'Native API', success=False)
+        failed = run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API', success=False)
         assert 'Dockerfile was modified' in failed.stdout + failed.stderr
         assert snapshot() == before, 'Rejected custom image replaced application files'
         managed_image.write_bytes(generated_image)
-        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'postgresql', '-D', 'Native API')
+        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API')
         assert not managed_image.exists(), 'Generated image should move to its language-specific sibling'
         managed_image.write_text(custom_dockerfile)
 
@@ -199,7 +199,7 @@ try:
         source = app / 'modules/native-api/lib.rs'
         source.write_text(source.read_text() + '\npub const APPLICATION_OWNED: bool = true;\n')
         native_source = source.read_bytes()
-        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'postgresql', '-D', 'Native API')
+        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API')
         assert source.read_bytes() == native_source
         preserve_sources(original)
         relocated = root / (runtime + '-relocated')

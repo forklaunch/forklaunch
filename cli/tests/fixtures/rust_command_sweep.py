@@ -148,7 +148,7 @@ try:
         run([cli, 'init', 'application', 'zebra', '--path', app, '-d', 'postgresql', '-v', 'zod', '-f', 'prettier',
              '-l', 'oxlint', '-F', 'express', '-r', 'node', '-t', 'vitest', '-D', 'Sweep', '-A', 'ForkLaunch',
              '-L', 'MIT', '-o', 'src', '--framework-path', framework], cwd=root)
-        run([cli, 'init', 'service', 'accounts', '--language', 'rust', '--database', 'postgresql', '-d', 'postgresql', '-D', 'Accounts', '--path', app])
+        run([cli, 'init', 'service', 'accounts', '--language', 'rust', '-d', 'postgresql', '-D', 'Accounts', '--path', app])
         run([cli, 'init', 'router', 'ledger', '--language', 'rust', '--path', app / 'src/accounts'])
         run([cli, 'init', 'worker', 'dbjobs', '--language', 'rust', '-t', 'database', '-d', 'postgresql', '-D', 'Jobs', '--path', app])
         run([cli, 'init', 'worker', 'events', '--language', 'rust', '-t', 'kafka', '-D', 'Events', '--path', app])

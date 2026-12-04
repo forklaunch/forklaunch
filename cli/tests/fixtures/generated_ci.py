@@ -267,7 +267,7 @@ def rust():
     app = root / 'rust-app'
     forklaunch('init', 'application', 'rust-app', '--language', 'rust', '-D', 'Generated CI',
                '-A', 'ForkLaunch', '-L', 'MIT', '--path', app)
-    forklaunch('init', 'service', 'orders', '--language', 'rust', '--database', 'postgresql', '-d', 'postgresql', '-D', 'Orders', '--path', app)
+    forklaunch('init', 'service', 'orders', '--language', 'rust', '-d', 'postgresql', '-D', 'Orders', '--path', app)
     forklaunch('init', 'worker', 'jobs', '--language', 'rust', '-t', 'database', '-D', 'Jobs', '--path', app)
     # The tenancy audit reads Rust too: it runs first in the Rust job.
     assert step_names(app, 'rust')[1] == 'Install the forklaunch CLI this application pins'

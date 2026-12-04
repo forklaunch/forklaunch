@@ -100,7 +100,7 @@ def initialize(*, destination=None, modules_path='src', dryrun=False, cwd=None):
 
 
 def service(name='accounts', **kwargs):
-    command('init', 'service', name, '--language', 'rust', '--database', 'postgresql', '-D', name.title(), **kwargs)
+    command('init', 'service', name, '--language', 'rust', '--database', 'none', '-D', name.title(), **kwargs)
 
 
 def worker(name='jobs'):
@@ -308,7 +308,7 @@ def check_init():
     router('users')
     assert all(path.read_bytes() == data for path, data in owned.items()), 'Repeated init replaced custom source'
     for arguments, path in [
-        (['init', 'service', 'dry-service', '--language', 'rust', '--database', 'postgresql', '-D', 'Dry service'], app),
+        (['init', 'service', 'dry-service', '--language', 'rust', '--database', 'none', '-D', 'Dry service'], app),
         (['init', 'worker', 'dry-worker', '--language', 'rust', '-t', 'database', '-d', 'postgresql', '--runtime', 'apalis', '-D', 'Dry worker'], app),
         (['init', 'library', 'dry-library', '--language', 'rust', '-D', 'Dry library'], app),
         (['init', 'router', 'dry-router', '--language', 'rust'], project('accounts')),
@@ -318,7 +318,7 @@ def check_init():
         assert snapshot() == before, f'Dry run mutated the application: {arguments}'
     for name in [None, 'bad name']:
         before = snapshot()
-        arguments = ['init', 'service', '--language', 'rust', '--database', 'postgresql', '-D', 'Rejected name']
+        arguments = ['init', 'service', '--language', 'rust', '--database', 'none', '-D', 'Rejected name']
         if name is not None:
             arguments.append(name)
         result = command(*arguments, check=False)
