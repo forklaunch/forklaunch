@@ -44,15 +44,21 @@ const guarded=async(req,res,next)=>{try{await auth.parseRequestAuth(req,res,next
 app.put('/owned',guarded,(_req,res)=>{calls++;res.json({ok:true});});
 const mounted=express.Router();mounted.put(['/:id','/'],guarded,(_req,res)=>{calls++;res.json({ok:true});});mounted.get(['/:id','/'],guarded,(_req,res)=>{calls++;res.json({ok:true});});mounted.options('/explicit/:id',guarded,(_req,res)=>{calls++;res.status(202).send('explicit');});mounted.get('/:id/success',guarded,(_req,res)=>{calls++;res.json({ok:true});});app.use('/payment-link',mounted);const outer=express.Router();outer.use('/payment-link',mounted);app.use('/outer',outer);app.use(box.exports.handler);
 const server=await new Promise(resolve=>{const server=app.listen(0,'127.0.0.1',()=>resolve(server));});
-function header(stamp=new Date(),nonce='repeat-nonce') {return `HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${hmac.createHmacToken({method:'PUT',path:'/owned',body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'})}`;}
-const valid=header();
-function representedTimestamp(value){const stamp=new Date(value),nonce='representation';return `HMAC keyId=default ts=${value} nonce=${nonce} signature=${hmac.createHmacToken({method:'PUT',path:'/owned',body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'})}`;}
+// Each accepted request spends its nonce, so a header is built per request unless a case is about reuse.
+function header(stamp=new Date(),nonce=randomUUID()) {return `HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${hmac.createHmacToken({method:'PUT',path:'/owned',body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'})}`;}
+const valid=header(new Date(),'repeat-nonce'),stale='Invalid Authorization signature.';
+const now=()=>new Date().toISOString(),local=()=>{const at=new Date();return new Date(at.getTime()-at.getTimezoneOffset()*60000).toISOString().slice(0,-1);};
+function representedTimestamp(value,nonce=randomUUID()){const stamp=new Date(value);return `HMAC keyId=default ts=${value} nonce=${nonce} signature=${hmac.createHmacToken({method:'PUT',path:'/owned',body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'})}`;}
 
-const cases=[['missing',undefined,401,'Authorization token required.'],['empty','',401,'Invalid Authorization token format.'],['no-parts','HMAC',401,'Invalid Authorization token format.'],['missing-parts','HMAC keyId=default',403,'Invalid Authorization token.'],['wrong-prefix',valid.replace('HMAC','OTHER'),403,'Invalid Authorization token.'],['wrong-label',valid.replace('keyId=','key='),401,'Invalid Authorization token format.'],['bad-signature',valid.replace(/signature=.*/, 'signature=invalid'),403,'Invalid Authorization signature.'],['unknown-key',valid.replace('keyId=default','keyId=other'),500],['invalid-date',valid.replace(/ts=\S+/, 'ts=not-a-date'),500],['valid',valid,200],['repeated',valid,200],['old',header(new Date(Date.now()-3600000)),200],['future',header(new Date(Date.now()+3600000)),200],['extra-part',valid+' ignored=extra',200],['reordered',valid.replace(/keyId=(\S+) ts=(\S+)/,'ts=$2 keyId=$1'),401,'Invalid Authorization token format.'],['empty-nonce',valid.replace(/nonce=\S+/,'nonce='),401,'Invalid Authorization token format.'],['empty-date',valid.replace(/ts=\S+/,'ts='),401,'Invalid Authorization token format.'],['date-only',representedTimestamp('2026-10-15'),200],['offset',representedTimestamp('2026-10-15T07:23:45.678+02:00'),200],['short-fraction',representedTimestamp('2026-10-15T07:23:45.6Z'),200],['long-fraction',representedTimestamp('2026-10-15T07:23:45.678999Z'),200],['nonce-equals',header(new Date(),'a=b'),200],['legacy-date',representedTimestamp('10/15/2026'),200],['offsetless-date',representedTimestamp('2026-10-15T07:23:45'),200],['full-timeclip-min',representedTimestamp('-271821-04-20T00:00:00.000Z'),200],['full-timeclip-max',representedTimestamp('+275760-09-13T00:00:00.000Z'),200]];
-for(const stamp of ['15-Oct-2026','2026/10/15','2026-1-2','2026-03-08T02:30:00','2026-11-01T01:30:00','2026-10-15T24:00','2026-02-31','1','2026-01-01T00:00:00.00000000123456789Z'])cases.push([`date-${stamp}`,representedTimestamp(stamp),200]);
+const cases=[['missing',undefined,401,'Authorization token required.'],['empty','',401,'Invalid Authorization token format.'],['no-parts','HMAC',401,'Invalid Authorization token format.'],['missing-parts','HMAC keyId=default',403,'Invalid Authorization token.'],['wrong-prefix',valid.replace('HMAC','OTHER'),403,'Invalid Authorization token.'],['wrong-label',valid.replace('keyId=','key='),401,'Invalid Authorization token format.'],['bad-signature',valid.replace(/signature=.*/, 'signature=invalid'),403,'Invalid Authorization signature.'],['unknown-key',valid.replace('keyId=default','keyId=other'),403,stale],['invalid-date',valid.replace(/ts=\S+/, 'ts=not-a-date'),401,'Invalid Authorization token format.'],['valid',()=>header(),200],['repeated',valid,403,stale],['old',header(new Date(Date.now()-3600000)),403,stale],['future',header(new Date(Date.now()+3600000)),403,stale],['extra-part',()=>header()+' ignored=extra',200],['reordered',valid.replace(/keyId=(\S+) ts=(\S+)/,'ts=$2 keyId=$1'),401,'Invalid Authorization token format.'],['empty-nonce',valid.replace(/nonce=\S+/,'nonce='),401,'Invalid Authorization token format.'],['empty-date',valid.replace(/ts=\S+/,'ts='),401,'Invalid Authorization token format.'],['date-only',representedTimestamp('2026-10-15'),403,stale],['offset',()=>representedTimestamp(new Date(Date.now()+7200000).toISOString().replace('Z','+02:00')),200],['short-fraction',()=>representedTimestamp(now().replace(/\d\dZ$/,'Z')),200],['long-fraction',()=>representedTimestamp(now().replace('Z','999Z')),200],['nonce-equals',()=>header(new Date(),'a=b'+randomUUID()),200],['legacy-date',representedTimestamp('10/15/2026'),403,stale],['offsetless-date',()=>representedTimestamp(local()),200],['full-timeclip-min',representedTimestamp('-271821-04-20T00:00:00.000Z'),403,stale],['full-timeclip-max',representedTimestamp('+275760-09-13T00:00:00.000Z'),403,stale]];
+for(const stamp of ['15-Oct-2026','2026/10/15','2026-1-2','2026-03-08T02:30:00','2026-11-01T01:30:00','2026-10-15T24:00','2026-02-31','1','2026-01-01T00:00:00.00000000123456789Z'])cases.push([`date-${stamp}`,representedTimestamp(stamp),403,stale]);// parses, but is outside the freshness window
 try {
  let count=0;
- for(const [name,authorization,status,body] of cases)for(const correlation of [undefined,'auth-correlation','']) {
+ {// The first use of `valid` is accepted; the `repeated` case then replays it.
+  calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}/owned`,{method:'PUT',headers:{'content-type':'application/json',authorization:valid},body:'{"amount":"12"}'});assert.equal(response.status,200,'first use');assert.equal(calls,1);await response.text();count++;
+ }
+ for(const [name,credential,status,body] of cases)for(const correlation of [undefined,'auth-correlation','']) {
+  const authorization=typeof credential==='function'?credential():credential;
   calls=0;const headers={'content-type':'application/json'};if(authorization!==undefined)headers.authorization=authorization;if(correlation!==undefined)headers['x-correlation-id']=correlation;
   const response=await fetch(`http://127.0.0.1:${server.address().port}/owned`,{method:'PUT',headers,body:'{"amount":"12"}'});
   assert.equal(response.status,status,name);assert.equal(calls,status===200?1:0,name);
@@ -60,7 +66,7 @@ try {
   count++;
  }
  for(const signedPath of ['/owned','/payment-link/owned']) {
-  const stamp=new Date(),nonce='mounted';const signature=hmac.createHmacToken({method:'PUT',path:signedPath,body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
+  const stamp=new Date(),nonce=randomUUID();const signature=hmac.createHmacToken({method:'PUT',path:signedPath,body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}/payment-link/owned`,{method:'PUT',headers:{'content-type':'application/json',authorization:`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`},body:'{"amount":"12"}'});
   // The full wire path is canonical; the deprecated router-relative form is still accepted by default.
   assert.equal(response.status,200,`mounted signed path ${signedPath}`);assert.equal(calls,1);await response.text();count++;
@@ -69,23 +75,23 @@ try {
  process.env.HMAC_ACCEPT_MOUNT_RELATIVE_PATHS='false';
  {
   for(const signedPath of ['/owned','/payment-link/owned']) {
-   const stamp=new Date(),nonce='strict';const signature=hmac.createHmacToken({method:'PUT',path:signedPath,body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
+   const stamp=new Date(),nonce=randomUUID();const signature=hmac.createHmacToken({method:'PUT',path:signedPath,body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
    calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}/payment-link/owned`,{method:'PUT',headers:{'content-type':'application/json',authorization:`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`},body:'{"amount":"12"}'});
    assert.equal(response.status,signedPath==='/owned'?403:200,`strict signed path ${signedPath}`);assert.equal(calls,signedPath==='/owned'?0:1);await response.text();count++;
   }
  }
  for(const [wirePath,signedPath,status] of [['/payment-link/abc%2Fdef?x=1','/payment-link/abc%2Fdef',200],['/payment-link/abc%2Fdef?x=1','/payment-link/abc/def',403],['/payment-link/owned?x=1','/payment-link/owned?x=1',403],['/payment-link/owned/','/payment-link/owned/',200],['/payment-link/owned/','/payment-link/owned',403],['/payment-link','/payment-link',200],['/payment-link/','/payment-link/',200],['/payment-link/owned//','/payment-link/owned//',404],['/PAYMENT-LINK/owned','/PAYMENT-LINK/owned',200],['/payment-link/owned','/owned',403],['/payment-link','/',403]]) {
-  const stamp=new Date(),nonce='path';const signature=hmac.createHmacToken({method:'PUT',path:signedPath,body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
+  const stamp=new Date(),nonce=randomUUID();const signature=hmac.createHmacToken({method:'PUT',path:signedPath,body:'{"amount":"12"}',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}${wirePath}`,{method:'PUT',headers:{'content-type':'application/json',authorization:`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`},body:'{"amount":"12"}'});
   assert.equal(response.status,status,`${wirePath} signed ${signedPath}`);assert.equal(calls,status===200?1:0);await response.text();count++;
  }
  for(const raw of [undefined,'{"z":1,"a":2}',' { "amount" : "12" } ','{"value":"雪"}']) {
-  const stamp=new Date(),nonce='raw';const signature=hmac.createHmacToken({method:'PUT',path:'/owned',body:raw,timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
+  const stamp=new Date(),nonce=randomUUID();const signature=hmac.createHmacToken({method:'PUT',path:'/owned',body:raw,timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
   const headers={authorization:`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`};if(raw!==undefined)headers['content-type']='application/json';
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}/owned`,{method:'PUT',headers,body:raw});assert.equal(response.status,200);assert.equal(calls,1);await response.text();count++;
  }
  for(const wirePath of ['/payment-link/owned','/payment-link/owned/','/payment-link','/payment-link/','/outer/payment-link/owned/']) {
-  const signedPath=wirePath;const stamp=new Date(),nonce='head';
+  const signedPath=wirePath;const stamp=new Date(),nonce=randomUUID();
   const signature=hmac.createHmacToken({method:'HEAD',path:signedPath,timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}${wirePath}`,{method:'HEAD',headers:{authorization:`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`}});assert.equal(response.status,200);assert.equal(calls,1);assert.equal(await response.text(),'');count++;
  }
@@ -93,7 +99,7 @@ try {
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}${wirePath}`,{method:'OPTIONS',headers:authorization===undefined?{}:{authorization}});assert.equal(response.status,200);assert.equal(response.headers.get('allow'),'GET, HEAD, PUT');assert.equal(response.headers.get('content-type'),'text/plain');assert.equal(response.headers.get('x-content-type-options'),'nosniff');assert.equal(response.headers.get('content-length'),String(Buffer.byteLength('GET, HEAD, PUT')));assert.equal(calls,0);assert.equal(await response.text(),'GET, HEAD, PUT');count++;
  }
  for(const authorization of [undefined,'invalid','valid']) {
-  const stamp=new Date(),nonce='explicit';const signature=hmac.createHmacToken({method:'OPTIONS',path:'/payment-link/explicit/owned',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
+  const stamp=new Date(),nonce=randomUUID();const signature=hmac.createHmacToken({method:'OPTIONS',path:'/payment-link/explicit/owned',timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
   const value=authorization==='valid'?`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`:authorization;
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}/payment-link/explicit/owned`,{method:'OPTIONS',headers:value===undefined?{}:{authorization:value}});assert.equal(response.status,authorization==='valid'?202:401);assert.equal(calls,authorization==='valid'?1:0);assert.equal(response.headers.get('allow'),null);await response.text();count++;
  }
@@ -110,10 +116,10 @@ try {
  ['/payment-linK/MiXeD/success','/MiXeD/success',404],
  ['/payment-link/MiXeD/ſuccess','/MiXeD/ſuccess',404],
  ]) {
-  const stamp=new Date(),nonce='case';const signature=hmac.createHmacToken({method:'GET',path:signedPath,timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
+  const stamp=new Date(),nonce=randomUUID();const signature=hmac.createHmacToken({method:'GET',path:signedPath,timestamp:stamp,nonce,secretKey:'owned-hmac-secret'});
   calls=0;const response=await fetch(`http://127.0.0.1:${server.address().port}${wirePath}`,{headers:{authorization:`HMAC keyId=default ts=${stamp.toISOString()} nonce=${nonce} signature=${signature}`}});assert.equal(response.status,status,wirePath);assert.equal(calls,status===200?1:0);await response.text();count++;
  }
- console.log(`PASS ${count} actual HMAC HTTP context/auth/final-error cases: missing/empty/format/signature/key/date, accepted repeated/old/future/extra-part; raw Buffer signing. Server registry and protected handler are owned; no live provider.`);
+ console.log(`PASS ${count} actual HMAC HTTP context/auth/final-error cases: missing/empty/format/signature/key/date, rejected repeated/old/future/stale, accepted fresh date forms and extra-part; raw Buffer signing. Server registry and protected handler are owned; no live provider.`);
 }finally{await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
 
 // Ordered route wiring controls use the same installed Express implementation.

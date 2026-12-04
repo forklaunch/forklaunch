@@ -142,7 +142,9 @@ impl CliCommand for LibraryCommand {
             if let Some(name) = name
                 && !validate_name(name)
             {
-                anyhow::bail!("Library name cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Library name must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             let changed_name = rust_project::change_rust_project(
                 &app_root_path,
@@ -198,6 +200,10 @@ impl CliCommand for LibraryCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "description"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -224,7 +230,7 @@ impl CliCommand for LibraryCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Library name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Library name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -292,7 +298,8 @@ impl CliCommand for LibraryCommand {
                 path: application_package_json_path.to_path_buf(),
                 content: serde_json::to_string_pretty(&application_package_json_to_write)?,
                 context: None,
-            }.preserving_json_layout(),
+            }
+            .preserving_json_layout(),
         );
 
         rendered_templates_cache.insert(
@@ -313,7 +320,8 @@ impl CliCommand for LibraryCommand {
                 path: project_package_json_path.into(),
                 content: serde_json::to_string_pretty(&project_json_to_write)?,
                 context: None,
-            }.preserving_json_layout(),
+            }
+            .preserving_json_layout(),
         );
 
         let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache

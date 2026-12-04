@@ -1,5 +1,25 @@
 # @forklaunch/ws
 
+## 1.3.2
+
+### Patch Changes
+
+- Updated dependencies [8c17154]
+- Updated dependencies
+  - @forklaunch/core@4.1.1
+  - @forklaunch/common@2.0.0
+  - @forklaunch/validator@1.3.1
+
+## 1.3.1
+
+### Patch Changes
+
+- Updated dependencies [d612dd6]
+- Updated dependencies [d612dd6]
+- Updated dependencies [d612dd6]
+- Updated dependencies [e9d7bdd]
+  - @forklaunch/core@4.0.0
+
 ## 1.3.0
 
 ### Minor Changes

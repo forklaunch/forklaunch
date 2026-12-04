@@ -22,7 +22,7 @@ User prompt
 PLANNING PHASE (same harness as dashboard chat planning mode)
     ├── Optimist draft (parallel)
     ├── Pessimist draft (parallel)
-    ├── Gstack review (CEO, eng, design, devex)
+    ├── Plan review (CEO, eng, design, devex)
     └── Synthesis → final plan
     ↓
 EXECUTION PHASE (step-by-step with checkpoints)
@@ -65,7 +65,7 @@ Studio emits the same event types as the dashboard planning mode:
 - `phase_start` — `{phase: "draft"/"review"/"synthesis"}`
 - `text_delta` — `{text, stream: "optimist"/"pessimist"/"final"}`
 - `draft_complete` — `{stream, text}`
-- `review_complete` — `{review: GstackReview}`
+- `review_complete` — `{review: PlanReview}`
 - `plan_complete` — `{text}`
 
 **Execution phase:**

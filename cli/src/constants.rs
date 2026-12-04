@@ -58,12 +58,47 @@ pub(crate) fn is_dev_build() -> bool {
 // 1.2.0) must land before this bump ships.
 pub(crate) const RELEASE_MANIFEST_SCHEMA_VERSION: &str = "1.2.0";
 
-// The Bun release generated images (`oven/bun:<BUN_VERSION>`) and generated CI
+// The Bun release generated images (BUN_RUNTIME_IMAGE / BUN_DEV_IMAGE) and generated CI
 // (`setup-bun`) use. A bun.lock written by a newer Bun can be unreadable by an
 // older one ("Unknown lockfile version"), so the image, CI and the developer's
 // local Bun must move together. `.github/workflows/e2e_tests.yml` pins the same
 // release; a unit test in core::github_configs keeps the two in step.
-pub(crate) const BUN_VERSION: &str = "1.4.2";
+pub(crate) const BUN_VERSION: &str = "1.4.5";
+
+// Generated production images build and run on ForkLaunch's hardened base
+// images (github.com/forklaunch/base-images): Wolfi-based, rebuilt nightly and
+// published to public ECR only when every per-architecture image scans to 0
+// findings. See core::runtime_image for the stages built from these pins.
+//
+// Each reference is `<repository>:<tag>@<index digest>`. The digest is what is
+// pulled (one multi-arch index covers linux/amd64 and linux/arm64), so a build
+// is reproducible and a nightly rebuild never changes an application's image
+// behind its back. The tag only documents what was pinned and is always a
+// versioned one, never `latest`, which generated repositories' controls reject.
+// Published digests are never deleted, so a pin keeps resolving.
+//
+// To bump: run `cli/scripts/base-image-pins.sh` (add `--write` to update this
+// file in place), then `cargo test`. Unedited generated Dockerfiles pick up
+// new pins on the next command that regenerates images (or `sync all`).
+pub(crate) const BASE_IMAGE_REGISTRY: &str = "public.ecr.aws/e6h0t2z8";
+// Node major of generated images, CI, `engines` and `.nvmrc`. It must match the
+// tags of NODE_RUNTIME_IMAGE and NODE_DEV_IMAGE (a unit test checks this).
+pub(crate) const NODE_MAJOR: &str = "26";
+pub(crate) const NODE_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/node:26@sha256:69803ea193668fa35c0a175e5f380a67a2d9d5805d409f3e961fc2ca93cc6ddd";
+pub(crate) const NODE_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/node:26-dev@sha256:e2539e3f518fc813869b05b5eeef56d83bd3332eedc1f71882b0f03cdd18285f";
+// Builds of BUN_VERSION (a unit test checks the tags).
+pub(crate) const BUN_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/bun:1.4.5@sha256:c99ec3fd2c696dd00df1a875e55bf5724b06a936cbcd938222993ee3343d07ba";
+pub(crate) const BUN_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/bun:1.4.5-dev@sha256:85d6783a0f8ddd09b7149f61696aec57ad72e7f22f1615dffc89db9c29848d5a";
+// The Rust runtime image has only `latest` and date tags; the date tag names
+// the nightly run that published the pinned digest.
+pub(crate) const RUST_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/rust:20261128@sha256:6763d82c758b3a85ad859099e84c9dfdd6ad0a3348dbfafdd37ca586ee48c8f1";
+pub(crate) const RUST_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/rust:1.100.1-dev@sha256:d5339dbaeb64b3417d7b90db527850978e5bc7eba25e668085029b324854c07f";
+
+// The pnpm new Node workspaces pin in `packageManager`: the newest release
+// older than pnpm's one-day minimumReleaseAge when it was chosen. Generated
+// images and CI install exactly the pinned release with npm (Node 25 and later
+// ship no corepack).
+pub(crate) const PNPM_VERSION: &str = "12.23.0";
 
 pub(crate) fn get_platform_management_api_url() -> String {
     std::env::var("FORKLAUNCH_PLATFORM_MANAGEMENT_API_URL").unwrap_or_else(|_| {
@@ -406,6 +441,11 @@ choice! {
             description: Some("computer-assisted coding hooks only"),
             exclusive_files: Some(&["cac-base"]),
         },
+        BaseMlse = Choice {
+            id: "mlse-base",
+            description: Some("medical literature search (evidence search, cited answers, procedure walkthroughs)"),
+            exclusive_files: Some(&["mlse-base"]),
+        },
         Relay = Choice {
             id: "relay",
             description: Some("managed-apps OAuth relay session-ingest endpoint (adds to an existing iam service)"),
@@ -598,6 +638,7 @@ pub(crate) fn get_service_module_name(service_type: &Module) -> String {
         Module::StripeEcommerce => "ecommerce".to_string(),
         Module::BaseMessaging | Module::TwilioMessaging => "messaging".to_string(),
         Module::BaseCac => "cac".to_string(),
+        Module::BaseMlse => "mlse".to_string(),
         // Relay does not scaffold its own service - it injects the
         // session-ingest endpoint into the existing iam service (see
         // init/relay.rs). This name is only used for conflict detection, so it
@@ -645,6 +686,7 @@ pub(crate) fn get_service_module_description(name: &str, service_type: &Module) 
             Module::StripeEcommerce => "ecommerce service APIs",
             Module::BaseMessaging | Module::TwilioMessaging => "messaging service APIs",
             Module::BaseCac => "computer-assisted coding service APIs",
+            Module::BaseMlse => "medical literature search service APIs",
             Module::Relay => "the managed-apps OAuth relay session-ingest endpoint",
         }
     )
@@ -653,12 +695,17 @@ pub(crate) fn get_service_module_cache(service_type: &Module) -> Option<String> 
     match service_type {
         Module::BaseBilling | Module::StripeBilling => Some(Infrastructure::Redis.to_string()),
         // The messaging blueprint's registrations wire a RedisTtlCache.
-        Module::BaseMessaging | Module::TwilioMessaging => {
-            Some(Infrastructure::Redis.to_string())
-        }
+        Module::BaseMessaging | Module::TwilioMessaging => Some(Infrastructure::Redis.to_string()),
         // The ecommerce blueprint reads REDIS_URL at startup for both the cart
         // cache and the order-event queue, and exits if it is unset.
         Module::StripeEcommerce => Some(Infrastructure::Redis.to_string()),
+        // The mlse blueprint caches live source responses in Redis and runs
+        // corpus ingestion on a Redis-backed worker queue.
+        Module::BaseMlse => Some(Infrastructure::Redis.to_string()),
+        // cac-base's registrations wire a RedisTtlCache (caches IAM
+        // permission/role lookups) and its config validator throws at
+        // startup without REDIS_URL.
+        Module::BaseCac => Some(Infrastructure::Redis.to_string()),
         _ => None,
     }
 }
@@ -667,6 +714,8 @@ pub(crate) fn get_service_module_cache(service_type: &Module) -> Option<String> 
 pub(crate) const DIRS_TO_IGNORE: &[&str] = &[
     "node_modules",
     "assets",
+    // No longer generated (the yargonaut patch went away with MikroORM 7), but
+    // apps created by older CLI versions still have this folder.
     "patches",
     ".git",
     ".github",
@@ -691,6 +740,8 @@ mod tests {
             Module::BaseMessaging,
             Module::TwilioMessaging,
             Module::StripeEcommerce,
+            Module::BaseMlse,
+            Module::BaseCac,
         ] {
             assert_eq!(
                 get_service_module_cache(&module),
@@ -713,7 +764,12 @@ mod tests {
     fn messaging_modules_are_retired_but_still_parse() {
         for module in RETIRED_MODULES {
             let parsed = module.parse::<Module>().unwrap();
-            assert!(ensure_module_offered(&parsed).unwrap_err().to_string().contains("managed gateway"));
+            assert!(
+                ensure_module_offered(&parsed)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("managed gateway")
+            );
             assert!(!offered_modules().contains(&module));
         }
         assert!(ensure_module_offered(&Module::BaseCac).is_ok());

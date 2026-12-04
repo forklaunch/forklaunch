@@ -72,6 +72,8 @@ await sms.send({
 
 Never text protected data: send a neutral notice or a sign-in link.
 
+Texts go out from the business's own toll-free number, never a shared one: US carriers only deliver texts from a number verified under the business that sends them. Register it once with `forklaunch sms register --file business.yaml -e <environment>` (or the dashboard's **Texting number** card); until carriers approve it (usually a few business days), `send` answers `409` saying where the registration stands. About $2 a month per number plus per-text fees. See the [sms command](/docs/cli/sms.md).
+
 ### WhatsApp
 
 ```ts
@@ -91,10 +93,12 @@ await whatsapp.sendText({ to: '+14155550123', body: 'Which day works?' }); // on
 const voice = ci.resolve(tokens.VoiceClient);
 const { callId } = await voice.startOutboundCall({
   to: '+15551230000',
-  flow: 'appointment_reminder',             // a flow name from the catalog, never an ARN
+  flow: 'appointment_reminder',             // a flow name, never an ARN
   attributes: { appointmentId: appt.id }    // ids only, no protected data
 });
 ```
+
+Write the call itself in your repo: `.forklaunch/voice/appointment_reminder.yaml` says what the call says, which keys the person can press and what to record, and `forklaunch infra add <service> voice --flow appointment_reminder` declares it. The deploy publishes it as a flow only your app can run, the call's `attributes` must be exactly the flow's inputs, and `voice.call.ended` carries what the flow recorded (`results`). See [Voice Flows](/docs/infrastructure/voice-flows.md).
 
 ### Payments
 
@@ -125,7 +129,17 @@ await stripe.checkout.sessions.create({
 });
 ```
 
-A service that already registers a Stripe client (billing-stripe, ecommerce-stripe) has its factory switched to `createStripeClient({ Stripe, apiKey: STRIPE_API_KEY })`, with the key made optional. It is used only when the gateway settings are absent.
+The business owner does not need your app to start onboarding: an organization admin can run `forklaunch payments onboard -e <environment>` (or `--instance <id>`), or click **Set up payments** on the dashboard's Payments card. Both create the same connected account the app's `onboardingLink()` would, and `forklaunch payments status` shows whether charges and payouts are enabled. See the [payments command](/docs/cli/payments.md).
+
+A service that already registers a Stripe client keeps it. billing-stripe's own factory already works as below. An ecommerce-stripe one is switched to the same shape, with the key made optional. The factory picks one of three, in this order:
+
+1. `STRIPE_API_KEY` is set: the service calls Stripe directly with that key, **even when the gateway settings are present**. The key wins on purpose: the gateway settings also reach a regular app's component that uses another platform feature, such as email, and that must not reroute its payments. When both are present, the factory `infra add` writes logs a warning as it builds the Stripe client, saying the key bypasses the gateway.
+2. No key, and the gateway settings (`PLATFORM_GATEWAY_URL`, `INSTANCE_ID`, `INSTANCE_HMAC_KEY`) are present: `createStripeClient({ Stripe })`, through the gateway.
+3. Neither: building the Stripe client throws an error naming both options.
+
+So to take payments through the gateway, leave `STRIPE_API_KEY` unset in that environment.
+
+In an ecommerce-stripe service, `api/platformEvents/payments.ts` is a working handler, not a stub. A paid Checkout Session (`checkout.session.completed`, `checkout.session.async_payment_succeeded`) marks its order paid after checking the amount and currency against the stored payment and that the order was not cancelled. An expired one fails the payment, and PaymentIntent events go to the same handlers as the service's own `/webhook/stripe` route.
 
 ### Models
 
@@ -224,7 +238,7 @@ Every client throws a typed error with the status the gateway answered and, on a
 | 429 | a rate limit, quota or monthly budget; wait `retryAfterSeconds` |
 | 502 / 503 | the vendor did not answer, or the capability is not configured on the platform |
 
-The platform sets the default limits for deployed apps (per-minute rates, monthly SMS segments and voice minutes, the daily email quota, the model allowlist and monthly token budget). They start small and an operator can raise them for one environment. The numbers are in the platform documentation: the `/integrations` skill, section *Managed gateway capabilities, on any app* (`forklaunch context` installs it in your project). A managed instance takes its limits from its product's settings instead.
+The platform sets the default limits for deployed apps (per-minute rates, monthly SMS segments and voice minutes, the daily email quota, the model allowlist and monthly token budget). They start small; your organization's editors can raise them for one environment, up to ForkLaunch's ceilings, with [`forklaunch gateway settings set`](/docs/cli/gateway.md) or the dashboard's Gateway card, and ForkLaunch can go above a ceiling for you. The numbers are in the platform documentation: the `/integrations` skill, section *Managed gateway capabilities, on any app* (`forklaunch context` installs it in your project). A managed instance takes its limits from its product's settings instead.
 
 ## Events Need an HTTP Service
 
@@ -283,5 +297,7 @@ For a HIPAA app (the application's or environment's compliance standards include
 
 - [Infra command](/docs/cli/infra.md)
 - [Domain command](/docs/cli/domain.md)
+- [Payments command](/docs/cli/payments.md)
+- [Gateway command](/docs/cli/gateway.md)
 - [Deploy command](/docs/cli/deploy.md)
 - [Infrastructure overview](/docs/infrastructure/overview.md)

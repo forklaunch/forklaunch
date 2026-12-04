@@ -201,6 +201,37 @@ app.listen(Number(getEnvVar("PORT")), () => {
 });
 ```
 
+### Uncaught errors and process exit
+
+Once a router exists, the framework installs one `uncaughtException` and one
+`unhandledRejection` handler (`createProcessErrorHandlers` in
+`@forklaunch/core/http`; cluster workers install the same rule):
+
+- An `Error` whose own `code` is a broken-connection code
+  (`ERR_HTTP2_SESSION_ERROR`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`,
+  `EAI_AGAIN`, `UND_ERR_SOCKET`, ...; full list in
+  `TRANSIENT_NETWORK_ERROR_CODES`) is logged at error level with its stack and
+  the process keeps running. The request that owned the connection already
+  failed through its own promise.
+- More than 20 of those within one minute is fatal: the process exits 1.
+- Everything else (TypeError, RangeError, a thrown string, a network error
+  wrapped in another error's `cause`) is logged with its stack and exits 1, so
+  the orchestrator replaces the task.
+
+Do not add your own `process.on('uncaughtException', ...)` to keep a service
+alive: the framework's handler runs too and exits. Put an `'error'` listener on
+the emitter that is actually failing, or catch the promise.
+
+Outbound fetch: Node 26's global fetch (undici 8) negotiates HTTP/2 with
+servers that offer it, so one dropped session can fail several in-flight
+calls. To keep a service on HTTP/1.1, opt in once at the top of `server.ts`,
+before anything fetches (no effect on Bun's fetch):
+
+```typescript
+import { useHttp1ForOutboundFetch } from "@forklaunch/core/http";
+useHttp1ForOutboundFetch();
+```
+
 ## Schema Validation
 
 Schemas are **natural object notation** using primitives from `@{{app-name}}/core`:
@@ -582,8 +613,10 @@ Both validators support the same natural object notation (`{ name: string }`), t
 
 ForkLaunch auto-generates a Model Context Protocol (MCP) server from your handlers when using the Zod validator. This enables AI agents (Claude, etc.) to discover and call your API.
 
-- **Default port:** application port + 2000
-- **Endpoint:** `/mcp`
+- **Served at:** `/mcp` on the application's own port (same origin as the API)
+- **Sessions (shared listener):** stateless by default, so any worker or replica can answer; `mcp: { sessions: 'stateful' }` keeps in-memory sessions (single worker, sticky load balancing; idle sessions close after `sessionIdleTimeoutMs`, default 15 minutes)
+- **Auth:** `mcp: { authenticate }` gates every MCP request (401 otherwise); on the shared listener, the caller's `Authorization`, `x-correlation-id` and trace headers are forwarded to the routes tools call, so route auth applies to the caller
+- **Separate listener (legacy):** set `mcp.port`, `MCP_PORT` or `MCP_LISTENER=separate` to serve MCP on its own port (default application port + 2000); deployments do not front that port
 - **Configuration** in `forklaunchExpress()`:
   ```typescript
   const app = forklaunchExpress(SchemaValidator(), otel, {

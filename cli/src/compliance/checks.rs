@@ -15,7 +15,10 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::core::ast::infrastructure::compliance::scan_entity_compliance;
-use crate::core::static_analysis::route_analyzer;
+use crate::core::static_analysis::{
+    route_analyzer, rust_entity_analyzer::scan_rust_entity_compliance,
+    rust_route_analyzer::rust_production_files,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,6 +35,113 @@ pub(crate) struct LocalFinding {
     pub(crate) check: String,
     pub(crate) subject: String,
     pub(crate) message: String,
+}
+
+/// What the offline checks found to read. A check that fires nothing has
+/// passed only if there was something for it to look at: an app with no
+/// ForkLaunch routes has not shown that every endpoint requires sign-in.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct LocalEvidence {
+    /// Routes the route scanner read (framework contracts and raw
+    /// registrations), TypeScript and Rust together.
+    pub(crate) routes: usize,
+    /// Entities declared with compliance classifications, TypeScript and Rust
+    /// together.
+    pub(crate) entities: usize,
+    /// Projects wired the ForkLaunch way (`registrations.ts`, or a Rust crate
+    /// with a `capabilities` module).
+    pub(crate) projects: usize,
+    /// The part of `routes` read from Rust sources.
+    pub(crate) rust_routes: usize,
+    /// The part of `rust_routes` declared through ForkLaunch contracts, which
+    /// the framework validates; a raw Axum route is not one.
+    pub(crate) rust_contract_routes: usize,
+    /// The part of `entities` declared in Rust crates. Only the checks in
+    /// `RUST_ENTITY_CHECKS` read these.
+    pub(crate) rust_entities: usize,
+    /// Rust types that classify members without binding them to protected
+    /// storage, as `Entity.member (project/file:line)`. Whether those members
+    /// are stored as ciphertext cannot be decided from source.
+    pub(crate) rust_unbound: Vec<String>,
+}
+
+/// The entity-driven checks that read Rust services. Every other check that
+/// hangs off classified entities looks for TypeScript wiring only
+/// (`registrations.ts`, `server.ts`, `.deanon` in `.ts` sources), so on a
+/// Rust entity it has decided nothing and must not be reported as a pass.
+///
+/// `encryptor-registration` on Rust reads the protected-model binding:
+/// `#[compliance(persisted)]` makes every classified member a ciphertext-only
+/// `ProtectedField`, or the crate does not compile. That is the Rust
+/// counterpart of a registered field encryptor, and it can only be confirmed,
+/// never refuted: a type that classifies members without the binding may
+/// still be encrypted by other means (a sealed queue envelope, an adapter of
+/// the app's own), so it is recorded in `LocalEvidence::rust_unbound` as
+/// undecided instead of failed.
+pub(crate) const RUST_ENTITY_CHECKS: &[&str] =
+    &["encryptor-registration", "possible-misclassification"];
+
+#[cfg(test)]
+impl LocalEvidence {
+    /// A workspace with something for every check to read.
+    pub(crate) fn everything() -> Self {
+        Self {
+            routes: 1,
+            entities: 1,
+            projects: 1,
+            ..Self::default()
+        }
+    }
+}
+
+/// Count what `run_local_checks` has to read under `modules_path`.
+pub(crate) fn local_evidence(modules_path: &Path) -> LocalEvidence {
+    let mut evidence = LocalEvidence::default();
+    let Ok(entries) = fs::read_dir(modules_path) else {
+        return evidence;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let project_path = entry.path();
+        if !project_path.is_dir() {
+            continue;
+        }
+        for route in route_analyzer::scan_routes(&project_path).routes {
+            evidence.routes += 1;
+            if route.file.ends_with(".rs") {
+                evidence.rust_routes += 1;
+                if route.source == route_analyzer::RouteSource::Contract {
+                    evidence.rust_contract_routes += 1;
+                }
+            }
+        }
+        let rust_entities = scan_rust_entity_compliance(&project_path);
+        let project = entry.file_name().to_string_lossy().to_string();
+        for entity in &rust_entities {
+            if !entity.classified.is_empty() && !entity.protected {
+                evidence.rust_unbound.push(format!(
+                    "{}.{} ({}/{}:{})",
+                    entity.info.entity_name,
+                    entity.classified.join("/"),
+                    project,
+                    entity.file,
+                    entity.line
+                ));
+            }
+        }
+        evidence.rust_entities += rust_entities.len();
+        evidence.entities += rust_entities.len()
+            + scan_entity_compliance(&project_path)
+                .unwrap_or_default()
+                .len();
+        let rust_wired = rust_source_root(&project_path)
+            .is_some_and(|root| root.join("capabilities/mod.rs").is_file());
+        if project_path.join("registrations.ts").is_file() || rust_wired {
+            evidence.projects += 1;
+        }
+    }
+    evidence
 }
 
 /// Entrypoint files that host a runtime and therefore must wire tenant
@@ -61,32 +171,12 @@ const TENANT_GATES: &[(&str, &str)] = &[
 /// Auth swallows its own errors. It is invisible in a single-tenant deployment,
 /// where both sides agree on the empty context, and appears the first time a
 /// tenant id is supplied.
-const BETTER_AUTH_CONFIG_MARKERS: &[&str] = &["betterAuthConfig(", "betterAuth("];
-const ENCRYPTION_AWARE_ORM_MARKERS: &[&str] = &[
-    "createEncryptionAwareOrm(",
-    "createTenantAwareBetterAuthOrmProxy(",
-];
-
-/// Files that can legitimately hold either half of the Better Auth wiring.
-/// The blueprint wraps the ORM at the registration site; forklaunch-platform
-/// wraps it inside `auth.ts` instead. Reading only one of the two would flag a
-/// correctly-wired service, so both are searched together.
+/// Files that can legitimately hold the Better Auth wiring. The blueprint
+/// passes the ORM at the registration site and builds the adapter in
+/// `auth.ts`; forklaunch-platform wraps the ORM inside `auth.ts`. Both are
+/// read together, and the definitions they name are looked up across the
+/// service's production code (see `better_auth_context`).
 const BETTER_AUTH_WIRING_FILES: &[&str] = &["registrations.ts", "auth.ts"];
-
-/// True when the project wires Better Auth against an ORM that was not made
-/// encryption-aware. Returns false when Better Auth is not used at all.
-fn better_auth_orm_is_unwrapped(sources: &str) -> bool {
-    let wires_better_auth = BETTER_AUTH_CONFIG_MARKERS
-        .iter()
-        .any(|marker| sources.contains(marker));
-    if !wires_better_auth {
-        return false;
-    }
-
-    !ENCRYPTION_AWARE_ORM_MARKERS
-        .iter()
-        .any(|marker| sources.contains(marker))
-}
 
 /// Directories that never hold production wiring. Tests in particular must be
 /// excluded: a project whose only `withEncryptionContext` call is in a test is
@@ -132,6 +222,7 @@ pub(crate) const LOCAL_CHECK_IDS: &[&str] = &[
     // From `deps::scan` over the app's lockfiles (run beside these, not by run_local_checks).
     "dependency-vulnerable",
     "dependency-malicious",
+    "dependency-informational",
     "dependency-lockfile-missing",
     "dependency-scan-incomplete",
     "route-auth-missing",
@@ -397,8 +488,9 @@ fn production_files(project_path: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Signals that a service is written to run as a managed instance: it reads
-/// the instance-gateway contract the platform injects.
+/// The instance-gateway contract the platform injects into a managed
+/// instance; a service that reads these as its own configuration is written
+/// to run as one (see [`is_managed_instance`]).
 const MANAGED_INSTANCE_MARKERS: &[&str] = &["INSTANCE_HMAC_KEY", "PLATFORM_GATEWAY_URL"];
 
 /// The module specifiers a source imports or requires, in order of appearance.
@@ -476,15 +568,17 @@ pub(crate) fn is_email_credential(key: &str) -> bool {
 pub(crate) fn direct_email_providers(sources: &str) -> Vec<String> {
     static KEYS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let keys = KEYS.get_or_init(|| {
-        regex::Regex::new(r"\b(?:SMTP_[A-Z0-9_]+|SENDGRID_API_KEY|POSTMARK_[A-Z0-9_]+|MAILGUN_[A-Z0-9_]+)\b")
-            .expect("email credential pattern")
+        regex::Regex::new(
+            r"\b(?:SMTP_[A-Z0-9_]+|SENDGRID_API_KEY|POSTMARK_[A-Z0-9_]+|MAILGUN_[A-Z0-9_]+)\b",
+        )
+        .expect("email credential pattern")
     });
     let mut found: Vec<String> = imported_modules(sources)
         .into_iter()
         .filter(|module| {
-            EMAIL_PROVIDER_PACKAGES.iter().any(|p| {
-                module == p || module.starts_with(&format!("{p}/"))
-            })
+            EMAIL_PROVIDER_PACKAGES
+                .iter()
+                .any(|p| module == p || module.starts_with(&format!("{p}/")))
         })
         .collect();
     found.extend(keys.find_iter(sources).map(|m| m.as_str().to_string()));
@@ -604,19 +698,55 @@ pub(crate) fn protected_data_in_email_subjects(sources: &str) -> Vec<String> {
     found
 }
 
-/// Whether a project is written to run as a managed instance: it reads the
-/// instance-gateway contract, or carries the relay the managed installer adds.
-pub(crate) fn is_managed_instance(project_path: &Path, sources: &str) -> bool {
-    MANAGED_INSTANCE_MARKERS
-        .iter()
-        .any(|marker| sources.contains(marker))
-        || project_path
-            .join("api/controllers/relay.controller.ts")
-            .exists()
+/// Whether a project is written to run as a managed instance: its own code
+/// reads the instance-gateway contract from its own environment.
+///
+/// That is a read of `INSTANCE_HMAC_KEY` or `PLATFORM_GATEWAY_URL` as this
+/// process's configuration: `getEnvVar('…')`, `process.env.…` /
+/// `process.env['…']` (or `Bun.env`, `import.meta.env`, `Deno.env.get`), a
+/// destructure of `process.env`, or resolving the config value from the
+/// container (`tokens.INSTANCE_HMAC_KEY`, as the installed relay controllers
+/// do). `forklaunch infra add` and `init relay` write exactly these reads.
+///
+/// Comments are ignored, and so is any other mention of the names: the
+/// platform that issues the keys, relays sessions or documents the contract
+/// names them as strings (`key: 'INSTANCE_HMAC_KEY'`) but never reads them as
+/// its own configuration. A file named `relay.controller.ts` is no signal on
+/// its own either: the platform's product relay has one too.
+pub(crate) fn is_managed_instance(_project_path: &Path, sources: &str) -> bool {
+    reads_instance_gateway_contract(sources)
+}
+
+/// Whether `sources` read one of [`MANAGED_INSTANCE_MARKERS`] as their own
+/// environment configuration (see [`is_managed_instance`]).
+fn reads_instance_gateway_contract(sources: &str) -> bool {
+    static READS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let reads = READS.get_or_init(|| {
+        let names = MANAGED_INSTANCE_MARKERS.join("|");
+        regex::Regex::new(&format!(
+            concat!(
+                r#"(?:\bgetEnvVar\s*(?:<[^>]*>)?\s*\(\s*|\bDeno\.env\.get\s*\(\s*|"#,
+                r#"\b(?:process|Bun)\.env\s*\[\s*|\bimport\.meta\.env\s*\[\s*)['"`](?:{names})['"`]"#,
+                r#"|\b(?:process|Bun)\.env\.(?:{names})\b|\bimport\.meta\.env\.(?:{names})\b"#,
+                r#"|\btokens\.(?:{names})\b"#,
+                r#"|\{{[^{{}}]*\b(?:{names})\b[^{{}}]*\}}\s*=\s*(?:process|Bun)\.env\b"#,
+            ),
+            names = names
+        ))
+        .expect("gateway contract read pattern")
+    });
+    if !MANAGED_INSTANCE_MARKERS.iter().any(|m| sources.contains(m)) {
+        return false;
+    }
+    reads.is_match(&super::tenancy::strip_comments(sources))
 }
 
 /// Stripe credentials a service might read.
-const STRIPE_KEYS: &[&str] = &["STRIPE_API_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"];
+const STRIPE_KEYS: &[&str] = &[
+    "STRIPE_API_KEY",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+];
 
 /// Stripe credentials a service depends on: a key declared as a REQUIRED
 /// config value or read straight from `process.env`, and a Stripe client built
@@ -664,9 +794,50 @@ const STRIPE_WEBHOOK_MARKERS: &[&str] = &[
 /// (`verifyPlatformEvent`, for events the platform relays) is checked.
 pub(crate) fn stripe_webhook_unverified(sources: &str) -> bool {
     STRIPE_WEBHOOK_MARKERS.iter().any(|m| sources.contains(m))
-        && !["constructEvent(", "constructEventAsync(", "verifyPlatformEvent("]
-            .iter()
-            .any(|v| sources.contains(v))
+        && ![
+            "constructEvent(",
+            "constructEventAsync(",
+            "verifyPlatformEvent(",
+        ]
+        .iter()
+        .any(|v| sources.contains(v))
+}
+
+/// A Rust service's production sources, concatenated.
+fn read_rust_production_sources(project_path: &Path) -> String {
+    let mut out = String::new();
+    for (_, file) in rust_production_files(project_path) {
+        if let Ok(text) = fs::read_to_string(file) {
+            out.push_str(&text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The Rust counterpart of `stripe_webhook_unverified`: the sources receive
+/// Stripe webhook events (they read the `stripe-signature` header or name
+/// Stripe event types) and nothing verifies one. Verification is the
+/// framework's `StripeWebhookVerifier`, a platform-relayed event checked with
+/// `PlatformEventVerifier`, or a Stripe SDK's `construct_event`.
+pub(crate) fn rust_stripe_webhook_unverified(sources: &str) -> bool {
+    let lower = sources.to_lowercase();
+    let receives = [
+        "stripe-signature",
+        "checkout.session.completed",
+        "invoice.payment_succeeded",
+        "customer.subscription.",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    receives
+        && ![
+            "StripeWebhookVerifier",
+            "PlatformEventVerifier",
+            "construct_event",
+        ]
+        .iter()
+        .any(|verifier| sources.contains(verifier))
 }
 
 /// Index of the bracket that closes a group opened just before `from`.
@@ -746,9 +917,9 @@ pub(crate) fn stripe_calls_with_protected_data(sources: &str) -> Vec<String> {
     for c in call.captures_iter(sources) {
         let open = c.get(0).unwrap().end();
         let args = &sources[open..closing_bracket(sources, open)];
-        let leaks = field.captures_iter(args).any(|f| {
-            stripe_property_value(&args[f.get(0).unwrap().end()..]).contains(".deanon")
-        });
+        let leaks = field
+            .captures_iter(args)
+            .any(|f| stripe_property_value(&args[f.get(0).unwrap().end()..]).contains(".deanon"));
         if leaks {
             let name = format!("{}.{}", c[1].split_whitespace().collect::<String>(), &c[2]);
             if !found.contains(&name) {
@@ -792,7 +963,9 @@ fn declared_object_stores(modules_path: &Path) -> Option<std::collections::HashM
 
 /// Platform-held capabilities (payments, email, …) the manifest declares, per
 /// project name. None when no manifest is found above the modules directory.
-fn declared_capabilities(modules_path: &Path) -> Option<std::collections::HashMap<String, Vec<String>>> {
+fn declared_capabilities(
+    modules_path: &Path,
+) -> Option<std::collections::HashMap<String, Vec<String>>> {
     let mut dir = modules_path.canonicalize().ok()?;
     loop {
         let manifest = dir.join(".forklaunch").join("manifest.toml");
@@ -835,18 +1008,33 @@ fn uses_object_store(sources: &str) -> bool {
 ///
 /// `S3_ACCESS_KEY_ID` is fine when it only reaches `s3ClientConfig`, which
 /// passes keys only when both are set (local MinIO) and otherwise leaves the
-/// default credential chain to the task role. Raw AWS keys are never fine.
+/// default credential chain to the task role. Reading the raw AWS keys is
+/// never fine. Naming one is not reading it: a comment, a list of variables to
+/// keep out of a child process and a generated program all mention the name
+/// and take nothing from the environment.
 pub(crate) fn static_storage_credentials(sources: &str) -> Vec<String> {
     let mut found = Vec::new();
     if sources.contains("S3_ACCESS_KEY_ID") && !sources.contains("s3ClientConfig(") {
         found.push("S3_ACCESS_KEY_ID".to_string());
     }
+    let code = super::tenancy::strip_comments(sources);
     for key in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
-        if sources.contains(key) {
+        if reads_env_key(&code, key) {
             found.push(key.to_string());
         }
     }
     found
+}
+
+/// Whether code takes `key` from the environment or hands it to a client:
+/// `process.env.KEY`, `env['KEY']`, `getEnvVar('KEY')`, `{ KEY } = process.env`
+/// or `accessKeyId: KEY`.
+fn reads_env_key(code: &str, key: &str) -> bool {
+    regex::Regex::new(&format!(
+        r#"\benv\s*(?:\??\.\s*{key}\b|\[\s*['"`]{key}['"`]\s*\])|getEnvVar\s*\(\s*['"`]{key}['"`]|\{{[^{{}}]*\b{key}\b[^{{}}]*\}}\s*=\s*(?:process\.)?env\b|(?:accessKeyId|secretAccessKey)\s*:\s*(?:\w+\.)*{key}\b"#
+    ))
+    .expect("env key read pattern")
+    .is_match(code)
 }
 
 /// Code that makes stored files public: public ACLs, a removed public access
@@ -887,22 +1075,170 @@ pub(crate) fn bucket_administration(sources: &str) -> Vec<String> {
     .collect()
 }
 
-/// Browser upload grants with no size limit: a presigned PUT (S3 cannot bound
-/// its size) or a presigned POST without a `content-length-range` condition.
+/// Browser upload grants with no size limit: a presigned PUT that does not sign
+/// the body's length, or a presigned POST without a `content-length-range`
+/// condition. `ContentLength` on the signed command is a signed header, so
+/// storage refuses a body of any other size.
 pub(crate) fn unbounded_presigned_uploads(sources: &str) -> Vec<String> {
-    static PRESIGNED_PUT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let presigned_put = PRESIGNED_PUT.get_or_init(|| {
-        regex::Regex::new(r"(?s)getSignedUrl\s*\([^;]{0,300}?PutObjectCommand")
-            .expect("presigned put pattern")
-    });
     let mut found = Vec::new();
-    if presigned_put.is_match(sources) {
+    if has_unbounded_presigned_put(sources) {
         found.push("getSignedUrl(PutObjectCommand)".to_string());
     }
     if sources.contains("createPresignedPost(") && !sources.contains("content-length-range") {
         found.push("createPresignedPost without content-length-range".to_string());
     }
     found
+}
+
+const PUT_COMMAND: &str = "new PutObjectCommand(";
+
+fn has_unbounded_presigned_put(sources: &str) -> bool {
+    // Brackets inside strings and comments are not code.
+    let code = &code_shape(sources);
+    static CALL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let call = CALL
+        .get_or_init(|| regex::Regex::new(r"\bgetSignedUrl\s*\(").expect("presign call pattern"));
+    call.find_iter(code).any(|m| {
+        let arguments = parenthesised(code, m.end() - 1);
+        match arguments.find(PUT_COMMAND) {
+            Some(at) => !signs_length(arguments, at),
+            // The command is built first and passed by name.
+            None => second_argument(arguments)
+                .and_then(|name| put_command_named(&code[..m.start()], name))
+                .is_some_and(|(before, at)| !signs_length(before, at)),
+        }
+    })
+}
+
+/// Whether the `new PutObjectCommand({ ... })` at `at` always sets
+/// `ContentLength`: as a property of the object literal itself. One inside a
+/// nested expression, such as `...(prepared ? { ContentLength } : {})`, bounds
+/// only some of the grants.
+fn signs_length(code: &str, at: usize) -> bool {
+    static PROPERTY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let property = PROPERTY.get_or_init(|| {
+        regex::Regex::new(r"\bContentLength\s*[:,}]").expect("content length pattern")
+    });
+    let arguments = parenthesised(code, at + PUT_COMMAND.len() - 1);
+    property.find_iter(arguments).any(|m| {
+        let i = m.start();
+        let depth = arguments[..i]
+            .bytes()
+            .fold(0usize, |depth, byte| match byte {
+                b'(' | b'[' | b'{' => depth + 1,
+                b')' | b']' | b'}' => depth.saturating_sub(1),
+                _ => depth,
+            });
+        // `(` of the call, then `{` of the command input.
+        depth == 2
+    })
+}
+
+/// `source` with the contents of comments and string literals blanked out,
+/// byte for byte, so offsets still line up and only code is left to scan.
+pub(crate) fn code_shape(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    let mut in_block = false;
+    let mut in_line = false;
+    let mut in_string: Option<char> = None;
+    let blank = |out: &mut String, c: char| {
+        if c == '\n' {
+            out.push('\n');
+        } else {
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        }
+    };
+    while let Some(c) = chars.next() {
+        if in_block {
+            blank(&mut out, c);
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                out.push(' ');
+                in_block = false;
+            }
+        } else if in_line {
+            blank(&mut out, c);
+            in_line = c != '\n';
+        } else if let Some(quote) = in_string {
+            if c == quote {
+                out.push(c);
+                in_string = None;
+            } else {
+                blank(&mut out, c);
+                if c == '\\'
+                    && let Some(next) = chars.next()
+                {
+                    blank(&mut out, next);
+                }
+            }
+        } else if c == '/' && matches!(chars.peek(), Some('*') | Some('/')) {
+            in_block = chars.next() == Some('*');
+            in_line = !in_block;
+            out.push_str("  ");
+        } else {
+            if matches!(c, '\'' | '"' | '`') {
+                in_string = Some(c);
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The text from an opening parenthesis to its closing one.
+fn parenthesised(code: &str, open: usize) -> &str {
+    let mut depth = 0usize;
+    for (i, byte) in code.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &code[open..=i];
+                }
+            }
+            _ => {}
+        }
+    }
+    &code[open..]
+}
+
+/// The second argument of a call when it is a plain name.
+fn second_argument(arguments: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, byte) in arguments.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let end = depth == 0 || (byte == b',' && depth == 1);
+        if end {
+            if let Some(from) = start {
+                let name = arguments[from..i].trim();
+                return (!name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
+                .then_some(name);
+            }
+            start = Some(i + 1);
+        }
+    }
+    None
+}
+
+/// The nearest `name = new PutObjectCommand(` in `before`.
+fn put_command_named<'a>(before: &'a str, name: &str) -> Option<(&'a str, usize)> {
+    let assigned = regex::Regex::new(&format!(
+        r"\b{}(?:\s*:[^=;]+)?\s*=\s*new PutObjectCommand\(",
+        regex::escape(name)
+    ))
+    .ok()?;
+    let last = assigned.find_iter(before).last()?;
+    Some((before, last.end() - PUT_COMMAND.len()))
 }
 
 /// Any of these means the service can bind an encryption tenant. There is more
@@ -1046,6 +1382,244 @@ pub(crate) fn suggest_classification(field_name: &str) -> Option<&'static str> {
     None
 }
 
+/// Container registrations that are the database itself: resolving one, or a
+/// registration whose factory depends on one, opens the ORM.
+const DATABASE_REGISTRATIONS: &[&str] = &["Orm", "EntityMgr", "EntityManager"];
+
+/// Project files that define the dependency container. They register the ORM
+/// factory (lazily) but do not open it: an entrypoint reaches the database
+/// only by resolving a registration that does, which is followed instead.
+const CONTAINER_FILES: &[&str] = &["registrations.ts", "bootstrapper.ts"];
+
+/// Text that opens or resolves the ORM in a TypeScript module, comments
+/// stripped: building one (`MikroORM.init(`, `new MikroORM(`), loading the
+/// module's ORM config (`mikro-orm.config`), or building an entity manager
+/// (`new EntityManager(`).
+fn opens_orm_directly(source: &str) -> Option<&'static str> {
+    static OPENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let opens = OPENS.get_or_init(|| {
+        regex::Regex::new(
+            r#"\bMikroORM\s*\.\s*init\b|\bnew\s+MikroORM\b|['"`][^'"`]*mikro-orm\.config(?:\.[jt]s)?['"`]|\bnew\s+EntityManager\b"#,
+        )
+        .expect("orm open pattern")
+    });
+    opens.find(source).map(|m| {
+        let text = m.as_str();
+        if text.contains("mikro-orm.config") {
+            "mikro-orm.config"
+        } else if text.contains("EntityManager") {
+            "new EntityManager"
+        } else if text.contains("init") {
+            "MikroORM.init"
+        } else {
+            "new MikroORM"
+        }
+    })
+}
+
+/// The container registrations in `registrations` (`Name: { lifetime: …,
+/// factory: ({ Dep, … }) => … }`), each with the registrations its factory
+/// destructures and whether its factory builds an ORM itself.
+fn container_registrations(
+    registrations: &str,
+) -> std::collections::HashMap<String, (Vec<String>, bool)> {
+    static ENTRY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static FACTORY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let entry = ENTRY.get_or_init(|| regex::Regex::new(r"\b([A-Za-z_$][\w$]*)\s*:\s*\{").unwrap());
+    let factory = FACTORY.get_or_init(|| {
+        regex::Regex::new(r"\bfactory\s*:\s*(?:async\s*)?\(\s*\{([^{}]*)\}").unwrap()
+    });
+    let mut out = std::collections::HashMap::new();
+    for m in entry.captures_iter(registrations) {
+        let name = m[1].to_string();
+        if out.contains_key(&name) {
+            continue;
+        }
+        let whole = m.get(0).unwrap();
+        let body = balanced_object(registrations, whole.end() - 1);
+        if !body.contains("lifetime") {
+            continue;
+        }
+        let deps = factory
+            .captures(body)
+            .map(|c| {
+                c[1].split(',')
+                    .map(|d| d.split(':').next().unwrap_or("").trim().to_string())
+                    .filter(|d| !d.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(name, (deps, opens_orm_directly(body).is_some()));
+    }
+    out
+}
+
+/// Whether resolving registration `name` opens the database: it is the
+/// database, builds an ORM, or depends (transitively) on one that does.
+fn registration_opens_database(
+    name: &str,
+    registrations: &std::collections::HashMap<String, (Vec<String>, bool)>,
+    seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    if DATABASE_REGISTRATIONS.contains(&name) {
+        return true;
+    }
+    if !seen.insert(name.to_string()) {
+        return false;
+    }
+    let Some((deps, builds_orm)) = registrations.get(name) else {
+        return false;
+    };
+    *builds_orm
+        || deps
+            .iter()
+            .any(|dep| registration_opens_database(dep, registrations, seen))
+}
+
+/// Project-local modules a source imports by value (`import … from './x'`,
+/// `export … from './x'`, `import('./x')`, `require('./x')`), resolved to
+/// files under `project_path`. Type-only imports load nothing at runtime and
+/// are skipped.
+fn local_imports(source: &str, from: &Path, project_path: &Path) -> Vec<std::path::PathBuf> {
+    static IMPORTS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = IMPORTS.get_or_init(|| {
+        regex::Regex::new(
+            r#"\b(?:import|export)\s+(type\s+)?(?:[^'";]*?\s+from\s*)?['"](\.{1,2}/[^'"]+)['"]|\b(?:import|require)\s*\(\s*['"](\.{1,2}/[^'"]+)['"]"#,
+        )
+        .expect("local import pattern")
+    });
+    let dir = from.parent().unwrap_or(project_path);
+    let mut out = Vec::new();
+    for c in re.captures_iter(source) {
+        if c.get(1).is_some() {
+            continue;
+        }
+        let Some(spec) = c.get(2).or_else(|| c.get(3)) else {
+            continue;
+        };
+        let base = dir.join(spec.as_str());
+        let stem = base.to_string_lossy().trim_end_matches(".js").to_string();
+        let candidates = [
+            base.clone(),
+            std::path::PathBuf::from(format!("{stem}.ts")),
+            std::path::PathBuf::from(format!("{stem}.tsx")),
+            base.join("index.ts"),
+        ];
+        if let Some(found) = candidates
+            .into_iter()
+            .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "ts" || e == "tsx"))
+        {
+            out.push(found);
+        }
+    }
+    out
+}
+
+/// Just the `opened_by` of [`entrypoint_database_opening`].
+#[cfg(test)]
+pub(crate) fn entrypoint_database_access(project_path: &Path, entrypoint: &Path) -> Option<String> {
+    entrypoint_database_opening(project_path, entrypoint).map(|opening| opening.opened_by)
+}
+
+/// Where a runtime entrypoint opens the database.
+pub(crate) struct DatabaseOpening {
+    /// What shows it, as `file: marker`.
+    pub(crate) opened_by: String,
+    /// The comment-stripped source of every file on the import chain from
+    /// the entrypoint to the file that opens the database, both included.
+    /// The tenant gates may sit anywhere on it: a bootstrap module that
+    /// initializes the ORM and gates it right away covers the entrypoint.
+    pub(crate) chain_sources: Vec<String>,
+}
+
+/// Whether a runtime entrypoint opens the project's database, where (see
+/// [`DatabaseOpening`]). The entrypoint and every project-local module it
+/// imports by value are read, comments stripped; any one of them that
+/// builds the ORM (see [`opens_orm_directly`]) or resolves a container
+/// registration that is or depends on `Orm` / `EntityMgr` / `EntityManager`
+/// (`ci.resolve(tokens.Orm)`, a database `WorkerConsumer` built from
+/// `EntityMgr`, a service whose factory takes the entity manager) opens it.
+///
+/// The container files themselves are not followed: registering the ORM
+/// factory does not open it.
+pub(crate) fn entrypoint_database_opening(
+    project_path: &Path,
+    entrypoint: &Path,
+) -> Option<DatabaseOpening> {
+    static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let token = TOKENS.get_or_init(|| regex::Regex::new(r"\btokens\.([A-Za-z_$][\w$]*)").unwrap());
+    let registrations = container_registrations(
+        &CONTAINER_FILES
+            .iter()
+            .filter_map(|f| fs::read_to_string(project_path.join(f)).ok())
+            .map(|s| super::tenancy::strip_comments(&s))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let root = project_path
+        .canonicalize()
+        .unwrap_or_else(|_| project_path.to_path_buf());
+    use std::path::PathBuf;
+    /// Each file read: its comment-stripped source and the file that imported it.
+    type Read = std::collections::HashMap<PathBuf, (String, Option<PathBuf>)>;
+    /// The opener's source, then each importer's back to the entrypoint.
+    fn chain(opener: &Path, source: String, importer: Option<PathBuf>, read: &Read) -> Vec<String> {
+        let mut sources = vec![source];
+        let mut seen = std::collections::HashSet::from([opener.to_path_buf()]);
+        let mut next = importer;
+        while let Some(file) = next {
+            let Some((text, parent)) = read.get(&file).filter(|_| seen.insert(file.clone())) else {
+                break;
+            };
+            sources.push(text.clone());
+            next = parent.clone();
+        }
+        sources
+    }
+    let mut queue: Vec<(PathBuf, Option<PathBuf>)> = vec![(entrypoint.to_path_buf(), None)];
+    let mut visited = std::collections::HashSet::new();
+    let mut read = Read::default();
+    while let Some((file, importer)) = queue.pop() {
+        let canonical = file.canonicalize().unwrap_or_else(|_| file.clone());
+        if !canonical.starts_with(&root) || !visited.insert(canonical.clone()) {
+            continue;
+        }
+        let relative = canonical
+            .strip_prefix(&root)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if CONTAINER_FILES.contains(&relative.as_str()) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&canonical) else {
+            continue;
+        };
+        let source = super::tenancy::strip_comments(&text);
+        let opened_by = opens_orm_directly(&source)
+            .map(|marker| format!("{relative}: {marker}"))
+            .or_else(|| {
+                token.captures_iter(&source).find_map(|c| {
+                    let name = &c[1];
+                    registration_opens_database(name, &registrations, &mut Default::default())
+                        .then(|| format!("{relative}: tokens.{name}"))
+                })
+            });
+        if let Some(opened_by) = opened_by {
+            return Some(DatabaseOpening {
+                opened_by,
+                chain_sources: chain(&canonical, source, importer, &read),
+            });
+        }
+        queue.extend(
+            local_imports(&source, &canonical, &root)
+                .into_iter()
+                .map(|import| (import, Some(canonical.clone()))),
+        );
+        read.insert(canonical, (source, importer));
+    }
+    None
+}
+
 /// Which tenant gates an entrypoint source is missing.
 pub(crate) fn missing_tenant_gates(source: &str) -> Vec<&'static (&'static str, &'static str)> {
     TENANT_GATES
@@ -1075,7 +1649,10 @@ pub(crate) fn direct_whatsapp_access(sources: &str) -> Vec<String> {
     found.extend(imported_modules(sources).into_iter().filter(|m| {
         matches!(
             m.as_str(),
-            "whatsapp" | "whatsapp-cloud-api" | "whatsapp-api-js" | "@aws-sdk/client-socialmessaging"
+            "whatsapp"
+                | "whatsapp-cloud-api"
+                | "whatsapp-api-js"
+                | "@aws-sdk/client-socialmessaging"
         )
     }));
     found.sort();
@@ -1156,6 +1733,10 @@ fn call_args(rest: &str) -> &str {
     rest
 }
 
+/// Starts a `route-scan-incomplete` finding about routes that were read but
+/// not decided (as opposed to a file that could not be parsed).
+pub(crate) const UNDECIDED_ROUTES: &str = "Declares ";
+
 /// Marks a `whatsapp-protected-data` finding on a service whose entities hold
 /// phi; the report card scores those critical.
 pub(crate) const WHATSAPP_PHI_MARKER: &str = "entities hold health data (phi)";
@@ -1172,10 +1753,13 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
     // anywhere in the app may be it.
     let app_has_phi = fs::read_dir(modules_path)?.flatten().any(|entry| {
         entry.path().is_dir()
-            && scan_entity_compliance(&entry.path())
+            && (scan_entity_compliance(&entry.path())
                 .unwrap_or_default()
                 .iter()
                 .any(|e| e.field_classifications.values().any(|c| c == "phi"))
+                || scan_rust_entity_compliance(&entry.path())
+                    .iter()
+                    .any(|e| e.info.field_classifications.values().any(|c| c == "phi")))
     });
 
     for entry in fs::read_dir(modules_path)? {
@@ -1201,18 +1785,60 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
                 message: "Could not be fully parsed, so routes declared in it may be missing from the route list. Fix the syntax error, or check this file's routes by hand.".to_string(),
             });
         }
+        // Declarations the Rust reader found but could not decide, one finding per file.
+        let mut undecided: std::collections::BTreeMap<&str, Vec<&route_analyzer::UndecidedRoute>> =
+            Default::default();
+        for route in &route_scan.undecided {
+            undecided
+                .entry(route.file.as_str())
+                .or_default()
+                .push(route);
+        }
+        for (file, routes) in undecided {
+            let first = routes[0];
+            findings.push(LocalFinding {
+                severity: Severity::Warning,
+                project: project.clone(),
+                check: "route-scan-incomplete".to_string(),
+                subject: file.to_string(),
+                message: format!(
+                    "{UNDECIDED_ROUTES}{} route(s) the offline reader could not decide, so they are missing from the route list: {} ({}:{}) because {}{}. Check {} by hand.",
+                    routes.len(),
+                    first.what,
+                    first.file,
+                    first.line,
+                    first.why,
+                    if routes.len() > 1 {
+                        format!(" (and {} more)", routes.len() - 1)
+                    } else {
+                        String::new()
+                    },
+                    if routes.len() > 1 { "them" } else { "it" },
+                ),
+            });
+        }
         for route in route_scan.routes {
-            let at = format!("{} {} ({}:{})", route.method, route.path, route.file, route.line);
+            let at = format!(
+                "{} {} ({}:{})",
+                route.method, route.path, route.file, route.line
+            );
+            let rust = route.file.ends_with(".rs");
             if route.missing_auth() {
+                let access = route.access.as_deref().unwrap_or("(none)");
                 findings.push(LocalFinding {
                     severity: Severity::Warning,
                     project: project.clone(),
                     check: "route-auth-missing".to_string(),
                     subject: at,
-                    message: format!(
-                        "Declares access '{}' but no auth method, so the framework lets callers in without a credential. Add an auth block (e.g. auth: jwtAuth(ROLES)) or mark the route access: 'public' if it is meant to be open.",
-                        route.access.as_deref().unwrap_or("(none)")
-                    ),
+                    message: if rust {
+                        format!(
+                            "Declares access '{access}' but no auth method: the contract has no .with_auth(..) and the endpoint is mounted without an authorization policy, so nothing states how callers prove who they are (the Rust framework then refuses the mount or rejects every call). Mount it with bind_authorized(policy, handler) or add .with_auth(..), or declare it #[access(Public)] if it is meant to be open."
+                        )
+                    } else {
+                        format!(
+                            "Declares access '{access}' but no auth method, so the framework lets callers in without a credential. Add an auth block (e.g. auth: jwtAuth(ROLES)) or mark the route access: 'public' if it is meant to be open."
+                        )
+                    },
                 });
             } else if route.source == route_analyzer::RouteSource::OutsideFramework {
                 findings.push(LocalFinding {
@@ -1220,26 +1846,43 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
                     project: project.clone(),
                     check: "route-outside-framework".to_string(),
                     subject: at,
-                    message: "Registered on the raw application with an inline handler, so ForkLaunch's access levels, auth and validation do not apply. Confirm it is meant to be open, or declare it with handlers.* and a contract.".to_string(),
+                    message: if rust {
+                        "Registered directly on an Axum router, so ForkLaunch's access levels, auth and validation do not apply to it. Confirm it is protected some other way or is meant to be open, or declare it as a contract endpoint (#[forklaunch_core::contract::api]) and mount it on a ContractRouter.".to_string()
+                    } else {
+                        "Registered on the raw application with an inline handler, so ForkLaunch's access levels, auth and validation do not apply. Confirm it is meant to be open, or declare it with handlers.* and a contract.".to_string()
+                    },
                 });
             }
         }
 
-        // 1. Tenant-isolation wiring in every runtime entrypoint
+        // 1. Tenant-isolation wiring in every runtime entrypoint that opens
+        //    the database. A worker that holds no ORM (it calls the service
+        //    over HTTP) has nothing to gate; one that opens it, directly or
+        //    through a module or container registration, must gate it.
         if owns_persistence {
             for entrypoint in ENTRYPOINTS {
                 let entrypoint_path = project_path.join(entrypoint);
                 if !entrypoint_path.exists() {
                     continue;
                 }
-                let source = fs::read_to_string(&entrypoint_path)?;
-                for (_, consequence) in missing_tenant_gates(&source) {
+                let Some(opening) = entrypoint_database_opening(&project_path, &entrypoint_path)
+                else {
+                    continue;
+                };
+                // The gates count anywhere between the entrypoint and the
+                // file that opens the ORM (comments stripped).
+                let opened_by = opening.opened_by;
+                let chain = opening.chain_sources.join("\n");
+                for (_, consequence) in missing_tenant_gates(&chain) {
                     findings.push(LocalFinding {
                         severity: Severity::Warning,
                         project: project.clone(),
                         check: "tenant-isolation-wiring".to_string(),
                         subject: (*entrypoint).to_string(),
-                        message: format!("{} {}", entrypoint, consequence),
+                        message: format!(
+                            "{} {} (it opens the database: {})",
+                            entrypoint, consequence, opened_by
+                        ),
                     });
                 }
             }
@@ -1275,19 +1918,27 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
                 });
             }
 
-            // 3. Better Auth reading encrypted columns without a tenant context
-            let better_auth_sources = BETTER_AUTH_WIRING_FILES
+            // 3. Better Auth reading and writing encrypted columns with no
+            //    encryption context bound around its adapter.
+            let better_auth_wiring = BETTER_AUTH_WIRING_FILES
                 .iter()
-                .map(|file| fs::read_to_string(project_path.join(file)).unwrap_or_default())
+                .map(|file| {
+                    code_shape(&fs::read_to_string(project_path.join(file)).unwrap_or_default())
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
-            if has_sensitive && better_auth_orm_is_unwrapped(&better_auth_sources) {
+            if has_sensitive
+                && super::better_auth_context::better_auth_context(
+                    &better_auth_wiring,
+                    &code_shape(&read_production_sources(&project_path)),
+                ) == super::better_auth_context::BetterAuthContext::Unbound
+            {
                 findings.push(LocalFinding {
                     severity: Severity::Warning,
                     project: project.clone(),
                     check: "better-auth-encryption-context".to_string(),
                     subject: "registrations.ts".to_string(),
-                    message: "entities hold classified data but Better Auth is wired to the raw ORM — its reads run with no tenant encryption context and will fail to decrypt once a tenant id is used".to_string(),
+                    message: "entities hold classified data but nothing binds an encryption context around Better Auth's database work — neither the adapter's operationContext nor the ORM it is given calls withEncryptionContext — so its reads and writes of encrypted columns run under no context".to_string(),
                 });
             }
 
@@ -1387,6 +2038,35 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
                         message: format!(
                             "entities hold health data (phi) and this service calls an AI provider directly ({}) — run `forklaunch infra add <service> models` and call models through the injected ModelGatewayClient (the managed gateway offers HIPAA products only BAA-covered models), or confirm the provider has signed a BAA covering this use",
                             providers.join(", ")
+                        ),
+                    });
+                }
+            }
+        }
+
+        // 6b. Sensitive-field heuristics on a Rust crate's entities, read from
+        //     the `ComplianceMetadata` derive on each stored type. Whether
+        //     their classified members are bound to protected storage is
+        //     reported through `LocalEvidence`, not as a finding: source can
+        //     confirm the binding but cannot show its absence means plaintext.
+        let rust_entities = scan_rust_entity_compliance(&project_path);
+        for entity in &rust_entities {
+            // Sensitive-field heuristics, on the member names as declared.
+            let mut fields: Vec<_> = entity.info.field_classifications.iter().collect();
+            fields.sort();
+            for (field, classification) in fields {
+                if classification != "none" {
+                    continue;
+                }
+                if let Some(suggested) = suggest_classification(field) {
+                    findings.push(LocalFinding {
+                        severity: Severity::Info,
+                        project: project.clone(),
+                        check: "possible-misclassification".to_string(),
+                        subject: format!("{}.{}", entity.info.entity_name, field),
+                        message: format!(
+                            "field name suggests '{}' data but it is classified 'none' — review the classification",
+                            suggested
                         ),
                     });
                 }
@@ -1569,6 +2249,16 @@ pub(crate) fn run_local_checks(modules_path: &Path) -> Result<Vec<LocalFinding>>
                 check: "stripe-webhook-unverified".to_string(),
                 subject: "webhook".to_string(),
                 message: "this service handles Stripe webhook events but never verifies a signature — check Stripe's with stripe.webhooks.constructEvent(rawBody, signature, secret), or, in managed mode, receive them as platform events verified with verifyPlatformEvent".to_string(),
+            });
+        }
+        // The same question of a Rust service's sources.
+        if rust_stripe_webhook_unverified(&read_rust_production_sources(&project_path)) {
+            findings.push(LocalFinding {
+                severity: Severity::Warning,
+                project: project.clone(),
+                check: "stripe-webhook-unverified".to_string(),
+                subject: "webhook".to_string(),
+                message: "this service handles Stripe webhook events but never verifies a signature — check the raw body against the stripe-signature header with StripeWebhookVerifier (forklaunch_core::http::stripe_webhook) before acting on the event, or, in managed mode, receive them as platform events verified with PlatformEventVerifier".to_string(),
             });
         }
 
@@ -1807,7 +2497,9 @@ pub(crate) fn direct_voice_providers(sources: &str) -> Vec<String> {
         .cloned()
         .collect();
     if modules.iter().any(|m| m == "twilio")
-        && TWILIO_VOICE_MARKERS.iter().any(|marker| sources.contains(marker))
+        && TWILIO_VOICE_MARKERS
+            .iter()
+            .any(|marker| sources.contains(marker))
     {
         found.push("twilio (voice)".to_string());
     }
@@ -2070,7 +2762,11 @@ mod voice_tests {
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].check, "voice-protected-data");
         assert!(f[0].message.contains("(phi)"));
-        assert!(!voice_findings("clinic", false, false, sources)[0].message.contains("(phi)"));
+        assert!(
+            !voice_findings("clinic", false, false, sources)[0]
+                .message
+                .contains("(phi)")
+        );
     }
 
     #[test]
@@ -2084,7 +2780,8 @@ mod voice_tests {
 /// The source root of a Rust project crate (`lib.rs` beside `Cargo.toml`,
 /// or under `src/`); None for a TypeScript project.
 fn rust_source_root(project_path: &Path) -> Option<std::path::PathBuf> {
-    if !project_path.join("Cargo.toml").is_file() || project_path.join("registrations.ts").is_file() {
+    if !project_path.join("Cargo.toml").is_file() || project_path.join("registrations.ts").is_file()
+    {
         return None;
     }
     [project_path.to_path_buf(), project_path.join("src")]
@@ -2110,63 +2807,6 @@ mod tests {
             setupRls(orm, { logger });
         "#;
         assert!(missing_tenant_gates(source).is_empty());
-    }
-
-    #[test]
-    fn test_better_auth_orm_unwrapped_is_flagged() {
-        // The shape that took production down: Better Auth handed `Orm`
-        // directly while the service's own EntityManager is tenant-wrapped.
-        let registrations = r#"
-            EntityManager: { factory: ({ Orm }, context) =>
-                wrapEmWithTenantContext(Orm.em.fork(), context?.tenantId) },
-            BetterAuth: { factory: ({ Orm }) =>
-                betterAuth(betterAuthConfig({ orm: Orm })) }
-        "#;
-        assert!(better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
-    fn test_better_auth_orm_wrapped_passes() {
-        let registrations = r#"
-            BetterAuth: { factory: ({ Orm }) =>
-                betterAuth(betterAuthConfig({ orm: createEncryptionAwareOrm(Orm) })) }
-        "#;
-        assert!(!better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
-    fn test_better_auth_platform_proxy_also_counts_as_wrapped() {
-        // forklaunch-platform wraps via its own proxy rather than the
-        // blueprint helper; both make the reads encryption-aware.
-        let registrations = r#"
-            orm: createTenantAwareBetterAuthOrmProxy(Orm)
-        "#;
-        assert!(!better_auth_orm_is_unwrapped(registrations));
-    }
-
-    #[test]
-    fn test_wrapper_in_auth_ts_counts_even_when_registrations_looks_raw() {
-        // The exact false positive dogfooding caught: forklaunch-platform
-        // passes `orm: Orm` at the registration site and applies the proxy
-        // inside auth.ts. Searching registrations.ts alone flags a service
-        // that is correctly wired.
-        let registrations = "betterAuth(betterAuthConfig({ orm: Orm }))";
-        let auth = "const betterAuthOrm = createTenantAwareBetterAuthOrmProxy(orm);";
-        let combined = format!("{}\n{}", registrations, auth);
-
-        assert!(better_auth_orm_is_unwrapped(registrations));
-        assert!(!better_auth_orm_is_unwrapped(&combined));
-    }
-
-    #[test]
-    fn test_project_without_better_auth_is_not_flagged() {
-        // A service that never wires Better Auth has nothing to answer for —
-        // the check must not fire on every project that owns entities.
-        let registrations = r#"
-            EntityManager: { factory: ({ Orm }, context) =>
-                wrapEmWithTenantContext(Orm.em.fork(), context?.tenantId) }
-        "#;
-        assert!(!better_auth_orm_is_unwrapped(registrations));
     }
 
     #[test]
@@ -2206,7 +2846,11 @@ mod fs_tests {
         let proj = dir.join("svc");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(proj.join("persistence")).unwrap();
-        std::fs::write(proj.join("server.ts"), "const app = express();").unwrap();
+        std::fs::write(
+            proj.join("server.ts"),
+            "const orm = ci.resolve(tokens.Orm);\nconst app = express();",
+        )
+        .unwrap();
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
@@ -2486,6 +3130,17 @@ mod fs_tests {
             &proj,
             "BetterAuth: betterAuth(betterAuthConfig({ orm: createEncryptionAwareOrm(Orm) }))",
         );
+        std::fs::create_dir_all(proj.join("domain/utils")).unwrap();
+        std::fs::write(
+            proj.join("domain/utils/encryptionContext.util.ts"),
+            r#"export function createEncryptionAwareOrm<T extends { em: object }>(orm: T): T {
+                 const em = new Proxy(orm.em, { get(target, prop) {
+                   return (...args) => withEncryptionContext(latched, () => target[prop](...args));
+                 }});
+                 return new Proxy(orm, { get(t, p) { return p === 'em' ? em : t[p]; } });
+               }"#,
+        )
+        .unwrap();
 
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -2495,6 +3150,99 @@ mod fs_tests {
                 .iter()
                 .any(|f| f.check == "better-auth-encryption-context"),
             "wrapped ORM should not be flagged, got: {:?}",
+            findings
+        );
+    }
+
+    /// The iam blueprint (and every app generated from it): the ORM wrapper
+    /// asserts the identity context, and the adapter's `operationContext`
+    /// binds it around every operation.
+    fn write_blueprint_iam(proj: &std::path::Path, operation_context: &str) {
+        write_project_with_classified_entity(
+            proj,
+            "BetterAuth: { factory: ({ Orm }) => betterAuth(betterAuthConfig({ orm: createAuthEncryptionOrm(Orm) })) }",
+        );
+        std::fs::write(
+            proj.join("auth.ts"),
+            format!(
+                "export const betterAuthConfig = ({{ orm }}) => ({{\n  database: betterAuthMikroOrmAdapter(orm, {{\n    {operation_context}\n    options: {{}}\n  }})\n}});"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(proj.join("domain/utils")).unwrap();
+        std::fs::write(
+            proj.join("domain/utils/authEncryptionPolicy.util.ts"),
+            r#"export const AUTH_ENCRYPTION_CONTEXT = 'iam:identity-service:v1';
+               export function withAuthEncryptionPolicy<T>(fn: () => T): T {
+                 return withEncryptionContext(AUTH_ENCRYPTION_CONTEXT, fn);
+               }
+               export function createAuthEncryptionOrm<T extends { em: object }>(orm: T): T {
+                 const assertScope = () => {
+                   if (getBoundTenantId() !== AUTH_ENCRYPTION_CONTEXT) throw new Error('scope');
+                 };
+                 return new Proxy(orm, { get(t, p) { assertScope(); return t[p]; } });
+               }"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_local_checks_passes_blueprint_operation_context() {
+        let dir = std::env::temp_dir().join("fl-checks-ba-operation-context");
+        let proj = dir.join("iam");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_blueprint_iam(&proj, "operationContext: withAuthEncryptionPolicy,");
+
+        let findings = run_local_checks(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.check == "better-auth-encryption-context"),
+            "an operationContext that binds should not be flagged, got: {:?}",
+            findings
+        );
+    }
+
+    #[test]
+    fn test_run_local_checks_flags_blueprint_without_operation_context() {
+        // The asserting wrapper on its own binds nothing.
+        let dir = std::env::temp_dir().join("fl-checks-ba-no-operation-context");
+        let proj = dir.join("iam");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_blueprint_iam(&proj, "");
+
+        let findings = run_local_checks(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.check == "better-auth-encryption-context"),
+            "expected the encryption-context finding, got: {:?}",
+            findings
+        );
+    }
+
+    #[test]
+    fn test_run_local_checks_flags_a_no_op_wrapper() {
+        let dir = std::env::temp_dir().join("fl-checks-ba-no-op");
+        let proj = dir.join("iam");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project_with_classified_entity(
+            &proj,
+            "BetterAuth: betterAuth(betterAuthConfig({ orm: createEncryptionAwareOrm(Orm) }))\nexport function createEncryptionAwareOrm(orm) { return orm; }",
+        );
+
+        let findings = run_local_checks(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.check == "better-auth-encryption-context"),
+            "a wrapper that binds nothing should be flagged, got: {:?}",
             findings
         );
     }
@@ -2524,8 +3272,10 @@ mod wiring_tests {
             ]
         );
         assert!(
-            direct_ai_providers("import { createModelGatewayClient } from '@forklaunch/core/http';")
-                .is_empty(),
+            direct_ai_providers(
+                "import { createModelGatewayClient } from '@forklaunch/core/http';"
+            )
+            .is_empty(),
             "the gateway is not a direct provider"
         );
     }
@@ -2537,9 +3287,15 @@ mod wiring_tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(is_managed_instance(&dir, "getEnvVar('INSTANCE_HMAC_KEY')"));
         assert!(!is_managed_instance(&dir, "getEnvVar('DB_HOST')"));
+        // A relay controller is a signal only when it resolves the instance's
+        // own key, as the one `init relay` installs does.
         std::fs::create_dir_all(dir.join("api/controllers")).unwrap();
         std::fs::write(dir.join("api/controllers/relay.controller.ts"), "").unwrap();
-        assert!(is_managed_instance(&dir, ""));
+        assert!(!is_managed_instance(&dir, ""));
+        assert!(is_managed_instance(
+            &dir,
+            "const INSTANCE_HMAC_KEY = ci.resolve(tokens.INSTANCE_HMAC_KEY);"
+        ));
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
@@ -2570,7 +3326,11 @@ mod wiring_tests {
         )
         .unwrap();
         std::fs::write(proj.join("mikro-orm.config.ts"), "export default {};").unwrap();
-        std::fs::write(proj.join("domain/services/summary.service.ts"), service_source).unwrap();
+        std::fs::write(
+            proj.join("domain/services/summary.service.ts"),
+            service_source,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2626,7 +3386,11 @@ mod wiring_tests {
             "export const N = defineComplianceEntity({ name: 'N', properties: { body: fp.text().compliance('pii') } });",
         )
         .unwrap();
-        std::fs::write(proj.join("registrations.ts"), "import OpenAI from 'openai';").unwrap();
+        std::fs::write(
+            proj.join("registrations.ts"),
+            "import OpenAI from 'openai';",
+        )
+        .unwrap();
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!findings.iter().any(|f| f.check == "ai-provider-direct"));
@@ -2658,10 +3422,18 @@ mod wiring_tests {
         let proj = dir.join("messaging");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(proj.join("registrations.ts"), "getEnvVar('TWILIO_AUTH_TOKEN')").unwrap();
+        std::fs::write(
+            proj.join("registrations.ts"),
+            "getEnvVar('TWILIO_AUTH_TOKEN')",
+        )
+        .unwrap();
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!findings.iter().any(|f| f.check == "managed-provider-credentials"));
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.check == "managed-provider-credentials")
+        );
     }
 }
 
@@ -2680,10 +3452,12 @@ mod payments_tests {
             vec!["STRIPE_SECRET_KEY", "new Stripe("]
         );
         // The blueprint's managed branch.
-        assert!(managed_stripe_credentials(
-            "isManagedInstance() ? createStripeClient({ Stripe }) : new Stripe(STRIPE_API_KEY!)"
-        )
-        .is_empty());
+        assert!(
+            managed_stripe_credentials(
+                "isManagedInstance() ? createStripeClient({ Stripe }) : new Stripe(STRIPE_API_KEY!)"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -2697,19 +3471,29 @@ mod payments_tests {
         assert!(!stripe_webhook_unverified(
             "case 'checkout.session.completed': …; verifyPlatformEvent({ method, path, headers, body })"
         ));
-        assert!(!stripe_webhook_unverified("await stripe.customers.create({ email })"));
+        assert!(!stripe_webhook_unverified(
+            "await stripe.customers.create({ email })"
+        ));
     }
 
     #[test]
     fn deanon_values_inside_stripe_calls_are_found() {
         let leak = "await this.stripeClient.checkout.sessions.create({\n  mode: 'payment',\n  metadata: { patient: patient.fullName.deanon, visit: visit.id },\n  line_items\n});";
-        assert_eq!(stripe_calls_with_protected_data(leak), vec!["checkout.sessions.create"]);
+        assert_eq!(
+            stripe_calls_with_protected_data(leak),
+            vec!["checkout.sessions.create"]
+        );
         let description = "stripe.paymentIntents.create({ amount, description: `Visit for ${p.diagnosis.deanon}`, currency })";
-        assert_eq!(stripe_calls_with_protected_data(description), vec!["paymentIntents.create"]);
+        assert_eq!(
+            stripe_calls_with_protected_data(description),
+            vec!["paymentIntents.create"]
+        );
         // An opaque id is fine, and .deanon elsewhere in the call is not metadata.
-        let fine = "stripe.customers.create({ email: user.email.deanon, metadata: { userId: user.id } })";
+        let fine =
+            "stripe.customers.create({ email: user.email.deanon, metadata: { userId: user.id } })";
         assert!(stripe_calls_with_protected_data(fine).is_empty());
-        let outside = "const n = p.name.deanon;\nstripe.customers.create({ metadata: { ref: p.id } });";
+        let outside =
+            "const n = p.name.deanon;\nstripe.customers.create({ metadata: { ref: p.id } });";
         assert!(stripe_calls_with_protected_data(outside).is_empty());
     }
 
@@ -2739,14 +3523,29 @@ mod payments_tests {
     fn a_managed_service_with_a_required_stripe_key_is_flagged() {
         let dir = project(
             "library-events",
-            &[("services/webhook.service.ts", "handle(event: Stripe.Event) { switch (event.type) { case 'checkout.session.completed': } }")],
+            &[(
+                "services/webhook.service.ts",
+                "handle(event: Stripe.Event) { switch (event.type) { case 'checkout.session.completed': } }",
+            )],
         );
-        assert!(found(&dir).is_empty(), "a library is not the webhook receiver");
+        assert!(
+            found(&dir).is_empty(),
+            "a library is not the webhook receiver"
+        );
         let dir = project(
             "unverified-route",
-            &[("api/controllers/webhook.controller.ts", "const event = req.body as Stripe.Event; await service.handle(event);")],
+            &[(
+                "api/controllers/webhook.controller.ts",
+                "const event = req.body as Stripe.Event; await service.handle(event);",
+            )],
         );
-        assert_eq!(found(&dir), vec![("stripe-webhook-unverified".to_string(), "webhook".to_string())]);
+        assert_eq!(
+            found(&dir),
+            vec![(
+                "stripe-webhook-unverified".to_string(),
+                "webhook".to_string()
+            )]
+        );
         let dir = project(
             "managed-key",
             &[(
@@ -2756,7 +3555,10 @@ mod payments_tests {
         );
         assert_eq!(
             found(&dir),
-            vec![("payments-stripe-keys-in-managed".to_string(), "STRIPE_API_KEY".to_string())]
+            vec![(
+                "payments-stripe-keys-in-managed".to_string(),
+                "STRIPE_API_KEY".to_string()
+            )]
         );
         // Not managed: a key is how Stripe is reached.
         let dir = project(
@@ -2784,12 +3586,18 @@ mod payments_tests {
         );
         assert_eq!(
             found(&phi),
-            vec![("payments-protected-data".to_string(), "phi: customers.create".to_string())]
+            vec![(
+                "payments-protected-data".to_string(),
+                "phi: customers.create".to_string()
+            )]
         );
         let pii = project("pii", &[("domain/services/pay.service.ts", service)]);
         assert_eq!(
             found(&pii),
-            vec![("payments-protected-data".to_string(), "customers.create".to_string())]
+            vec![(
+                "payments-protected-data".to_string(),
+                "customers.create".to_string()
+            )]
         );
     }
 
@@ -2805,7 +3613,11 @@ mod payments_tests {
                 "app_name = \"demo\"\n\n[[projects]]\nname = \"billing\"\n[projects.resources]\ncache = \"redis\"\n",
             )
             .unwrap();
-            std::fs::write(root.join("src/modules/billing/registrations.ts"), registrations).unwrap();
+            std::fs::write(
+                root.join("src/modules/billing/registrations.ts"),
+                registrations,
+            )
+            .unwrap();
             let checks: Vec<String> = run_local_checks(&root.join("src/modules"))
                 .unwrap()
                 .into_iter()
@@ -2815,7 +3627,13 @@ mod payments_tests {
             let _ = std::fs::remove_dir_all(&root);
             checks
         };
-        assert!(write("plain", "StripeClient: { factory: ({ STRIPE_API_KEY }) => new Stripe(STRIPE_API_KEY) }").is_empty());
+        assert!(
+            write(
+                "plain",
+                "StripeClient: { factory: ({ STRIPE_API_KEY }) => new Stripe(STRIPE_API_KEY) }"
+            )
+            .is_empty()
+        );
         assert_eq!(
             write(
                 "managed",
@@ -2837,9 +3655,12 @@ mod payments_tests {
                 "app_name = \"demo\"\n\n[[projects]]\nname = \"notes\"\n[projects.resources]\nobject_store = \"s3\"\ncapabilities = [\"models\", \"email\"]\n",
             )
             .unwrap();
-            for (path, text) in [("Cargo.toml", "[package]\nname = \"notes\"\n"), ("lib.rs", "pub mod capabilities;\n")]
-                .iter()
-                .chain(files)
+            for (path, text) in [
+                ("Cargo.toml", "[package]\nname = \"notes\"\n"),
+                ("lib.rs", "pub mod capabilities;\n"),
+            ]
+            .iter()
+            .chain(files)
             {
                 std::fs::create_dir_all(crate_dir.join(path).parent().unwrap()).unwrap();
                 std::fs::write(crate_dir.join(path), text).unwrap();
@@ -2854,8 +3675,18 @@ mod payments_tests {
             let _ = std::fs::remove_dir_all(&root);
             checks
         };
-        let module = "pub fn email_client() -> X { todo!() }\npub fn models_client() -> Y { todo!() }\n";
-        assert!(write("wired", &[("capabilities/mod.rs", module), ("infrastructure/s3.rs", "")]).is_empty());
+        let module =
+            "pub fn email_client() -> X { todo!() }\npub fn models_client() -> Y { todo!() }\n";
+        assert!(
+            write(
+                "wired",
+                &[
+                    ("capabilities/mod.rs", module),
+                    ("infrastructure/s3.rs", "")
+                ]
+            )
+            .is_empty()
+        );
         assert_eq!(
             write("unwired", &[]),
             vec![
@@ -2878,7 +3709,11 @@ mod payments_tests {
                 format!("app_name = \"demo\"\n\n[[projects]]\nname = \"intake\"\n[projects.resources]\n{capabilities}"),
             )
             .unwrap();
-            std::fs::write(root.join("src/modules/intake/registrations.ts"), registrations).unwrap();
+            std::fs::write(
+                root.join("src/modules/intake/registrations.ts"),
+                registrations,
+            )
+            .unwrap();
             let checks: Vec<String> = run_local_checks(&root.join("src/modules"))
                 .unwrap()
                 .into_iter()
@@ -2921,7 +3756,10 @@ mod payments_tests {
             "stripe-webhook-unverified",
             "payments-protected-data",
         ] {
-            assert!(LOCAL_CHECK_IDS.contains(&id), "{id} missing from LOCAL_CHECK_IDS");
+            assert!(
+                LOCAL_CHECK_IDS.contains(&id),
+                "{id} missing from LOCAL_CHECK_IDS"
+            );
         }
     }
 }
@@ -2930,7 +3768,12 @@ mod payments_tests {
 mod object_store_tests {
     use super::*;
 
-    fn app(name: &str, manifest_object_store: bool, registrations: &str, extra: &str) -> std::path::PathBuf {
+    fn app(
+        name: &str,
+        manifest_object_store: bool,
+        registrations: &str,
+        extra: &str,
+    ) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("fl-object-store-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         let modules = root.join("src/modules");
@@ -2959,14 +3802,21 @@ mod object_store_tests {
         run_local_checks(modules)
             .unwrap()
             .into_iter()
-            .filter(|f| f.check.starts_with("object-store") || f.check == "presigned-upload-unbounded")
+            .filter(|f| {
+                f.check.starts_with("object-store") || f.check == "presigned-upload-unbounded"
+            })
             .map(|f| f.check)
             .collect()
     }
 
     #[test]
     fn keyless_declared_and_wired_store_is_clean() {
-        let modules = app("clean", true, KEYLESS, "await store.presignUpload(key, { contentType, maxBytes: 1000 });");
+        let modules = app(
+            "clean",
+            true,
+            KEYLESS,
+            "await store.presignUpload(key, { contentType, maxBytes: 1000 });",
+        );
         assert!(checks(&modules).is_empty(), "{:?}", checks(&modules));
     }
 
@@ -2985,7 +3835,9 @@ mod object_store_tests {
         let modules = app("static", true, old, "");
         assert_eq!(checks(&modules), vec!["object-store-static-credentials"]);
         assert_eq!(
-            static_storage_credentials("import '@aws-sdk/client-s3'; process.env.AWS_SECRET_ACCESS_KEY"),
+            static_storage_credentials(
+                "import '@aws-sdk/client-s3'; process.env.AWS_SECRET_ACCESS_KEY"
+            ),
             vec!["AWS_SECRET_ACCESS_KEY"]
         );
     }
@@ -3015,10 +3867,129 @@ mod object_store_tests {
             unbounded_presigned_uploads("createPresignedPost(s3, { Bucket, Key })"),
             vec!["createPresignedPost without content-length-range"]
         );
-        assert!(unbounded_presigned_uploads(
-            "createPresignedPost(s3, { Conditions: [['content-length-range', 1, 10]] })"
-        )
-        .is_empty());
+        assert!(
+            unbounded_presigned_uploads(
+                "createPresignedPost(s3, { Conditions: [['content-length-range', 1, 10]] })"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_key_name_that_is_only_mentioned_is_not_a_read() {
+        for mentioned in [
+            "// the SDK prefers AWS_ACCESS_KEY_ID to the task role",
+            "const DENIED = ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'];",
+            "if (requirement.name === 'AWS_SECRET_ACCESS_KEY') continue;",
+            "lines.push('{ name: \"AWS_ACCESS_KEY_ID\", value: \"test\" },');",
+            "// Do not use process.env.AWS_ACCESS_KEY_ID here: the task role signs.",
+            "/* const { AWS_ACCESS_KEY_ID } = process.env; */",
+        ] {
+            assert!(
+                static_storage_credentials(mentioned).is_empty(),
+                "{mentioned}"
+            );
+        }
+        for read in [
+            "const id = process.env.AWS_ACCESS_KEY_ID;",
+            "const id = process.env['AWS_ACCESS_KEY_ID'];",
+            "value: getEnvVar('AWS_ACCESS_KEY_ID')",
+            "value: getEnvVar ( 'AWS_ACCESS_KEY_ID' )",
+            "const id = process.env?.AWS_ACCESS_KEY_ID;",
+            "const { AWS_ACCESS_KEY_ID, AWS_REGION } = process.env;",
+            "new S3Client({ credentials: { accessKeyId: config.AWS_ACCESS_KEY_ID } });",
+            "new S3Client({ credentials: { accessKeyId: AWS_ACCESS_KEY_ID } });",
+        ] {
+            assert_eq!(
+                static_storage_credentials(read),
+                vec!["AWS_ACCESS_KEY_ID"],
+                "{read}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_presigned_put_is_bounded_only_when_it_signs_the_length() {
+        let bounded = "const url = await getSignedUrl(s3, new PutObjectCommand({ Bucket, Key, ContentLength: bytes, ChecksumSHA256: sum }), { expiresIn: 60 });";
+        assert!(unbounded_presigned_uploads(bounded).is_empty());
+        let by_name = "const command = new PutObjectCommand({ Bucket, Key, ContentLength: bytes });\n\
+            const url = await getSignedUrl(s3, command, { expiresIn: 60 });";
+        assert!(unbounded_presigned_uploads(by_name).is_empty());
+        for unbounded in [
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key }), { expiresIn: 3600 })",
+            // Built first and passed by name.
+            "const command = new PutObjectCommand({ Bucket, Key, ContentType: 'application/gzip' });\nconst url = await getSignedUrl(s3 as Parameters<typeof getSignedUrl>[0], command, { expiresIn: 3600 });",
+            // A bounded grant does not excuse another one.
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key, ContentLength: n }));\ngetSignedUrl(s3, new PutObjectCommand({ Bucket, Key }));",
+            // A comment is not a limit.
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key /* ContentLength: n */ }))",
+        ] {
+            assert_eq!(
+                unbounded_presigned_uploads(unbounded),
+                vec!["getSignedUrl(PutObjectCommand)"],
+                "{unbounded}"
+            );
+        }
+        let download =
+            "const command = new GetObjectCommand({ Bucket, Key });\ngetSignedUrl(s3, command);";
+        assert!(unbounded_presigned_uploads(download).is_empty());
+    }
+
+    #[test]
+    fn a_length_signed_on_some_grants_only_does_not_bound_the_others() {
+        // The shape of a release upload: the length is signed only for a
+        // prepared artifact, so every other grant takes a body of any size.
+        let conditional = "const command = new PutObjectCommand({\n  Bucket: bucketName,\n  Key: s3Key,\n  ContentType: 'application/gzip',\n  ...(prepared\n    ? { ChecksumSHA256: sum, ContentLength: prepared.artifact.artifactBytes, IfNoneMatch: '*' }\n    : {})\n});\nconst uploadUrl = await getSignedUrl(s3Client as Parameters<typeof getSignedUrl>[0], command, { expiresIn: 3600 });";
+        assert_eq!(
+            unbounded_presigned_uploads(conditional),
+            vec!["getSignedUrl(PutObjectCommand)"]
+        );
+        let typed = "const command: PutObjectCommand = new PutObjectCommand({ Bucket, Key, ContentType, ContentLength: approval.sourceBytes, ChecksumSHA256: Buffer.from(sum, 'hex').toString('base64') });\nconst url = await getSignedUrl(s3, command, { expiresIn: 900 });";
+        assert!(unbounded_presigned_uploads(typed).is_empty());
+        for unbounded in [
+            // Object metadata is not the signed body length.
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key, Metadata: { ContentLength: String(n) } }))",
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key, ContentLengthHint: n }))",
+            // A bracket in a string does not end the call early.
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key: '(' }), { expiresIn: 60 });\nconst note = 'ContentLength: n';",
+        ] {
+            assert_eq!(
+                unbounded_presigned_uploads(unbounded),
+                vec!["getSignedUrl(PutObjectCommand)"],
+                "{unbounded}"
+            );
+        }
+        let quoted_brace =
+            "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key: '{', ContentLength: n }))";
+        assert!(unbounded_presigned_uploads(quoted_brace).is_empty());
+        let shorthand = "getSignedUrl(s3, new PutObjectCommand({ Bucket, Key, ContentLength }))";
+        assert!(unbounded_presigned_uploads(shorthand).is_empty());
+        // The nearest command of that name is the one signed.
+        let reassigned = "let command = new PutObjectCommand({ Bucket, Key, ContentLength: n });\nawait getSignedUrl(s3, command);\ncommand = new PutObjectCommand({ Bucket, Key });\nawait getSignedUrl(s3, command);";
+        assert_eq!(
+            unbounded_presigned_uploads(reassigned),
+            vec!["getSignedUrl(PutObjectCommand)"]
+        );
+    }
+
+    #[test]
+    fn real_static_key_clients_still_fail() {
+        for client in [
+            // A typed env schema, destructured, handed to the client.
+            "const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY } = EnvSchema.parse(process.env);\nnew S3Client({ credentials: { accessKeyId: AWS_ACCESS_KEY_ID, secretAccessKey: AWS_SECRET_ACCESS_KEY } });",
+            "new S3Client({ region, credentials: { accessKeyId: process.env.AWS_ACCESS_KEY_ID!, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY! } });",
+            "AWS_ACCESS_KEY_ID: { lifetime: Lifetime.Singleton, type: optional(string), value: getEnvVar(\"AWS_ACCESS_KEY_ID\") },\nAWS_SECRET_ACCESS_KEY: { lifetime: Lifetime.Singleton, type: optional(string), value: getEnvVar(\"AWS_SECRET_ACCESS_KEY\") },",
+            "const accessKeyId = env.AWS_ACCESS_KEY_ID?.trim();\nconst secretAccessKey = env.AWS_SECRET_ACCESS_KEY?.trim();",
+        ] {
+            assert_eq!(
+                static_storage_credentials(client),
+                vec!["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+                "{client}"
+            );
+        }
+        // Handing keys to a child process is not reading them from this one.
+        let child_env = "spawn(cmd, { env: { AWS_ACCESS_KEY_ID: creds.accessKeyId, AWS_SECRET_ACCESS_KEY: creds.secretAccessKey } });";
+        assert!(static_storage_credentials(child_env).is_empty());
     }
 
     #[test]
@@ -3030,7 +4001,10 @@ mod object_store_tests {
             "object-store-bucket-managed-in-app",
             "presigned-upload-unbounded",
         ] {
-            assert!(LOCAL_CHECK_IDS.contains(&id), "{id} missing from LOCAL_CHECK_IDS");
+            assert!(
+                LOCAL_CHECK_IDS.contains(&id),
+                "{id} missing from LOCAL_CHECK_IDS"
+            );
         }
     }
 }
@@ -3055,9 +4029,7 @@ mod email_tests {
         let _ = std::fs::remove_dir_all(dir);
         findings
             .into_iter()
-            .filter(|f| {
-                f.check.starts_with("email-") || f.check == "managed-provider-credentials"
-            })
+            .filter(|f| f.check.starts_with("email-") || f.check == "managed-provider-credentials")
             .map(|f| (f.check, f.subject))
             .collect()
     }
@@ -3091,7 +4063,9 @@ mod email_tests {
             "mixed",
             &[(
                 "registrations.ts",
-                &format!("{MANAGED}getEnvVar('TWILIO_AUTH_TOKEN'); getEnvVar('POSTMARK_SERVER_TOKEN');"),
+                &format!(
+                    "{MANAGED}getEnvVar('TWILIO_AUTH_TOKEN'); getEnvVar('POSTMARK_SERVER_TOKEN');"
+                ),
             )],
         );
         let mut f = found(&dir);
@@ -3099,8 +4073,14 @@ mod email_tests {
         assert_eq!(
             f,
             vec![
-                ("email-provider-direct-in-managed".to_string(), "POSTMARK_SERVER_TOKEN".to_string()),
-                ("managed-provider-credentials".to_string(), "TWILIO_AUTH_TOKEN".to_string()),
+                (
+                    "email-provider-direct-in-managed".to_string(),
+                    "POSTMARK_SERVER_TOKEN".to_string()
+                ),
+                (
+                    "managed-provider-credentials".to_string(),
+                    "TWILIO_AUTH_TOKEN".to_string()
+                ),
             ]
         );
     }
@@ -3109,14 +4089,19 @@ mod email_tests {
     fn an_unmanaged_app_or_the_platform_client_is_not_flagged() {
         let dir = project(
             "unmanaged",
-            &[("registrations.ts", "import nodemailer from 'nodemailer'; getEnvVar('SMTP_HOST');")],
+            &[(
+                "registrations.ts",
+                "import nodemailer from 'nodemailer'; getEnvVar('SMTP_HOST');",
+            )],
         );
         assert!(found(&dir).is_empty());
         let dir = project(
             "gateway",
             &[(
                 "registrations.ts",
-                &format!("{MANAGED}import {{ createEmailClient }} from '@forklaunch/core/http'; const smtpish = 'SMTP';"),
+                &format!(
+                    "{MANAGED}import {{ createEmailClient }} from '@forklaunch/core/http'; const smtpish = 'SMTP';"
+                ),
             )],
         );
         assert!(found(&dir).is_empty());
@@ -3148,10 +4133,12 @@ mod email_tests {
     #[test]
     fn subject_detection_is_conservative() {
         // Recipient and body may hold the recipient's own data.
-        assert!(protected_data_in_email_subjects(
-            "EmailClient.send({ to: user.email.deanon, subject: 'Welcome', html: body.deanon })"
-        )
-        .is_empty());
+        assert!(
+            protected_data_in_email_subjects(
+                "EmailClient.send({ to: user.email.deanon, subject: 'Welcome', html: body.deanon })"
+            )
+            .is_empty()
+        );
         // Not an email send.
         assert!(protected_data_in_email_subjects(
             "res.status(200).send({ subject: row.subject.deanon }); queue.send({ subject: x.deanon })"
@@ -3159,7 +4146,9 @@ mod email_tests {
         .is_empty());
         // nodemailer and SES shapes.
         assert_eq!(
-            protected_data_in_email_subjects("transporter.sendMail({ from, to, subject: p.ssn.deanon })"),
+            protected_data_in_email_subjects(
+                "transporter.sendMail({ from, to, subject: p.ssn.deanon })"
+            ),
             vec!["p.ssn.deanon"]
         );
         assert_eq!(
@@ -3173,7 +4162,10 @@ mod email_tests {
     #[test]
     fn email_checks_score_through_the_report_card() {
         for id in ["email-provider-direct-in-managed", "email-protected-data"] {
-            assert!(LOCAL_CHECK_IDS.contains(&id), "{id} missing from LOCAL_CHECK_IDS");
+            assert!(
+                LOCAL_CHECK_IDS.contains(&id),
+                "{id} missing from LOCAL_CHECK_IDS"
+            );
         }
     }
 }
@@ -3231,14 +4223,26 @@ mod sms_tests {
 
     #[test]
     fn sdk_imports_outside_managed_mode_and_sns_without_phones_are_fine() {
-        let unmanaged = run("unmanaged", &[("registrations.ts", "import twilio from 'twilio';")], false);
-        assert!(!unmanaged.iter().any(|f| f.check == "sms-provider-direct-in-managed"));
-        assert!(direct_sms_providers(
-            "import { SNSClient } from '@aws-sdk/client-sns'; publish({ TopicArn })"
-        )
-        .is_empty());
+        let unmanaged = run(
+            "unmanaged",
+            &[("registrations.ts", "import twilio from 'twilio';")],
+            false,
+        );
+        assert!(
+            !unmanaged
+                .iter()
+                .any(|f| f.check == "sms-provider-direct-in-managed")
+        );
+        assert!(
+            direct_sms_providers(
+                "import { SNSClient } from '@aws-sdk/client-sns'; publish({ TopicArn })"
+            )
+            .is_empty()
+        );
         assert_eq!(
-            direct_sms_providers("import { SNSClient } from '@aws-sdk/client-sns'; ({ PhoneNumber })"),
+            direct_sms_providers(
+                "import { SNSClient } from '@aws-sdk/client-sns'; ({ PhoneNumber })"
+            ),
             vec!["@aws-sdk/client-sns"]
         );
         assert_eq!(
@@ -3250,32 +4254,55 @@ mod sms_tests {
     #[test]
     fn deanon_in_an_sms_body_is_flagged_critical_with_phi() {
         let source = "export async function remind(p: Patient) {\n  const note = `Your result: ${p.diagnosis.deanon}`;\n  await this.smsClient.send({ to: p.phone.deanon, body: note });\n}\n";
-        let findings = run("phi", &[("domain/services/remind.service.ts", source)], true);
+        let findings = run(
+            "phi",
+            &[("domain/services/remind.service.ts", source)],
+            true,
+        );
         let f = findings
             .iter()
             .find(|f| f.check == "sms-protected-data")
             .unwrap_or_else(|| panic!("{findings:?}"));
-        assert_eq!(f.subject, "domain/services/remind.service.ts: smsClient.send (line 3)");
+        assert_eq!(
+            f.subject,
+            "domain/services/remind.service.ts: smsClient.send (line 3)"
+        );
         assert!(f.message.starts_with("health data"));
-        let card = crate::core::report_card::build_local_report_card("app", 1, &findings, "t".into());
+        let card = crate::core::report_card::build_local_report_card(
+            "app",
+            1,
+            &findings,
+            &LocalEvidence::everything(),
+            "t".into(),
+        );
         let json = serde_json::to_string(&card).unwrap();
         assert!(json.contains("\"severity\":\"critical\""), "{json}");
 
-        let no_phi = run("nophi", &[("domain/services/remind.service.ts", source)], false);
-        let f = no_phi.iter().find(|f| f.check == "sms-protected-data").unwrap();
+        let no_phi = run(
+            "nophi",
+            &[("domain/services/remind.service.ts", source)],
+            false,
+        );
+        let f = no_phi
+            .iter()
+            .find(|f| f.check == "sms-protected-data")
+            .unwrap();
         assert!(!f.message.starts_with("health data"));
     }
 
     #[test]
     fn protected_data_detection_follows_the_body_only() {
         // The number is rightly plaintext; the text is neutral.
-        assert!(sms_sends_with_protected_data(
-            "await sms.send({ to: user.phone.deanon, body: 'Your visit is confirmed' });"
-        )
-        .is_empty());
+        assert!(
+            sms_sends_with_protected_data(
+                "await sms.send({ to: user.phone.deanon, body: 'Your visit is confirmed' });"
+            )
+            .is_empty()
+        );
         // Direct, shorthand and vendor forms.
         assert_eq!(
-            sms_sends_with_protected_data("sms.send({ to, body: `Hi ${user.name.deanon}` });").len(),
+            sms_sends_with_protected_data("sms.send({ to, body: `Hi ${user.name.deanon}` });")
+                .len(),
             1
         );
         assert_eq!(
@@ -3299,14 +4326,26 @@ mod sms_tests {
             1
         );
         // Not an SMS: email, or messages.create without twilio.
-        assert!(sms_sends_with_protected_data("mailer.send({ to, body: r.notes.deanon });").is_empty());
-        assert!(sms_sends_with_protected_data("openai.messages.create({ body: r.notes.deanon });").is_empty());
-        assert!(sms_sends_with_protected_data("new PublishCommand({ TopicArn, Message: r.notes.deanon })").is_empty());
+        assert!(
+            sms_sends_with_protected_data("mailer.send({ to, body: r.notes.deanon });").is_empty()
+        );
+        assert!(
+            sms_sends_with_protected_data("openai.messages.create({ body: r.notes.deanon });")
+                .is_empty()
+        );
+        assert!(
+            sms_sends_with_protected_data(
+                "new PublishCommand({ TopicArn, Message: r.notes.deanon })"
+            )
+            .is_empty()
+        );
         // A variable named like a tainted one is not it.
-        assert!(sms_sends_with_protected_data(
-            "const secret = r.notes.deanon; sms.send({ to, body: secretary });"
-        )
-        .is_empty());
+        assert!(
+            sms_sends_with_protected_data(
+                "const secret = r.notes.deanon; sms.send({ to, body: secretary });"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -3332,7 +4371,8 @@ mod whatsapp_tests {
         dir
     }
 
-    const MANAGED: &str = "const g = getEnvVar('PLATFORM_GATEWAY_URL'); const k = getEnvVar('INSTANCE_HMAC_KEY');";
+    const MANAGED: &str =
+        "const g = getEnvVar('PLATFORM_GATEWAY_URL'); const k = getEnvVar('INSTANCE_HMAC_KEY');";
 
     #[test]
     fn direct_meta_access_is_flagged_in_a_managed_service() {
@@ -3343,15 +4383,25 @@ mod whatsapp_tests {
             vec!["WHATSAPP_TOKEN", "graph.facebook.com"]
         );
         assert_eq!(
-            direct_whatsapp_access("import { SocialMessagingClient } from '@aws-sdk/client-socialmessaging'; const s = getEnvVar('META_ACCESS_TOKEN');"),
+            direct_whatsapp_access(
+                "import { SocialMessagingClient } from '@aws-sdk/client-socialmessaging'; const s = getEnvVar('META_ACCESS_TOKEN');"
+            ),
             vec!["@aws-sdk/client-socialmessaging", "META_ACCESS_TOKEN"]
         );
         // The gateway client, and unrelated META_ names, are fine.
-        assert!(direct_whatsapp_access("createWhatsAppClient(); const m = META_TITLE; const d = SERVICE_METADATA;").is_empty());
+        assert!(
+            direct_whatsapp_access(
+                "createWhatsAppClient(); const m = META_TITLE; const d = SERVICE_METADATA;"
+            )
+            .is_empty()
+        );
 
         let dir = service(
             "direct",
-            &[("registrations.ts", &format!("{MANAGED} const t = getEnvVar('WHATSAPP_ACCESS_TOKEN');"))],
+            &[(
+                "registrations.ts",
+                &format!("{MANAGED} const t = getEnvVar('WHATSAPP_ACCESS_TOKEN');"),
+            )],
         );
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -3364,16 +4414,26 @@ mod whatsapp_tests {
 
     #[test]
     fn an_unmanaged_service_calling_meta_is_not_a_managed_finding() {
-        let dir = service("unmanaged", &[("registrations.ts", "getEnvVar('WHATSAPP_TOKEN')")]);
+        let dir = service(
+            "unmanaged",
+            &[("registrations.ts", "getEnvVar('WHATSAPP_TOKEN')")],
+        );
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!findings.iter().any(|f| f.check == "whatsapp-provider-direct-in-managed"));
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.check == "whatsapp-provider-direct-in-managed")
+        );
     }
 
     #[test]
     fn deanon_values_reaching_a_whatsapp_send_are_found() {
         let direct = "const whatsapp = ci.resolve(tokens.WhatsAppClient);\nawait whatsapp.sendText({ to: patient.phone.deanon, body: 'hi' });";
-        assert_eq!(whatsapp_protected_sends(direct), vec!["2: whatsapp.sendText"]);
+        assert_eq!(
+            whatsapp_protected_sends(direct),
+            vec!["2: whatsapp.sendText"]
+        );
 
         let through_variables = "import { createWhatsAppClient } from '@forklaunch/core/http';
 const diagnosis = record.diagnosis.deanon;
@@ -3384,10 +4444,16 @@ await this.whatsappClient.sendTemplate({
   language: 'en_US',
   components: [{ type: 'body', parameters: [{ type: 'text', text: note }] }]
 });";
-        assert_eq!(whatsapp_protected_sends(through_variables), vec!["4: whatsappClient.sendTemplate"]);
+        assert_eq!(
+            whatsapp_protected_sends(through_variables),
+            vec!["4: whatsappClient.sendTemplate"]
+        );
 
         let sdk = "await client.send(new SendWhatsAppMessageCommand({ originationPhoneNumberId, message: encode(p.name.deanon), metaApiVersion: 'v20.0' }));";
-        assert_eq!(whatsapp_protected_sends(sdk), vec!["1: SendWhatsAppMessageCommand"]);
+        assert_eq!(
+            whatsapp_protected_sends(sdk),
+            vec!["1: SendWhatsAppMessageCommand"]
+        );
     }
 
     #[test]
@@ -3399,7 +4465,8 @@ await this.whatsappClient.sendTemplate({
         let sms = "// whatsapp later\nawait sms.sendText({ to: p.phone.deanon, body: 'x' });";
         assert!(whatsapp_protected_sends(sms).is_empty());
         // `.name` on another object is not the tainted `name` variable.
-        let property = "const name = p.name.deanon;\nawait whatsapp.sendText({ to, body: user.name });";
+        let property =
+            "const name = p.name.deanon;\nawait whatsapp.sendText({ to, body: user.name });";
         assert!(whatsapp_protected_sends(property).is_empty());
     }
 
@@ -3426,20 +4493,794 @@ export const PatientEntity = defineComplianceEntity({
             .iter()
             .find(|f| f.check == "whatsapp-protected-data")
             .unwrap_or_else(|| panic!("expected the finding, got {findings:?}"));
-        assert_eq!(f.subject, "api/controllers/notify.controller.ts:1: whatsapp.sendText");
+        assert_eq!(
+            f.subject,
+            "api/controllers/notify.controller.ts:1: whatsapp.sendText"
+        );
         assert!(f.message.starts_with(WHATSAPP_PHI_MARKER), "{}", f.message);
 
-        let dir = service("nophi", &[("api/controllers/notify.controller.ts", controller)]);
+        let dir = service(
+            "nophi",
+            &[("api/controllers/notify.controller.ts", controller)],
+        );
         let findings = run_local_checks(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        let f = findings.iter().find(|f| f.check == "whatsapp-protected-data").unwrap();
+        let f = findings
+            .iter()
+            .find(|f| f.check == "whatsapp-protected-data")
+            .unwrap();
         assert!(!f.message.contains(WHATSAPP_PHI_MARKER));
     }
 
     #[test]
     fn whatsapp_checks_are_listed() {
-        for id in ["whatsapp-provider-direct-in-managed", "whatsapp-protected-data"] {
-            assert!(LOCAL_CHECK_IDS.contains(&id), "{id} missing from LOCAL_CHECK_IDS");
+        for id in [
+            "whatsapp-provider-direct-in-managed",
+            "whatsapp-protected-data",
+        ] {
+            assert!(
+                LOCAL_CHECK_IDS.contains(&id),
+                "{id} missing from LOCAL_CHECK_IDS"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod rust_service_tests {
+    use super::*;
+
+    const CONTROLLER: &str = r#"
+#[forklaunch_core::contract::api]
+pub mod contract {
+    #[access(Authenticated)]
+    pub fn create_note() -> Endpoint<JsonBody<NoteInput>, JsonBody<Note>> {
+        Endpoint::new("Create Note", "Create a note", HttpMethod::Post, "/notes", 201).unwrap()
+    }
+    pub fn health() -> Endpoint<NoBody, JsonBody<Health>> {
+        Endpoint::new("Get Health", "Reports health", HttpMethod::Get, "/health", 200).unwrap()
+    }
+    pub fn export() -> Endpoint<NoBody, TextBody> {
+        Endpoint::new("Export", "Export", HttpMethod::Get, "/export", 200).unwrap().with_access(AccessLevel::Protected)
+    }
+}
+"#;
+    const ROUTES: &str = r#"
+use crate::api::controllers::notes::contract::{Bindings, CreateNote, Export, Health};
+pub fn mount(router: ContractRouter<AppState>, auth: &BearerSession) -> Result<ContractRouter<AppState>, String> {
+    Bindings {
+        create_note: CreateNote::bind_authorized(auth.clone(), create_note),
+        health: Health::bind(health),
+        export: Export::bind(export),
+    }
+    .mount(router)
+}
+"#;
+    const ENTITIES: &str = r#"
+#[derive(Debug, ComplianceMetadata)]
+#[compliance(entity = "Note", persisted)]
+pub struct StoredNote {
+    #[compliance(level = "none")]
+    pub id: Uuid,
+    #[compliance(level = "none")]
+    pub email: String,
+    #[compliance(level = "pii", purpose = "note-title-v1")]
+    pub title_ciphertext: ProtectedField,
+}
+#[derive(ComplianceMetadata)]
+#[compliance(entity = "SealedEvent")]
+struct QueueEnvelope {
+    #[compliance(level = "none")]
+    channel: String,
+    #[compliance(level = "phi")]
+    ciphertext: String,
+}
+"#;
+
+    fn workspace(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fl-rust-service-checks-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    fn found(dir: &Path) -> Vec<(String, String)> {
+        let mut findings: Vec<_> = run_local_checks(dir)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.check, f.subject))
+            .collect();
+        findings.sort();
+        findings
+    }
+
+    #[test]
+    fn a_forklaunch_rust_service_is_read_for_routes_and_classifications() {
+        let dir = workspace(
+            "framework",
+            &[
+                ("notes/Cargo.toml", "[package]\nname = \"notes\"\n"),
+                ("notes/lib.rs", "pub mod api;\npub mod capabilities;\n"),
+                ("notes/capabilities/mod.rs", ""),
+                ("notes/api/controllers/notes.rs", CONTROLLER),
+                ("notes/api/routes/notes.rs", ROUTES),
+                ("notes/persistence/entities/stored_note.rs", ENTITIES),
+            ],
+        );
+        let evidence = local_evidence(&dir);
+        assert_eq!(
+            (
+                evidence.routes,
+                evidence.rust_routes,
+                evidence.rust_contract_routes
+            ),
+            (3, 3, 3)
+        );
+        assert_eq!((evidence.entities, evidence.rust_entities), (2, 2));
+        assert_eq!(evidence.projects, 1);
+        assert_eq!(
+            evidence.rust_unbound,
+            vec!["SealedEvent.ciphertext (notes/persistence/entities/stored_note.rs:14)"],
+            "a classified type with no protected binding is undecided, and named"
+        );
+        assert_eq!(
+            found(&dir),
+            vec![
+                (
+                    "possible-misclassification".to_string(),
+                    "Note.email".to_string()
+                ),
+                (
+                    "route-auth-missing".to_string(),
+                    "GET /export (api/controllers/notes.rs:11)".to_string()
+                ),
+            ],
+            "the authenticated route bound with a policy and the public health route pass; \
+             the protected route mounted with the public bind does not"
+        );
+        // Health data in a Rust entity counts as health data for the app.
+        let texting = workspace(
+            "phi",
+            &[
+                ("notes/persistence/entities/stored_note.rs", ENTITIES),
+                (
+                    "web/notify.ts",
+                    "await sms.send({ to, body: `Result: ${record.result.deanon}` });",
+                ),
+            ],
+        );
+        let sms = run_local_checks(&texting)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.check == "sms-protected-data")
+            .expect("the TypeScript check still runs");
+        assert!(
+            sms.message.starts_with("health data (phi)"),
+            "{}",
+            sms.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&texting);
+    }
+
+    #[test]
+    fn raw_axum_routes_are_outside_the_framework_and_broken_files_are_reported() {
+        let dir = workspace(
+            "axum",
+            &[
+                (
+                    "backend/api/src/main.rs",
+                    "fn app() -> Router { Router::new().route(\"/api/healthz\", get(health)).route(\"/api/users\", get(list).post(create)) }",
+                ),
+                (
+                    "backend/api/src/broken.rs",
+                    "fn app() -> Router { Router::new().route(\"/x\", ",
+                ),
+                (
+                    "backend/api/src/wrapped.rs",
+                    "fn plan() -> RouteContract { secure(RouteContract::put(\"Plan\", \"Plan\", \"/plan\")) }",
+                ),
+            ],
+        );
+        let evidence = local_evidence(&dir);
+        assert_eq!(
+            (
+                evidence.routes,
+                evidence.rust_routes,
+                evidence.rust_contract_routes
+            ),
+            (3, 3, 0)
+        );
+        assert_eq!((evidence.entities, evidence.projects), (0, 0));
+        assert_eq!(
+            found(&dir),
+            vec![
+                (
+                    "route-outside-framework".to_string(),
+                    "GET /api/healthz (api/src/main.rs:1)".to_string()
+                ),
+                (
+                    "route-outside-framework".to_string(),
+                    "GET /api/users (api/src/main.rs:1)".to_string()
+                ),
+                (
+                    "route-outside-framework".to_string(),
+                    "POST /api/users (api/src/main.rs:1)".to_string()
+                ),
+                (
+                    "route-scan-incomplete".to_string(),
+                    "api/src/broken.rs".to_string()
+                ),
+                (
+                    "route-scan-incomplete".to_string(),
+                    "api/src/wrapped.rs".to_string()
+                ),
+            ]
+        );
+        let undecided = run_local_checks(&dir)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.subject == "api/src/wrapped.rs")
+            .unwrap();
+        assert!(
+            undecided
+                .message
+                .contains("PUT /plan (api/src/wrapped.rs:1)")
+                && undecided.message.contains("could not decide"),
+            "{}",
+            undecided.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_typescript_workspace_counts_no_rust_evidence() {
+        let dir = workspace(
+            "typescript",
+            &[
+                ("svc/registrations.ts", ""),
+                (
+                    "svc/api/controllers/a.controller.ts",
+                    "export const a = handlers.get(schemaValidator, '/a', { name: 'A', access: 'public', responses: {} }, async () => {});",
+                ),
+            ],
+        );
+        let evidence = local_evidence(&dir);
+        assert_eq!(
+            evidence,
+            LocalEvidence {
+                routes: 1,
+                projects: 1,
+                ..LocalEvidence::default()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unverified_stripe_webhook_is_found_in_rust_sources() {
+        let handler = "async fn stripe(headers: HeaderMap, body: Bytes) -> Response { let signature = headers.get(\"stripe-signature\"); apply(body).await }";
+        let unverified = workspace("stripe-unverified", &[("billing/api/webhook.rs", handler)]);
+        assert!(
+            found(&unverified)
+                .iter()
+                .any(|(check, _)| check == "stripe-webhook-unverified")
+        );
+        let verified = workspace(
+            "stripe-verified",
+            &[
+                ("billing/api/webhook.rs", handler),
+                (
+                    "billing/api/state.rs",
+                    "struct Backend { webhook: Option<StripeWebhookVerifier> }",
+                ),
+            ],
+        );
+        assert!(
+            found(&verified)
+                .iter()
+                .all(|(check, _)| check != "stripe-webhook-unverified")
+        );
+        assert!(!rust_stripe_webhook_unverified("fn health() {}"));
+        let _ = std::fs::remove_dir_all(&unverified);
+        let _ = std::fs::remove_dir_all(&verified);
+    }
+}
+
+#[cfg(test)]
+mod tenant_entrypoint_tests {
+    use super::*;
+
+    /// A module with a persistence directory, the given container files and
+    /// project files, and the tenant-isolation findings it yields (subject:
+    /// entrypoint).
+    fn tenant_findings(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("fl-tenant-entry-{name}"));
+        let proj = dir.join("svc");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(proj.join("persistence")).unwrap();
+        for (path, text) in files {
+            let path = proj.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut found: Vec<String> = run_local_checks(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.check == "tenant-isolation-wiring")
+            .map(|f| f.subject)
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        found.dedup();
+        found
+    }
+
+    const REGISTRATIONS: &str = "
+const runtimeDependencies = environmentConfig.chain({
+  Orm: {
+    lifetime: Lifetime.Singleton,
+    type: MikroORM,
+    factory: () => new MikroORM(mikroOrmOptionsConfig)
+  },
+  EntityMgr: {
+    lifetime: Lifetime.Scoped,
+    type: EntityManager,
+    factory: ({ Orm }, context) => Orm.em.fork(context?.entityManagerOptions)
+  },
+  OtelCollector: {
+    lifetime: Lifetime.Singleton,
+    type: OpenTelemetryCollector,
+    factory: ({ OTEL_SERVICE_NAME }) => new OpenTelemetryCollector(OTEL_SERVICE_NAME)
+  },
+  BuildReporter: {
+    lifetime: Lifetime.Singleton,
+    type: BuildReporter,
+    factory: ({ SERVICE_URL, HMAC_SECRET_KEY, OtelCollector }) =>
+      new BuildReporter(SERVICE_URL, HMAC_SECRET_KEY, OtelCollector)
+  },
+  ReportRepository: {
+    lifetime: Lifetime.Scoped,
+    type: ReportRepository,
+    factory: ({ EntityMgr }) => new ReportRepository(EntityMgr)
+  },
+  ReportService: {
+    lifetime: Lifetime.Scoped,
+    type: ReportService,
+    factory: ({ ReportRepository, OtelCollector }) => new ReportService(ReportRepository, OtelCollector)
+  },
+  WorkerConsumer: {
+    lifetime: Lifetime.Scoped,
+    type: function_([], type<DatabaseWorkerConsumer>()),
+    factory: ({ EntityMgr, WorkerOptions }) => (process, fail) =>
+      new DatabaseWorkerConsumer(EventRecord, EntityMgr, WorkerOptions, process, fail)
+  }
+});";
+
+    const GATED_SERVER: &str = "import { ci, tokens } from './bootstrapper';\nconst orm = ci.resolve(tokens.Orm);\nsetupTenantFilter(orm);\nsetupRls(orm);";
+
+    #[test]
+    fn a_worker_that_calls_the_service_over_http_needs_no_gates() {
+        // The managed-apps shape: the worker resolves HTTP reporters only and
+        // imports a local client; the ORM is registered but never resolved.
+        let found = tenant_findings(
+            "http-worker",
+            &[
+                ("registrations.ts", REGISTRATIONS),
+                (
+                    "bootstrapper.ts",
+                    "import { createDependencyContainer } from './registrations';\nexport const { ci, tokens } = createDependencyContainer();",
+                ),
+                ("server.ts", GATED_SERVER),
+                (
+                    "worker.ts",
+                    "// tenant isolation (setupTenantFilter) lives in server.ts; this worker never\n// calls ci.resolve(tokens.Orm) or opens mikro-orm.config.\n\
+                     import { ci, tokens } from './bootstrapper';\n\
+                     import type { Sdk } from './sdk';\n\
+                     import type { EntityManager } from '@mikro-orm/core';\n\
+                     import { InternalClient } from './domain/internal.client';\n\
+                     const otel = ci.resolve(tokens.OtelCollector);\n\
+                     const reporter = ci.resolve(tokens.BuildReporter);\n\
+                     const client = new InternalClient(ci.resolve(tokens.SERVICE_URL));",
+                ),
+                (
+                    "domain/internal.client.ts",
+                    "export class InternalClient { constructor(readonly url: string) {} }",
+                ),
+                ("sdk.ts", "const em = ci.resolve(tokens.EntityMgr);"),
+            ],
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_worker_resolving_the_orm_or_a_database_registration_needs_gates() {
+        for (name, worker) in [
+            ("orm", "const orm = ci.resolve(tokens.Orm);"),
+            ("em", "const em = ci.scopedResolver(tokens.EntityMgr)();"),
+            // The generated database worker: the consumer is built from EntityMgr.
+            (
+                "consumer",
+                "await ci.resolve(tokens.WorkerConsumer)(processEvents, processErrors).start();",
+            ),
+            // A service two registrations away from the entity manager.
+            (
+                "service",
+                "const service = ci.resolve(tokens.ReportService);",
+            ),
+            ("mikro-init", "const orm = await MikroORM.init(config);"),
+        ] {
+            let found = tenant_findings(
+                &format!("db-worker-{name}"),
+                &[
+                    ("registrations.ts", REGISTRATIONS),
+                    ("server.ts", GATED_SERVER),
+                    (
+                        "worker.ts",
+                        &format!("import {{ ci, tokens }} from './bootstrapper';\n{worker}"),
+                    ),
+                ],
+            );
+            assert_eq!(found, vec!["worker.ts"], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_worker_opening_the_orm_through_an_imported_module_needs_gates() {
+        // The studio-orchestrator shape: the worker skips the container and a
+        // bootstrap module it imports initializes the module's own ORM config.
+        let files = [
+            ("server.ts", GATED_SERVER),
+            (
+                "worker.ts",
+                "import { openRuntime } from './domain/services/runtime/bootstrap';\nconst runtime = await openRuntime();",
+            ),
+            (
+                "domain/services/runtime/bootstrap.ts",
+                "import { MikroORM } from '@mikro-orm/postgresql';\nimport { helper } from './helper.js';\nexport async function openRuntime() {\n  const { default: database } = await import('../../../mikro-orm.config');\n  return MikroORM.init(database);\n}",
+            ),
+            (
+                "domain/services/runtime/helper.ts",
+                "export const helper = 1;",
+            ),
+        ];
+        assert_eq!(tenant_findings("imported-open", &files), vec!["worker.ts"]);
+
+        let dir = std::env::temp_dir().join("fl-tenant-entry-evidence");
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        assert_eq!(
+            entrypoint_database_access(&dir, &dir.join("worker.ts")).as_deref(),
+            Some("domain/services/runtime/bootstrap.ts: mikro-orm.config")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A worker importing a bootstrap module (through a middle module) that
+    /// opens the ORM with the given body after `MikroORM.init(..)`.
+    fn imported_bootstrap(bootstrap_tail: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("server.ts", GATED_SERVER.to_string()),
+            (
+                "worker.ts",
+                "import { start } from './domain/runtime';\nawait start();".to_string(),
+            ),
+            (
+                "domain/runtime.ts",
+                "import { bootstrap } from './services/bootstrap';\nexport const start = () => bootstrap();".to_string(),
+            ),
+            (
+                "domain/services/bootstrap.ts",
+                format!(
+                    "import {{ MikroORM }} from '@mikro-orm/postgresql';\n\
+                     export async function bootstrap() {{\n\
+                       const {{ default: database }} = await import('../../mikro-orm.config');\n\
+                       const orm = await MikroORM.init(database);\n\
+                       {bootstrap_tail}\n\
+                       return orm;\n\
+                     }}"
+                ),
+            ),
+        ]
+    }
+
+    fn findings_for(name: &str, files: &[(&'static str, String)]) -> Vec<String> {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        tenant_findings(name, &files)
+    }
+
+    #[test]
+    fn gates_in_the_imported_module_that_opens_the_orm_count() {
+        // The studio-orchestrator shape: package-library-bootstrap.ts opens
+        // the ORM and gates it right away; worker.ts never touches it.
+        let found = findings_for(
+            "bootstrap-gated",
+            &imported_bootstrap(
+                "setupTenantFilter(orm, { exempt: [] });\nexcludePlatformTenantFromRowFilter(orm);\nawait setupRls(orm, { schema });",
+            ),
+        );
+        assert!(found.is_empty(), "{found:?}");
+
+        // Gates split between the entrypoint and the opener also count.
+        let mut files = imported_bootstrap("await setupRls(orm, { schema });");
+        files[1].1.push_str("\nsetupTenantFilter(orm);");
+        assert!(findings_for("bootstrap-split", &files).is_empty());
+    }
+
+    #[test]
+    fn an_imported_module_that_opens_the_orm_without_gates_still_fails() {
+        assert_eq!(
+            findings_for("bootstrap-ungated", &imported_bootstrap("")),
+            vec!["worker.ts"]
+        );
+        // Only one gate wired: the other is still reported.
+        let dir = std::env::temp_dir().join("fl-tenant-entry-bootstrap-half");
+        let proj = dir.join("svc");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(proj.join("persistence")).unwrap();
+        for (path, text) in imported_bootstrap("setupTenantFilter(orm);") {
+            std::fs::create_dir_all(proj.join(path).parent().unwrap()).unwrap();
+            std::fs::write(proj.join(path), text).unwrap();
+        }
+        let messages: Vec<String> = run_local_checks(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.check == "tenant-isolation-wiring")
+            .map(|f| f.message)
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].contains("does not call setupRls"),
+            "{messages:?}"
+        );
+        assert!(
+            messages[0].contains("domain/services/bootstrap.ts: mikro-orm.config"),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn gates_only_in_comments_do_not_count() {
+        for (name, tail) in [
+            ("line", "// setupTenantFilter(orm); setupRls(orm);"),
+            (
+                "block",
+                "/* TODO: setupTenantFilter(orm);\n   setupRls(orm); */",
+            ),
+        ] {
+            assert_eq!(
+                findings_for(
+                    &format!("bootstrap-comment-{name}"),
+                    &imported_bootstrap(tail)
+                ),
+                vec!["worker.ts"],
+                "{name}"
+            );
+        }
+        // Same for an entrypoint that opens the ORM itself.
+        let found = tenant_findings(
+            "entry-comment",
+            &[
+                ("registrations.ts", REGISTRATIONS),
+                ("server.ts", GATED_SERVER),
+                (
+                    "worker.ts",
+                    "const orm = ci.resolve(tokens.Orm);\n// setupTenantFilter(orm);\n/* setupRls(orm); */",
+                ),
+            ],
+        );
+        assert_eq!(found, vec!["worker.ts"]);
+    }
+
+    #[test]
+    fn gates_in_a_sibling_import_off_the_opening_chain_do_not_count() {
+        // A module the worker imports that never leads to the ORM is not
+        // where this runtime gates its database.
+        let mut files = imported_bootstrap("");
+        files[1].1 = format!("import './unrelated';\n{}", files[1].1);
+        files.push((
+            "unrelated.ts",
+            "export const x = (orm) => { setupTenantFilter(orm); setupRls(orm); };".to_string(),
+        ));
+        assert_eq!(findings_for("bootstrap-sibling", &files), vec!["worker.ts"]);
+    }
+
+    #[test]
+    fn gated_entrypoints_and_type_only_imports_are_clean() {
+        let found = tenant_findings(
+            "gated",
+            &[
+                ("registrations.ts", REGISTRATIONS),
+                ("server.ts", GATED_SERVER),
+                (
+                    "worker.ts",
+                    "import { ci, tokens } from './bootstrapper';\nimport type { Db } from './db';\nconst orm = ci.resolve(tokens.Orm);\nsetupTenantFilter(orm);\nsetupRls(orm);",
+                ),
+                ("db.ts", "export const orm = await MikroORM.init(config);"),
+            ],
+        );
+        assert!(found.is_empty(), "{found:?}");
+        // A server whose routes reach a database-backed service is still checked.
+        let found = tenant_findings(
+            "ungated-server",
+            &[
+                ("registrations.ts", REGISTRATIONS),
+                (
+                    "server.ts",
+                    "import { reportRouter } from './api/routes/report.routes';\napp.use(reportRouter);",
+                ),
+                (
+                    "api/routes/report.routes.ts",
+                    "export { reportRouter } from '../controllers/report.controller';",
+                ),
+                (
+                    "api/controllers/report.controller.ts",
+                    "const serviceFactory = ci.scopedResolver(tokens.ReportService);",
+                ),
+            ],
+        );
+        assert_eq!(found, vec!["server.ts"]);
+    }
+}
+
+#[cfg(test)]
+mod managed_detection_tests {
+    use super::*;
+
+    const MANAGED_CHECKS: &[&str] = &[
+        "managed-provider-credentials",
+        "email-provider-direct-in-managed",
+        "sms-provider-direct-in-managed",
+        "whatsapp-provider-direct-in-managed",
+        "voice-provider-direct-in-managed",
+    ];
+
+    /// Vendor access every managed check fires on: a Twilio key, SES, a
+    /// Pinpoint SMS client, AWS Social Messaging and Connect.
+    const VENDORS: &str = "import { SESv2Client } from '@aws-sdk/client-sesv2';\n\
+        import { PinpointSMSVoiceV2Client } from '@aws-sdk/client-pinpoint-sms-voice-v2';\n\
+        import { SocialMessagingClient } from '@aws-sdk/client-socialmessaging';\n\
+        import { ConnectClient } from '@aws-sdk/client-connect';\n\
+        const token = getEnvVar('TWILIO_AUTH_TOKEN');\n\
+        const connectInstance = getEnvVar('CONNECT_INSTANCE_ID');\n";
+
+    fn managed_checks(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("fl-managed-detect-{name}"));
+        let proj = dir.join("svc");
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = proj.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut found: Vec<String> = run_local_checks(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.check)
+            .filter(|c| MANAGED_CHECKS.contains(&c.as_str()))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    fn all_managed_checks() -> Vec<String> {
+        let mut all: Vec<String> = MANAGED_CHECKS.iter().map(|c| c.to_string()).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_managed_customer_app_still_triggers_every_managed_check() {
+        // The gateway contract as `forklaunch infra add` writes it.
+        let registrations = "const environmentConfig = configInjector.chain({\n\
+              PLATFORM_GATEWAY_URL: { lifetime: Lifetime.Singleton, type: optional(string), value: getEnvVar('PLATFORM_GATEWAY_URL') ?? undefined },\n\
+              INSTANCE_ID: { lifetime: Lifetime.Singleton, type: optional(string), value: getEnvVar('INSTANCE_ID') ?? undefined },\n\
+              INSTANCE_HMAC_KEY: { lifetime: Lifetime.Singleton, type: optional(string), value: getEnvVar('INSTANCE_HMAC_KEY') ?? undefined }\n\
+            });";
+        assert_eq!(
+            managed_checks(
+                "customer",
+                &[
+                    ("registrations.ts", registrations),
+                    ("domain/vendors.ts", VENDORS)
+                ],
+            ),
+            all_managed_checks()
+        );
+        // A raw environment read is the same signal.
+        assert_eq!(
+            managed_checks(
+                "customer-env",
+                &[(
+                    "domain/vendors.ts",
+                    &format!("const key = process.env.INSTANCE_HMAC_KEY;\n{VENDORS}")
+                )],
+            ),
+            all_managed_checks()
+        );
+        // So is the relay `init relay` installs, which resolves the instance key.
+        assert_eq!(
+            managed_checks(
+                "customer-relay",
+                &[
+                    (
+                        "api/controllers/relay.controller.ts",
+                        "const INSTANCE_HMAC_KEY = ci.resolve(tokens.INSTANCE_HMAC_KEY);"
+                    ),
+                    ("domain/vendors.ts", VENDORS),
+                ],
+            ),
+            all_managed_checks()
+        );
+    }
+
+    #[test]
+    fn the_platform_gateway_that_issues_the_contract_is_not_a_managed_instance() {
+        // The gateway issues the keys, documents them and runs the product
+        // relay; it names the contract but never reads it as its own config.
+        let provisioner = "/** The deploy hands the app PLATFORM_GATEWAY_URL + INSTANCE_ID + INSTANCE_HMAC_KEY. */\n\
+            // getEnvVar('INSTANCE_HMAC_KEY') is what the instance calls.\n\
+            export const GATEWAY_CONTRACT = ['PLATFORM_GATEWAY_URL', 'INSTANCE_ID', 'INSTANCE_HMAC_KEY'] as const;\n\
+            export function instanceEnv(principal: { url: string; hmacKey: string }) {\n\
+              return [\n\
+                { key: 'INSTANCE_HMAC_KEY', value: principal.hmacKey },\n\
+                { key: 'PLATFORM_GATEWAY_URL', value: principal.url }\n\
+              ];\n\
+            }\n\
+            const answer = { PLATFORM_GATEWAY_URL: url, INSTANCE_HMAC_KEY: key };\n\
+            const prompt = `authenticate with the instance's \\`INSTANCE_HMAC_KEY\\`; no provider key`;\n";
+        assert!(
+            managed_checks(
+                "gateway",
+                &[
+                    (
+                        "registrations.ts",
+                        "const HMAC_SECRET_KEY = getEnvVar('HMAC_SECRET_KEY');"
+                    ),
+                    ("domain/provisioner.ts", provisioner),
+                    (
+                        "api/controllers/relay.controller.ts",
+                        "const relay = ci.scopedResolver(tokens.RelayService);"
+                    ),
+                    ("domain/vendors.ts", VENDORS),
+                ],
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn gateway_contract_reads_are_recognized_in_every_form() {
+        let dir = std::env::temp_dir();
+        for read in [
+            "getEnvVar('INSTANCE_HMAC_KEY')",
+            "getEnvVar(\"PLATFORM_GATEWAY_URL\")",
+            "process.env.PLATFORM_GATEWAY_URL",
+            "process.env['INSTANCE_HMAC_KEY']",
+            "Bun.env.INSTANCE_HMAC_KEY",
+            "const { INSTANCE_ID, INSTANCE_HMAC_KEY } = process.env;",
+            "ci.resolve(tokens.PLATFORM_GATEWAY_URL)",
+        ] {
+            assert!(is_managed_instance(&dir, read), "{read}");
+        }
+        for mention in [
+            "// getEnvVar('INSTANCE_HMAC_KEY')",
+            "/* process.env.PLATFORM_GATEWAY_URL */",
+            "{ key: 'INSTANCE_HMAC_KEY', value }",
+            "const names = ['PLATFORM_GATEWAY_URL'];",
+            "getEnvVar('FORKLAUNCH_INSTANCE_HMAC_KEY')",
+            "process.env.MY_INSTANCE_HMAC_KEY",
+        ] {
+            assert!(!is_managed_instance(&dir, mention), "{mention}");
         }
     }
 }

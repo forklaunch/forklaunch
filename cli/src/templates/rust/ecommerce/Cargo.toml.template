@@ -19,4 +19,4 @@ forklaunch-ecommerce-paypal = { path = "../../.forklaunch/blueprint-rs/crates/im
 forklaunch-worker-interface = { path = "../../.forklaunch/blueprint-rs/crates/interfaces/worker-interface" }
 forklaunch-worker-database = { path = "../../.forklaunch/blueprint-rs/crates/implementations/worker/worker-database", features = ["postgres", "runtime", "http-control"] }
 jsonwebtoken = {}
-sqlx = { default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+sqlx = { default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"] }

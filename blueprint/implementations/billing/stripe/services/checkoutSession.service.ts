@@ -11,6 +11,7 @@ import { CheckoutSessionService } from '@forklaunch/interfaces-billing/interface
 import { AnySchemaValidator } from '@forklaunch/validator';
 import { EntityManager } from '@mikro-orm/core';
 import Stripe from 'stripe';
+import { localIdFor, rememberLocalId, stripeErrorReason, withPaymentMethodTypes } from '../utils/providerIds';
 import { CurrencyEnum } from '../domain/enum/currency.enum';
 import { PaymentMethodEnum } from '../domain/enum/paymentMethod.enum';
 import { StripeCheckoutSessionMappers } from '../domain/types/checkoutSession.mapper.types';
@@ -95,18 +96,30 @@ export class StripeCheckoutSessionService<
   ): Promise<Dto['CheckoutSessionMapper']> {
     await this.mappers.CreateCheckoutSessionMapper.validateCreate?.(checkoutSessionDto);
 
-    const session = await this.stripeClient.checkout.sessions.create({
-      ...checkoutSessionDto.stripeFields,
-      mode: 'subscription',
-      payment_method_types: checkoutSessionDto.paymentMethods,
-      currency: checkoutSessionDto.currency as string,
-      success_url: checkoutSessionDto.successRedirectUri,
-      cancel_url: checkoutSessionDto.cancelRedirectUri
-    });
+    let session: Stripe.Checkout.Session;
+    try {
+      session = await this.stripeClient.checkout.sessions.create(
+        withPaymentMethodTypes(
+          {
+            ...checkoutSessionDto.stripeFields,
+            mode: 'subscription',
+            currency: checkoutSessionDto.currency as string,
+            success_url: checkoutSessionDto.successRedirectUri,
+            cancel_url: checkoutSessionDto.cancelRedirectUri
+          } as Stripe.Checkout.SessionCreateParams,
+          checkoutSessionDto.paymentMethods
+        )
+      );
+    } catch (error) {
+      this.openTelemetryCollector.error(
+        `Stripe refused checkout session: ${stripeErrorReason(error)}`
+      );
+      throw error;
+    }
 
     await this.mappers.CreateCheckoutSessionMapper.validateProviderCreate?.(session);
 
-    return await this.baseCheckoutSessionService.createCheckoutSession(
+    const created = await this.baseCheckoutSessionService.createCheckoutSession(
       {
         ...checkoutSessionDto,
         id: session.id,
@@ -117,6 +130,24 @@ export class StripeCheckoutSessionService<
       this.em,
       session,
       ...args
+    );
+    // Stripe events name the session by its cs_ id; the record is keyed by its own
+    await rememberLocalId(this.cache, 'checkout_session', session.id, created.id);
+    return created;
+  }
+
+  /**
+   * The local id of the checkout session Stripe calls `stripeId` (`cs_…`), or
+   * undefined when this service did not create it (or no longer has it).
+   */
+  async localIdFor(stripeId: string): Promise<string | undefined> {
+    return localIdFor(
+      this.cache,
+      'checkout_session',
+      stripeId,
+      this.options?.enableDatabaseBackup
+        ? { em: this.em, entity: this.mappers.CheckoutSessionMapper.entity }
+        : undefined
     );
   }
 

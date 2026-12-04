@@ -1,6 +1,7 @@
 //! Sealed approval continuations: everything needed to resume a run, held by
 //! the client. AES-256-GCM keeps tool results confidential and makes any change
-//! unreadable; nothing is stored on the server, so it works across replicas.
+//! unreadable. The transcript travels in the token; the server keeps only the
+//! id of each decided approval (see `ApprovalStore`), which makes it single-use.
 //!
 //! Token: `base64url(iv[12] || tag[16] || ciphertext)` with key
 //! `SHA-256("forklaunch-agent-continuation:" + HMAC_SECRET_KEY)`, the same
@@ -16,8 +17,12 @@ use sha2::{Digest, Sha256};
 
 /// Largest encoded token.
 pub const MAX_CONTINUATION_BYTES: usize = 256 * 1024;
-/// Lifetime of a token.
+/// Default time a user has to decide on an approval.
 pub const CONTINUATION_TTL_MS: i64 = 15 * 60_000;
+/// Longest configurable approval lifetime.
+pub const MAX_CONTINUATION_TTL_MS: i64 = 24 * 60 * 60_000;
+/// Token format. 2 added `id`, `agent` and `tenantId`; version 1 is refused.
+pub const CONTINUATION_VERSION: u8 = 2;
 const IV: usize = 12;
 const TAG: usize = 16;
 
@@ -35,7 +40,13 @@ pub struct PendingToolCall {
 #[serde(rename_all = "camelCase")]
 pub struct Continuation {
     pub v: u8,
+    /// Random and unique per approval. The approval store records it once decided.
+    pub id: String,
+    /// The agent that issued it; agents sharing a key cannot redeem each other's.
+    pub agent: String,
     pub user_id: String,
+    /// The tenant (organization) it was issued in; `None` when the app has none.
+    pub tenant_id: Option<String>,
     /// Unix milliseconds.
     pub expires_at: i64,
     pub steps: u32,
@@ -52,6 +63,35 @@ pub enum ContinuationError {
     /// The transcript is too long to pause for approval.
     TooLarge,
     Encoding,
+}
+
+/// Who may redeem a continuation. Every given field must match the token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContinuationBinding<'a> {
+    pub user_id: &'a str,
+    pub tenant_id: Option<&'a str>,
+    /// Checked when given.
+    pub agent: Option<&'a str>,
+}
+impl<'a> ContinuationBinding<'a> {
+    /// A user with no tenant, for any agent.
+    #[must_use]
+    pub const fn user(user_id: &'a str) -> Self {
+        Self {
+            user_id,
+            tenant_id: None,
+            agent: None,
+        }
+    }
+}
+
+/// A new random approval id (128 bits, base64url).
+/// # Errors
+/// Fails when the system has no randomness.
+pub fn new_continuation_id() -> Result<String, ContinuationError> {
+    let mut id = [0_u8; 16];
+    getrandom::fill(&mut id).map_err(|_| ContinuationError::Encoding)?;
+    Ok(URL_SAFE_NO_PAD.encode(id))
 }
 
 fn cipher(secret: &str) -> Aes256Gcm {
@@ -89,13 +129,16 @@ pub fn seal_continuation(value: &Continuation, secret: &str) -> Result<String, C
     Ok(token)
 }
 
-/// Opens a token for `user_id` at `now_ms`. Tampered, foreign, expired,
-/// oversized or malformed tokens all yield `None`.
+/// Opens a token for the caller it was issued to at `now_ms`. Tampered,
+/// foreign (another user, tenant or agent), expired, older-version, oversized
+/// or malformed tokens all yield `None`. Opening does NOT consume the token:
+/// single use is enforced by claiming `id` in the approval store before
+/// anything runs.
 #[must_use]
 pub fn open_continuation(
     token: &str,
     secret: &str,
-    user_id: &str,
+    binding: &ContinuationBinding<'_>,
     now_ms: i64,
 ) -> Option<Continuation> {
     if token.len() > MAX_CONTINUATION_BYTES {
@@ -115,7 +158,13 @@ pub fn open_continuation(
         .decrypt(&Nonce::try_from(iv).ok()?, sealed.as_slice())
         .ok()?;
     let value: Continuation = serde_json::from_slice(&plain).ok()?;
-    (value.v == 1 && value.user_id == user_id && value.expires_at >= now_ms).then_some(value)
+    (value.v == CONTINUATION_VERSION
+        && !value.id.is_empty()
+        && value.user_id == binding.user_id
+        && value.tenant_id.as_deref() == binding.tenant_id
+        && binding.agent.is_none_or(|agent| value.agent == agent)
+        && value.expires_at >= now_ms)
+        .then_some(value)
 }
 
 /// Current Unix time in milliseconds.

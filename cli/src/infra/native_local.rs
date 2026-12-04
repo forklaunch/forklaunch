@@ -67,7 +67,7 @@ pub(crate) fn reconcile(
             });
         let adding = desired.contains(&id);
         if adding != present && (adding || replace) {
-            change(matches, root, &manifest, project, wanted, adding)?;
+            change(matches, root, &manifest, project, wanted, adding, None)?;
         }
     }
     Ok(())
@@ -163,6 +163,7 @@ pub(crate) fn change(
     project: &ProjectEntry,
     wanted: Infrastructure,
     adding: bool,
+    existing: Option<&super::local::ExistingBucket>,
 ) -> Result<()> {
     let id = wanted.to_string();
     let (resource, backend, feature, generated) = match wanted {
@@ -217,9 +218,12 @@ pub(crate) fn change(
         .map(|compose| {
             let mut keys = super::capabilities::compose_processes(compose, &project.name);
             keys.extend(
-                [format!("{}-migrate", project.name), format!("{}-seed", project.name)]
-                    .into_iter()
-                    .filter(|job| compose.services.contains_key(job)),
+                [
+                    format!("{}-migrate", project.name),
+                    format!("{}-seed", project.name),
+                ]
+                .into_iter()
+                .filter(|job| compose.services.contains_key(job)),
             );
             keys
         })
@@ -324,6 +328,7 @@ pub(crate) fn change(
         }
         edit.release_env_local(&env)?;
     }
+    let mut manual_compose = None;
     if let Some(compose) = &mut compose {
         anyhow::ensure!(
             !keys.is_empty(),
@@ -447,15 +452,16 @@ pub(crate) fn change(
                 "note: kept ENCRYPTION_KEY in .env, so values already encrypted under it stay readable if a cache or object store is added again"
             );
         }
-        let header: String = compose_text
-            .as_deref()
-            .unwrap_or_default()
-            .split_inclusive('\n')
-            .take_while(|line| line.starts_with('#') || line.trim().is_empty())
-            .collect();
-        let updated = format!("{header}{}", serde_yml::to_string(compose)?);
-        if compose_text.as_deref() != Some(updated.as_str()) {
-            edit.write(compose_path, updated);
+        // A hand-edited file keeps its comments, anchors and layout: the
+        // change goes in line by line, or is printed when it cannot.
+        match super::compose_edit::rewrite(compose_text.as_deref().unwrap_or_default(), compose)? {
+            super::compose_edit::ComposeRewrite::Unchanged => {}
+            super::compose_edit::ComposeRewrite::Edited(updated) => {
+                edit.write(compose_path, updated);
+            }
+            super::compose_edit::ComposeRewrite::Manual { reason, snippet } => {
+                manual_compose = Some(super::local::manual_compose_note(&reason, &snippet));
+            }
         }
     }
     let updated_cargo = if adding {
@@ -471,12 +477,20 @@ pub(crate) fn change(
     let manifest_text = edit.read(&manifest_path)?.context("Manifest is missing")?;
     edit.write(
         manifest_path,
-        in_place::set_manifest_resource(
-            &manifest_text,
-            &project.name,
-            resource,
-            adding.then_some(id.as_str()),
-        )?,
+        match wanted {
+            Infrastructure::S3 => in_place::set_manifest_object_store(
+                &manifest_text,
+                &project.name,
+                adding.then_some(id.as_str()),
+                existing.map(super::local::ExistingBucket::as_declaration),
+            )?,
+            Infrastructure::Redis => in_place::set_manifest_resource(
+                &manifest_text,
+                &project.name,
+                resource,
+                adding.then_some(id.as_str()),
+            )?,
+        },
     );
     if matches.get_flag("dryrun") {
         for (path, writes) in edit.changed_paths() {
@@ -485,6 +499,9 @@ pub(crate) fn change(
                 if writes { "write " } else { "delete" },
                 path.strip_prefix(root).unwrap_or(&path).display()
             );
+        }
+        if let Some(note) = manual_compose {
+            eprint!("{note}");
         }
         return Ok(());
     }
@@ -513,6 +530,22 @@ pub(crate) fn change(
                 .unwrap_or(&source_path)
                 .display()
         );
+    }
+    if let Some(existing) = existing {
+        let scopes = match project.r#type {
+            crate::core::manifest::ProjectType::Worker => vec![
+                format!("{}-service", project.name),
+                format!("{}-worker", project.name),
+            ],
+            _ => vec![project.name.clone()],
+        };
+        print!(
+            "{}",
+            super::local::existing_bucket_report(existing, &scopes)
+        );
+    }
+    if let Some(note) = manual_compose {
+        eprint!("{note}");
     }
     Ok(())
 }
@@ -601,11 +634,18 @@ fn release_backend(
         for (name, volume) in &generated.volumes {
             let mounted = compose.services.values().any(|service| {
                 service.volumes.iter().flatten().any(|mount| {
-                    mount.split_once(':').map_or(mount.as_str(), |(source, _)| source) == name
+                    mount
+                        .split_once(':')
+                        .map_or(mount.as_str(), |(source, _)| source)
+                        == name
                 })
             });
             if !mounted
-                && compose.volumes.get(name).map(serde_json::to_value).transpose()?
+                && compose
+                    .volumes
+                    .get(name)
+                    .map(serde_json::to_value)
+                    .transpose()?
                     == Some(serde_json::to_value(volume)?)
             {
                 compose.volumes.shift_remove(name);
@@ -649,20 +689,30 @@ pub(crate) fn insert_module_export(lib: &mut String, export: &str, name: &str) {
             .and_then(|rest| rest.strip_suffix(';'))
             .map(str::to_owned)
     };
-    let declarations: Vec<(usize, String)> =
-        lines.iter().enumerate().filter_map(|(index, line)| Some((index, module(line)?))).collect();
+    let declarations: Vec<(usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| Some((index, module(line)?)))
+        .collect();
     let attributes_before = |mut index: usize| {
         while index > 0 && lines[index - 1].starts_with("#[") {
             index -= 1;
         }
         index
     };
-    let at = match declarations.iter().find(|(_, existing)| existing.as_str() > name) {
+    let at = match declarations
+        .iter()
+        .find(|(_, existing)| existing.as_str() > name)
+    {
         Some((index, _)) => attributes_before(*index),
         None => match declarations.last() {
             Some((index, _)) => index + 1,
             None => {
-                lib.push_str(if lib.is_empty() || lib.ends_with('\n') { "" } else { "\n" });
+                lib.push_str(if lib.is_empty() || lib.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                });
                 lib.push_str(export);
                 return;
             }
@@ -679,19 +729,22 @@ pub(crate) fn release_deleted_service(root: &Path) -> Result<()> {
     if !compose_path.exists() {
         return Ok(());
     }
-    let manifest: ApplicationManifestData =
-        toml::from_str(&std::fs::read_to_string(root.join(".forklaunch/manifest.toml"))?)?;
+    let manifest: ApplicationManifestData = toml::from_str(&std::fs::read_to_string(
+        root.join(".forklaunch/manifest.toml"),
+    )?)?;
     let text = std::fs::read_to_string(&compose_path)?;
     let mut compose: DockerCompose = serde_yml::from_str(&text)?;
-    let before = serde_yml::to_string(&compose)?;
     let mut edit = CapabilityEdit::new(root, &manifest.app_name, "", root, vec![], vec![]);
     for wanted in [Infrastructure::Redis, Infrastructure::S3] {
         let id = wanted.to_string();
         let remaining = manifest.projects.iter().any(|project| {
-            project.resources.as_ref().is_some_and(|resources| match wanted {
-                Infrastructure::Redis => resources.cache.as_deref() == Some(id.as_str()),
-                Infrastructure::S3 => resources.object_store.as_deref() == Some(id.as_str()),
-            })
+            project
+                .resources
+                .as_ref()
+                .is_some_and(|resources| match wanted {
+                    Infrastructure::Redis => resources.cache.as_deref() == Some(id.as_str()),
+                    Infrastructure::S3 => resources.object_store.as_deref() == Some(id.as_str()),
+                })
         });
         if remaining {
             continue;
@@ -700,7 +753,12 @@ pub(crate) fn release_deleted_service(root: &Path) -> Result<()> {
         let mut environment = IndexMap::new();
         let backend = match wanted {
             Infrastructure::Redis => {
-                add_redis_to_docker_compose(&manifest.app_name, &mut generated, &mut environment, 0)?;
+                add_redis_to_docker_compose(
+                    &manifest.app_name,
+                    &mut generated,
+                    &mut environment,
+                    0,
+                )?;
                 "redis"
             }
             Infrastructure::S3 => {
@@ -710,13 +768,14 @@ pub(crate) fn release_deleted_service(root: &Path) -> Result<()> {
         };
         release_backend(&mut edit, &mut compose, &generated, backend)?;
     }
-    let after = serde_yml::to_string(&compose)?;
-    if after != before {
-        let header: String = text
-            .split_inclusive('\n')
-            .take_while(|line| line.starts_with('#') || line.trim().is_empty())
-            .collect();
-        std::fs::write(compose_path, format!("{header}{after}"))?;
+    match super::compose_edit::rewrite(&text, &compose)? {
+        super::compose_edit::ComposeRewrite::Unchanged => {}
+        super::compose_edit::ComposeRewrite::Edited(updated) => {
+            std::fs::write(compose_path, updated)?;
+        }
+        super::compose_edit::ComposeRewrite::Manual { reason, snippet } => {
+            eprint!("{}", super::local::manual_compose_note(&reason, &snippet));
+        }
     }
     Ok(())
 }

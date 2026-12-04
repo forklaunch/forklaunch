@@ -34,6 +34,9 @@ function transpile(file){
    if(spec==='@forklaunch/common')return load(path.join(root,'framework/common/src/deepCloneWithoutUndefined.ts'));
    if(spec==='@forklaunch/validator')return load(path.join(root,'framework/validator/src/shared/utils/prettyPrintParseErrors.ts'));
    if(spec.startsWith('.'))return load(path.resolve(path.dirname(file),spec+'.ts'));
+   // The official Stripe SDK's CommonJS export is the class itself; sources
+   // import it as a default export.
+   if(spec==='stripe'){const sdk=external(spec);return sdk.default===undefined?{default:sdk}:sdk;}
    return external(spec);
   }};
   // MikroORM tests instanceof Function for lazy enum factories. Its actual
@@ -43,5 +46,5 @@ function transpile(file){
   return exports;
  }
  const statics=load(path.join(root,'framework/validator/src/zod/staticSchemaValidator.ts'));
- return {statics,validator:statics.SchemaValidator(),load,ts};
+ return {statics,validator:statics.SchemaValidator(),load,ts,external};
 }

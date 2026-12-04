@@ -1,4 +1,4 @@
-import { logs } from '@opentelemetry/api-logs';
+import { logs } from '@opentelemetry/api';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger, meta } from '../src/http/telemetry/pinoLogger';
@@ -72,7 +72,7 @@ describe('PinoLogger Error Handling', () => {
 
   describe('OpenTelemetry Error Handling', () => {
     it('should fallback to console logging when OpenTelemetry fails', async () => {
-      const { logs } = await import('@opentelemetry/api-logs');
+      const { logs } = await import('@opentelemetry/api');
       const mockEmit = vi.fn().mockImplementation(() => {
         throw new Error('OpenTelemetry emission failed');
       });

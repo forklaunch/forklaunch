@@ -144,7 +144,28 @@ pub enum AgentEvent {
     },
     Error {
         message: String,
+        /// Machine-readable reason, set on approval failures.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<AgentErrorCode>,
     },
+}
+
+/// Machine-readable reason on approval failures, on `AgentError::code` and on
+/// the stream's `error` event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+// The shared prefix is part of the wire values (`approval_already_used`, ...).
+#[allow(clippy::enum_variant_names)]
+pub enum AgentErrorCode {
+    /// This continuation was already approved or denied (by this or a
+    /// simultaneous request). The tool did not run again.
+    ApprovalAlreadyUsed,
+    /// Expired, changed, or issued to another user, tenant or agent.
+    ApprovalInvalid,
+    /// The agent has no approval store, so tools that need approval are off.
+    ApprovalStoreMissing,
+    /// The store failed; nothing ran.
+    ApprovalStoreUnavailable,
 }
 
 /// The `approval` field of a task result: the `approval_required` event itself.

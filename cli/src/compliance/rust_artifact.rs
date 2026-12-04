@@ -1,5 +1,6 @@
 //! Bounded, manifest-directed consumption of Rust storage classifications.
 //! Parsing declarations never proves runtime encryption, tenant policy or lifecycle.
+use super::audit::{EntityReport, FieldReport};
 use crate::{
     CliCommand,
     core::{
@@ -129,6 +130,57 @@ pub(crate) struct Field {
     classification: String,
     nullable: bool,
 }
+/// The classified fields of every validly declared Rust entity, in the shape
+/// of the field inventory a release carries. TypeScript entities are read from
+/// source; a Rust crate exports its declarations when it compiles, so they are
+/// the only record of what a Rust service stores.
+///
+/// `encrypted` is true when the entity's `ProtectedField` model names the
+/// member. That is a declared binding, the same strength of claim as the
+/// TypeScript scan's "the owning module registers an encryptor".
+pub(crate) fn entity_reports(declarations: &RustDeclarations) -> Vec<EntityReport> {
+    let mut reports = Vec::new();
+    for project in &declarations.projects {
+        if project.status != "valid-declarations" {
+            continue;
+        }
+        let Some(artifact) = &project.declarations else {
+            continue;
+        };
+        for entity in &artifact.entities {
+            let protected: Vec<&str> = match &entity.binding {
+                Some(Binding::ProtectedModel { protected_members }) => protected_members
+                    .iter()
+                    .map(|m| m.member.as_str())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let mut fields: Vec<FieldReport> = entity
+                .fields
+                .iter()
+                .filter(|field| field.classification != "none")
+                .map(|field| {
+                    FieldReport::declared(
+                        field.member.clone(),
+                        field.classification.clone(),
+                        protected.contains(&field.member.as_str()),
+                    )
+                })
+                .collect();
+            if fields.is_empty() {
+                continue;
+            }
+            fields.sort_by(|a, b| a.name().cmp(b.name()));
+            reports.push(EntityReport::declared(
+                entity.entity.clone(),
+                project.project.clone(),
+                fields,
+            ));
+        }
+    }
+    reports
+}
+
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
 }
@@ -357,6 +409,39 @@ mod tests {
         assert!(!json.to_string().contains("\"encrypted\":true"));
     }
     #[test]
+    fn declared_entities_become_field_inventory_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = artifact();
+        value["entities"] = json!([
+            {"entity":"Owner","storage":"owners","kind":"postgres-table",
+             "binding":{"kind":"protected-model","protectedMembers":[{"member":"ssn_ciphertext","purpose":"owner-ssn-v1"}]},
+             "fields":[
+                {"member":"id","column":"id","classification":"none","nullable":false},
+                {"member":"ssn_ciphertext","column":"ssn_ciphertext","classification":"pii","nullable":false},
+                {"member":"email","column":"email","classification":"pii","nullable":false}]},
+            {"entity":"Session","storage":"sessions","kind":"postgres-table",
+             "binding":{"kind":"declarations-only"},
+             "fields":[{"member":"id","column":"id","classification":"none","nullable":false}]}
+        ]);
+        write(dir.path(), &value);
+        let declarations = scan(dir.path(), "src", &[project("notes", "src/notes")]);
+        let json = serde_json::to_value(entity_reports(&declarations)).unwrap();
+        // Only entities with classified fields, only their classified fields,
+        // and `encrypted` only for members the protected model names.
+        assert_eq!(
+            json,
+            json!([{"name":"Owner","module":"notes","fields":[
+                {"name":"email","compliance":"pii","encrypted":false},
+                {"name":"ssn_ciphertext","compliance":"pii","encrypted":true}]}])
+        );
+        // An artifact that failed validation contributes nothing.
+        let mut bad = artifact();
+        bad["runtimeEnforcement"] = json!("certified");
+        write(dir.path(), &bad);
+        let declarations = scan(dir.path(), "src", &[project("notes", "src/notes")]);
+        assert!(entity_reports(&declarations).is_empty());
+    }
+    #[test]
     fn missing_invalid_and_overclaiming_artifacts_remain_visible() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("src/notes")).unwrap();
@@ -408,10 +493,16 @@ mod tests {
         write(dir.path(), &value);
         let report = scan(dir.path(), "src", &[project("notes", "src/notes")]);
         assert_eq!(report.projects[0].status, "valid-declarations");
-        assert_eq!(report.projects[0].encryption_verification, "unknown", "A binding is a declaration, not encryption proof");
+        assert_eq!(
+            report.projects[0].encryption_verification, "unknown",
+            "A binding is a declaration, not encryption proof"
+        );
         value["entities"][0]["binding"] = json!({"kind":"declarations-only"});
         write(dir.path(), &value);
-        assert_eq!(scan(dir.path(), "src", &[project("notes", "src/notes")]).projects[0].status, "valid-declarations");
+        assert_eq!(
+            scan(dir.path(), "src", &[project("notes", "src/notes")]).projects[0].status,
+            "valid-declarations"
+        );
         for binding in [
             json!({"kind":"protected-model","protectedMembers":[{"member":"phone","purpose":"p"}]}),
             json!({"kind":"protected-model","protectedMembers":[]}),
@@ -419,7 +510,10 @@ mod tests {
         ] {
             value["entities"][0]["binding"] = binding;
             write(dir.path(), &value);
-            assert_eq!(scan(dir.path(), "src", &[project("notes", "src/notes")]).projects[0].status, "invalid");
+            assert_eq!(
+                scan(dir.path(), "src", &[project("notes", "src/notes")]).projects[0].status,
+                "invalid"
+            );
         }
     }
     #[test]
@@ -429,12 +523,21 @@ mod tests {
         let legacy = dir.path().join("src/notes").join(LEGACY_ARTIFACT);
         fs::write(&legacy, "stale legacy output").unwrap();
         let row = &scan(dir.path(), "src", &[project("notes", "src/notes")]).projects[0];
-        assert_eq!((row.status, row.artifact.as_str()), ("valid-declarations", "src/notes/.forklaunch/compliance.json"));
+        assert_eq!(
+            (row.status, row.artifact.as_str()),
+            (
+                "valid-declarations",
+                "src/notes/.forklaunch/compliance.json"
+            )
+        );
         fs::remove_file(dir.path().join("src/notes").join(ARTIFACT)).unwrap();
         fs::write(&legacy, artifact().to_string()).unwrap();
         let row = &scan(dir.path(), "src", &[project("notes", "src/notes")]).projects[0];
-        assert_eq!((row.status, row.artifact.as_str()), ("valid-declarations", "src/notes/compliance.json"),
-            "Applications built before the move remain discoverable");
+        assert_eq!(
+            (row.status, row.artifact.as_str()),
+            ("valid-declarations", "src/notes/compliance.json"),
+            "Applications built before the move remain discoverable"
+        );
     }
     #[test]
     fn parser_rejects_oversize_versions_and_path_escape() {

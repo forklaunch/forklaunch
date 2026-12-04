@@ -1,6 +1,6 @@
 ---
 name: compliance
-description: "Compliance: fp property builder, defineComplianceEntity, access levels, audit CLI, encryption, tenant isolation, DPIA."
+description: "Compliance: fp property builder, defineComplianceEntity, access levels, audit CLI, compliance documents (docs CLI), encryption, tenant isolation, DPIA."
 user-invokable: true
 ---
 
@@ -18,6 +18,7 @@ Use when the user asks about:
 - Tenant isolation (MikroORM filters, PostgreSQL RLS)
 - Audit logging
 - The `forklaunch compliance audit` CLI command
+- Compliance documents for audits and security reviews (`forklaunch compliance docs`)
 - Compliance reports in the portal
 - GDPR erasure/export endpoints
 - Data residency enforcement
@@ -288,6 +289,40 @@ leaves old plaintext values in place is not acceptable.
 
 ## Tenant Isolation
 
+### Every row has exactly one tenant
+
+An encrypted column is written under one tenant's key (HKDF of the master key
+and the tenant id) and decrypts only under that key. A WHERE clause on an
+encrypted column is encrypted under the *current* tenant, so a lookup under the
+wrong tenant does not throw — it silently matches nothing. Two consequences:
+
+1. **Every entity has a declared canonical tenant**, and every reader and
+   writer binds it. The three shapes:
+
+   | Row belongs to | Tenant id | Example |
+   |---|---|---|
+   | an organization | the row's `organizationId` (or the party it names) | `Application`, `Subscription` (`partyId`), `OrganizationPaymentStatus` |
+   | a user | the user's id | per-user identity rows |
+   | the platform | `PLATFORM_TENANT_ID` (`'_internal'`, from `@forklaunch-platform/core`) | `Plan`, `Trial`, `PlatformSharedSubstrate`, the Stripe event log |
+
+   Write the table for your module down (billing's is
+   `docs/billing-tenant-keys.md`) and make the migration that moves legacy
+   rows to it (`runReencryptMigration` with a `canonicalTenantFor`).
+
+2. **The empty tenant `''` is not a tenant.** It is what a forgotten binding
+   looks like. Rows written under it are unreadable from anywhere a real tenant
+   is bound, and a manager bound to it cannot open any tenant's rows.
+   `assertTenantId(id, what)` refuses `''` and `undefined`; use it at every
+   boundary where a tenant id arrives from outside. The 2026-09-22 outage
+   (every organization read as the free plan) was one service reading plan rows
+   under an organization's key while they lived under `''`.
+
+**Identifiers are not secrets.** A Stripe id, an internal user id, a foreign
+key: `compliance('none')`. Encrypting an identifier means no row can be found
+by it until its tenant is already known, which is exactly the situation where
+you do not know the tenant yet — and it is why billing's webhook handlers ran
+unbound for a year. Classify what is actually personal or cardholder data.
+
 ### EntityMgr Factory Pattern
 
 Two different things have to be bound before a tenant-scoped read is safe, and
@@ -336,17 +371,80 @@ if (context?.tenantId) {
 return em;
 ```
 
-`forklaunch audit` flags this as `tenant-context-half-wired`. If you are adding
-a guard of your own, assert that any `registrations.ts` containing
-`setFilterParams('tenant'` also contains `wrapEmWithTenantContext` — that one
-check catches the whole class.
+`forklaunch compliance audit` flags this as `tenant-context-half-wired`.
+
+### Locate first, bind second
+
+When all you have is an id, you do not know the tenant yet — and you must not
+hydrate the row to find out, because hydration decrypts. The pattern, from
+`@forklaunch-platform/core`:
+
+```typescript
+import { locatorEm, locateThenBind, assertTenantId } from '@forklaunch-platform/core';
+
+// 1. Locate through plaintext columns only. `fields` keeps MikroORM from
+//    hydrating (and so decrypting) anything else.
+const owner = await locatorEm(emFactory).findOne(
+  InvitationEntity,
+  { id: invitationId },
+  { fields: ['id', 'organizationId'] }
+);
+if (!owner) return null;
+
+// 2. Bind to what the row says, then hydrate.
+const em = emFactory({ context: { tenantId: assertTenantId(owner.organizationId, 'invitation') } });
+const invitation = await em.findOne(InvitationEntity, { id: invitationId });
+```
+
+`locateThenBind(emFactory, what, locate, tenantOf, load)` packages the three
+steps. `locatorEm` is the **only** sanctioned way to get an unbound manager, and
+every read through it passes `fields` naming no encrypted column. A bare
+`emFactory()` anywhere else is a forgotten binding; the audit fails on it.
+
+Billing's `locateSubscription` / `SUBSCRIPTION_LOCATOR_FIELDS` and its webhook
+controller are the worked example: Stripe ids are plaintext, the row is found
+by them, and the manager is bound to the row's party before anything encrypted
+is touched.
+
+### Two tenants need two entity managers
+
+A service that reads an organization's subscription **and** the platform's
+plan cannot do it with one manager: a manager holds exactly one key. And a
+scoped `resolve('EntityMgr', { tenantId })` inside a factory hands back the
+instance the scope already holds — whatever tenant it was bound to — so asking
+twice gets the first one's key both times (that was #867). Give such services
+a per-tenant factory forked from the ORM:
+
+```typescript
+// registrations.ts
+const tenantEmFactoryFrom =
+  (orm: { em: EntityManager }, forkOptions?: ForkOptions): TenantEntityManagerFactory =>
+  (tenantId) =>
+    wrapEmWithTenantContext(orm.em.fork(forkOptions), assertTenantId(tenantId, 'entity manager'));
+
+FeatureFlagService: {
+  lifetime: Lifetime.Scoped,
+  type: FeatureFlagService,
+  factory: ({ Orm, BillingCacheService }, context?: { entityManagerOptions?: ForkOptions }) =>
+    new FeatureFlagService(tenantEmFactoryFrom(Orm, context?.entityManagerOptions), BillingCacheService)
+}
+
+// the service
+private findPlan(productId: string) {
+  return this.emFor(PLATFORM_TENANT_ID).findOne(PlanEntity, { externalId: productId });
+}
+private findActiveSubscription(organizationId: string) {
+  return this.emFor(organizationId).findOne(SubscriptionEntity, { partyId: organizationId, active: true });
+}
+```
 
 ### `fork()` drops the encryption context
 
 `wrapEmWithTenantContext` returns a **proxy**. Forking off it — directly, or via
 `getSuperAdminContext(em)`, which is `em.fork()` with the tenant filter disabled
 — produces a plain EntityManager that no longer carries the tenant, because the
-proxy is what was carrying it.
+proxy is what was carrying it. (`persist(...).flush()` and other fluent chains
+stay bound since core 1.6.6; forks do not.)
 
 ```typescript
 // WRONG: the fork drops the tenant, so encrypted columns decrypt with '' and throw.
@@ -367,57 +465,41 @@ Decide what you actually need:
 
 - **Genuinely cross-tenant encrypted data** — there is no single key that
   decrypts rows belonging to different tenants, so this is not a thing you can
-  do in one query. Either resolve each row's tenant and read it under
-  `withEncryptionContext(thatTenant, …)`, or select around the encrypted
-  columns entirely with `fields: [...]`.
+  do in one query. Locate the rows through plaintext columns (`fields`), group
+  them by tenant, and read each group under its own manager — billing's
+  `listSubscriptions` does exactly this.
 
 **In controllers** — create the tenant-scoped EM via DI context:
 
 ```typescript
 // Authenticated handlers (have req.session)
 const em = emFactory({ context: { tenantId: req.session.organizationId } });
+// Platform-owned rows
+const planEm = emFactory({ context: { tenantId: PLATFORM_TENANT_ID } });
 ```
 
-**In internal HMAC handlers (NO session, but reading encrypted columns)** —
-**DO NOT** call `emFactory()` with no context. There is no JWT, so
-`getCurrentTenantId()` returns `''`, MikroORM's `EncryptedType` decrypts with
-the wrong key, fails _silently_ in the published framework versions, and
-returns the raw `v2:` ciphertext. That ciphertext propagates into ECS task
-definitions, deployment manifests, S3 log objects, etc. — extremely hard to
-diagnose because the failure is invisible at the read site.
+Bind the tenant of the **row being touched**, not the caller's: the admin
+"promote organization" endpoint once bound `req.session.organizationId` for a
+subscription belonging to `req.params.organizationId`, and every promotion by
+an operator of another organization wrote the row under the wrong key.
 
-Always resolve the tenant from an entity ID first, then fork a tenant-scoped
-EM. Use the helpers in `domain/utils/tenant-em.util.ts`:
+**In internal HMAC handlers (NO session)** — there is no JWT, so nothing binds
+a tenant for you. Locate first, bind second, as above; the platform-management
+helpers in `domain/utils/tenant-em.util.ts` (`getApplicationScopedEm`,
+`getDeploymentScopedEm`, …) do this per entity.
 
-```typescript
-import {
-  getApplicationScopedEm,
-  getDeploymentScopedEm,
-  getReleaseScopedEm,
-  getResourceScopedEm
-} from '../../domain/utils/tenant-em.util';
+**Services from another module's tables** — a module's ORM discovers its own
+entities only. Billing cannot `findOne(OrganizationEntity)`; it crashes with
+`Cannot read properties of undefined (reading 'filter')`. Cross-module data
+goes through that module's internal (HMAC) endpoint.
 
-// In an internal handler keyed by application
-const scoped = await getApplicationScopedEm(req.params.id);
-if (!scoped) {
-  res.status(404).send('Application not found');
-  return;
-}
-const { em, application } = scoped;
+### The audit gate
 
-// All subsequent reads/writes via `em` use the correct tenant key
-const envVars = await em.find(EnvironmentVariableEntity, { ... });
-```
-
-The helper does an unscoped lookup just to read the unencrypted FK column
-(`organizationId`), then forks an EM with that as the tenant context. All
-subsequent reads through that EM auto-decrypt encrypted columns correctly,
-and all writes encrypt with the same key (so future reads stay symmetric).
-
-**The only valid uses of `emFactory()` with no context** are operations that:
-
-1. Don't touch entities with encrypted columns (no PII/PCI/PHI), AND
-2. Don't write to a global filter–scoped table without bypassing the filter via `getSuperAdminContext`.
+`forklaunch compliance audit-tenancy` checks all of this statically and runs
+in CI. Rules, manifest settings and the allow comment are under
+[Static Check](#static-check-forklaunch-compliance-audit-tenancy) below. The
+forklaunch-platform repository runs it with `--strict` (warnings fail too),
+on the CLI version it pins.
 
 ### Decrypt-Safe Lookup Pattern
 
@@ -437,24 +519,21 @@ const invitation = await em.findOne(InvitationEntity, { id: invitationId });
 Preferred pattern:
 
 ```typescript
-const rows = (await em.getConnection().execute(
-  `
-    select organization_id as "organizationId"
-    from invitation
-    where id = ?
-    limit 1
-  `,
-  [invitationId]
-)) as Array<{ organizationId: string }>;
-
-const organizationId = rows[0]?.organizationId;
-if (!organizationId) return null;
-
-const scopedEm = emFactory({ context: { tenantId: organizationId } });
-const invitation = await withEncryptionContext(organizationId, () =>
-  scopedEm.findOne(InvitationEntity, { id: invitationId })
+const owner = await locatorEm(emFactory).findOne(
+  InvitationEntity,
+  { id: invitationId },
+  { fields: ['id', 'organizationId'] }
 );
+if (!owner) return null;
+
+const scopedEm = emFactory({
+  context: { tenantId: assertTenantId(owner.organizationId, 'invitation') }
+});
+const invitation = await scopedEm.findOne(InvitationEntity, { id: invitationId });
 ```
+
+(Raw SQL through `em.getConnection().execute` works too and is what the
+sweep migrations use; `fields` is the same idea without leaving the ORM.)
 
 Apply the same rule to `UserEntity`, `OrganizationEntity`, GitHub
 installation-like records, and any other entity that mixes:
@@ -466,6 +545,143 @@ If the read is only needed for authorization or routing, prefer raw FK lookup or
 lookup-hash columns over entity hydration.
 
 If in doubt, scope it.
+
+### Static Check: `forklaunch compliance audit-tenancy`
+
+`forklaunch compliance audit-tenancy` reads the app's production TypeScript
+(not `*.test.ts`/`*.spec.ts`, `__test__/`, `test/`, `tests/`, migrations or
+seeders) and Rust ([Rust services](#rust-services) below), and reports code
+that reaches rows under the wrong tenant. Errors exit 1; warnings exit 1 only
+with `--strict`. Run it in CI.
+
+Encryption-binding rules (fixed severity):
+
+| Rule | Severity | Finds |
+| --- | --- | --- |
+| `empty-tenant` | error | the empty tenant `''` bound on purpose |
+| `unbound-resolve` | error | an entity-manager-backed service resolved with no `tenantId` |
+| `super-admin-read` | warning | `getSuperAdminContext(em)` not re-bound on the same statement |
+| `unbound-fork` | warning | `em.fork()` of a bound manager, not re-wrapped |
+
+Data-access rules (configurable). An entity is tenant-scoped when it declares
+the tenant column (`organizationId`, or the relation `organization`, or what
+`setupTenantFilter(orm, { column })` names), directly or through a spread of a
+shared properties object:
+
+| Rule | Finds |
+| --- | --- |
+| `unbound-orm-access` | a tenant-scoped entity queried or written through `orm.em` or `orm.em.fork()` with no tenant bound (no `wrapEmWithTenantContext`, no `setFilterParams('tenant', { tenantId })`) |
+| `tenant-filter-off` | `filters: false`, `filters: { tenant: false }` (also via a constant or spread) or a `filters` value it cannot read, on a tenant-scoped query; `setFilterParams('tenant', {})`; `addFilter({ name: 'tenant' })`; a query builder on a tenant-scoped entity that neither calls `applyFilters()` nor names the tenant column |
+| `raw-sql` | in a project that declares tenant-scoped entities: `execute`/`raw` on a manager or connection, or `getKysely()`/`getKnex()`, whose statement is not visibly tenant-bound (see below) |
+| `blank-tenant-write` | `create`/`insert`/`upsert` of a tenant-scoped entity with the tenant `''`, `null`/`undefined` (unless the column is `.nullable()`), or with no tenant key at all in a literal object with no spread; `row.organizationId = ''` |
+| `unbound-orm-handoff` | `orm.em` or an unbound `orm.em.fork()` passed to a function or constructor, or returned: the query happens where this check does not follow |
+
+A raw statement is **visibly tenant-bound** when its text is a literal (string,
+template, concatenation, or a constant declared in the project) and it compares
+the tenant column (`organization_id` or `organizationId`) to a bound parameter
+(`= ?`, `= $1`, `= :name`, `= ${…}`, `= any(?)`, `in (?`), or inserts into a
+column list that names it, or touches no table (`select 1`), or names only
+tables of entities that are not tenant-scoped. A builder from `getKysely()` /
+`getKnex()` passes when the same statement has `where('organization_id', …)`.
+
+Severities live in `.forklaunch/manifest.toml`; each is `"error"`, `"warn"` or
+`"off"`, and a rule with no key takes the CLI default (`warn`).
+
+**New apps fail CI on these findings.** `forklaunch init application` writes
+`"error"` for all five data-access rules, and the generated
+`.github/workflows/ci.yml` installs the CLI version the manifest pins
+(`cli_version`, from the `cli-v<version>` GitHub release) and runs
+`forklaunch compliance audit-tenancy` before anything is installed: first in
+the Rust job when the app has Rust, else in the TypeScript job. Any
+code that can reach another organization's rows fails the build unless it
+carries an allow comment with its reason (below):
+
+```toml
+[compliance.tenancy]
+block = true
+unbound-orm-access = "error"
+unbound-orm-handoff = "error"
+tenant-filter-off = "error"
+raw-sql = "error"
+blank-tenant-write = "error"
+```
+
+Blocking is configurable per app, in the manifest (the CLI reads it, so local
+runs and CI agree):
+
+- **One rule:** set it to `"warn"` (printed, does not fail CI) or `"off"` (not
+  reported), e.g. `raw-sql = "warn"`.
+- **The whole check:** set `block = false`. Every error, from every rule
+  including `empty-tenant` and `unbound-resolve`, is reported as a warning
+  and the run exits 0 (unless `--strict`). Per-rule settings stay as written,
+  so setting `block = true` again restores them:
+
+  ```toml
+  [compliance.tenancy]
+  block = false
+  ```
+
+  A missing `block` key means `true`.
+
+Prefer not to lower a rule to make CI pass: fix the query (bind the tenant),
+or, for a deliberate crossing, add the allow comment so the reason is reviewed
+with the code.
+
+Apps created before this have no `[compliance.tenancy]` section, so every
+rule stays at `warn` and their CI gets no audit step. To opt in, add the
+section above; the next `forklaunch sync` adds the step to an unmodified
+`ci.yml` (a customized one is kept, so add the two steps by hand).
+`init application --language rust` writes the same section from this release
+on.
+
+The CI step does not pass `--strict`, so the warning-only rules
+(`super-admin-read`, `unbound-fork`) report without failing. `--strict` still
+turns every warning into a failure.
+
+Not flagged: `getSuperAdminContext(em)` and helpers named for it
+(`*SuperAdmin*`) — the declared cross-tenant path, reported by
+`super-admin-read` instead; migrations, seeders and tests.
+
+A deliberate crossing — a locator read by primary key, a retention sweep, a
+user erasure across organizations — carries a reason on the line above the
+statement:
+
+```typescript
+// forklaunch-tenancy: allow ids are global; reads only whether one is taken
+const taken = await em.count(Encounter, { id }, { filters: false });
+```
+
+To adopt the check on an existing app without fixing everything first,
+`--write-baseline` records today's findings in
+`.forklaunch/tenancy-baseline.json`; only new findings fail from then on.
+
+What it cannot see: a manager whose binding happens in another file (a
+parameter or injected manager is taken to be the request's bound one), a
+statement or `filters` value built at run time somewhere else, and anything
+reached through `any`. It reads syntax, not types.
+
+#### Rust services
+
+A Rust service fences tenants in PostgreSQL: forced row-level security on every
+table with a `tenant_id` column, and `begin_tenant_transaction(&pool, &context)`
+setting `forklaunch.tenant_id` for one transaction. A crate under the modules
+directory is scanned with `syn`, with its `.sql` files; tenant tables are the
+ones those files create with `tenant_id`. Same rule ids, manifest keys, allow
+comment (`//` in Rust, `--` in SQL) and baseline:
+
+| Rule | Finds in Rust |
+| --- | --- |
+| `unbound-orm-access` | a sqlx query (`query`, `query_as`, `query_scalar`, `raw_sql`, the `query!` macros, `executor.execute("…")`) on a tenant table run on the pool, or on `pool.begin()` / `pool.acquire()` |
+| `unbound-orm-handoff` | a `pool.begin()` / `pool.acquire()` transaction or connection passed to another function (sqlx's migrator excepted) |
+| `tenant-filter-off` | SQL that sets `row_security = off` or sets, resets or `set_config`s `forklaunch.tenant_id`; a migration that leaves a tenant table without ENABLE + FORCE row-level security and a `forklaunch.tenant_id` policy (or opens it with another policy), and `BYPASSRLS` |
+| `raw-sql` | a statement on a tenant table with no `tenant_id = $n` (or `$n = tenant_id`, `= ANY($n)`, `= current_setting('forklaunch.tenant_id', …)`); SQL it cannot read (a parameter, a value from another function) in a service that owns tenant tables |
+| `blank-tenant-write` | an `INSERT` into a tenant table without `tenant_id`, or with `''`/`NULL`, or `.bind("")` / `String::new()` in its place; a struct literal with a blank `tenant_id` |
+
+SQL is read through string constants, `let` bindings, `format!` templates,
+literals in every arm of an `if`/`match`, and `AssertSqlSafe(…)`. A
+transaction, connection or `Executor` received as a parameter is taken to be
+bound. `#[cfg(test)]` code, `tests/`, `__test__/`, `benches/`, `examples/` and
+`target/` are skipped.
 
 ### Tenant-Encrypted IAM/Auth Surface Pattern
 
@@ -712,6 +928,43 @@ export const Account = defineComplianceEntity({
 });
 ```
 
+### Counting from another date (`from`)
+
+By default the duration counts from `createdAt`. For data that must be kept
+while it is in use (accounts, second factors, memberships), count from a
+lifecycle date instead with `from`:
+
+```typescript
+export const User = defineComplianceEntity({
+  name: 'User',
+  // Kept while the account is open; deleted 30 days after it is closed.
+  retention: {
+    duration: RetentionDuration.days(30),
+    action: 'delete',
+    from: 'deletedAt'
+  },
+  properties: {
+    ...sqlBaseProperties,
+    email: fp.string().unique().compliance('pii'),
+    deletedAt: fp.datetime().nullable().compliance('none')
+  }
+});
+```
+
+- A row whose `from` date is **null is never due**: open accounts are never
+  deleted or anonymized, however old they are.
+- `from` must name a date property of the entity (a typo is a type error),
+  classified `compliance('none')` (encrypted values can't be compared with a
+  cutoff), and not a relation. These are checked at boot.
+- Close an account by setting `deletedAt` (or your own `closedAt` /
+  `lastActiveAt`); the scheduled retention job removes it once the duration
+  has passed. Deleting the row immediately still works too.
+- `RetentionService` filters on `from IS NOT NULL AND from < now - duration`
+  and processes oldest-`from` first. `createdAt` policies are unchanged.
+- Rust (`framework-rs`): `RetentionPolicy::counting_from::<T>(cutoff, action,
+  "deleted_at")`, same NULL-is-never-due rule; the Postgres adapter selects on
+  that column.
+
 ### Duration Helpers
 
 - `RetentionDuration.years(3)` → `'P3Y'`
@@ -739,7 +992,7 @@ Minimum duration is 1 day. Invalid or sub-day durations are rejected at boot.
 
 ### Audit
 
-Entities with PII but no retention policy are flagged as medium-severity findings in the CLI audit and platform risk scoring.
+Entities with PII but no retention policy are flagged as medium-severity findings in the CLI audit and platform risk scoring. A policy with `from` counts as a declared policy (the audit's JSON reports it as `retention: { duration, action, from }`).
 
 ## CLI Audit Command
 
@@ -785,6 +1038,100 @@ When uploaded, the platform computes:
 - **Findings** (severity: critical/high/medium/low with point values)
 - **PCI Data Flow Diagram** (Mermaid format)
 - **DPIA** (GDPR Data Protection Impact Assessment with data inventory, mitigations, cross-border analysis)
+
+## Compliance Documents (`forklaunch compliance docs`)
+
+The Document Center writes audit documents (SOC 2, HIPAA, ISO 27001, GDPR,
+PCI DSS) from the platform's records of the organization's apps: data-flow and
+data inventory, infrastructure controls and gaps, subprocessors, change log,
+secure development policy, onboarding and offboarding, backup and disaster
+recovery, encryption and key management, logging and monitoring, network
+security, GDPR records of processing, and a privacy facts sheet (the facts a
+privacy policy must state, not the policy itself). Anything the platform
+cannot prove is left as `[Needs input: ...]` for a person to answer. People
+and HR policies (code of conduct, training, acceptable use) are left to the
+organization's compliance tool.
+
+Two kinds of document:
+
+- **Company-wide** (policies, subprocessors): one per organization. `generate`
+  adds a version to it.
+- **Per system** (data flow, infrastructure controls, change log): each copy
+  covers its own set of applications. `generate` makes a new copy; the default
+  scope is the apps that declare a compliance framework.
+
+```bash
+forklaunch compliance docs list [--app <applicationId>] [--json]
+forklaunch compliance docs generate <type> [--apps id1,id2] [--title "Hospital review"] [--json]
+forklaunch compliance docs regenerate <documentId>... [--json]
+forklaunch compliance docs regenerate --all            # every document configuration
+forklaunch compliance docs regenerate <documentId> --apps id1,id2   # change a system copy's scope
+forklaunch compliance docs show <documentId>           # newest markdown to stdout
+forklaunch compliance docs save <documentId> --file doc.md [--base-version N] [--note "..."]
+forklaunch compliance docs download <documentId>... [--approved] [--format md|pdf|both] [-o dir]
+forklaunch compliance docs download --all [--include approved|latest] [--format md|pdf|both] [--app <applicationId>] [-o file.zip]
+forklaunch compliance docs push <documentId>... [--json]   # approved version to Oneleet
+forklaunch compliance docs push --all                     # every approved document
+forklaunch compliance docs delete <documentId>...         # only documents never approved
+```
+
+`push` sends a document's approved version (as a PDF) to the organization's
+Oneleet workspace, attached to each Oneleet control that document type is
+evidence for, or to the evidence library when the workspace has none of them.
+Drafts are refused. Oneleet is connected once in the dashboard (Compliance,
+then Documents) with a service key that has the `WRITE_EVIDENCE` scope; the key
+is stored encrypted and never returned. A 409 means Oneleet is not connected
+or the document has no approved version.
+
+What the documents read from code comes with each release: `release create`
+attaches the field inventory (regulated fields per entity, their service and
+retention rule) and a storage scan (every `TtlCache` / `ObjectStore` write:
+key prefix, TTL, and whether a tenant context encrypts it per tenant). An
+entity with regulated fields and no `retention` is reported as "kept until
+deleted", so declaring `retention: { duration, action }` on the entity is what
+changes the Data Retention Schedule.
+
+Diagrams are ```architecture blocks: JSON with `layout` (`boundaries` for a
+system's data flow, `layers` for a simple stack, `flow` for a process),
+`boundary` (the cloud network's label, boundaries only), `nodes` (`id`, `label`, `kind`: client, gateway, service,
+worker with `parent`, database, cache, objectstore, queue, search, integration,
+step, decision, end; optional `detail`) and `edges` (`from`, `to`, optional
+`label`, and `tone`: `restricted` for health or payment data, `personal` for
+personal data). Service-to-service edges are drawn as API calls. The dashboard
+and the PDFs draw them with the same renderer. Edit the
+JSON, never an image; regenerating rebuilds them from platform records.
+```mermaid blocks also render, for diagrams people add by hand.
+
+Agent workflow for filling in documents (answer once, every document updates):
+
+```bash
+forklaunch compliance docs inputs --json          # every open question: key, question, suggestion, documents asking it
+forklaunch compliance docs answer owner-name-and-role="Ada Diaz, CTO" review-cadence-for-example-every-quarter="Every quarter"
+forklaunch compliance docs answer --file answers.json   # { "key": "answer", ... }; - reads stdin
+```
+
+1. `docs inputs --json`. Each entry has a `key`, the `question`, the documents
+   that ask it, and sometimes a `suggestion` (what the platform already knows,
+   such as the organization's admins). A suggestion is a hint, not an answer.
+2. Answer only from what the user told you or the repository proves (CI
+   workflow files for required checks, branch protection settings, a
+   CODEOWNERS file, IaC for backup retention). Ask the user for the rest in
+   one batch; do not guess people, dates, targets or cadences.
+3. `docs answer key=value ...`. Answers are saved for the organization, written
+   into every document that asks that question (a new version, earlier edits
+   kept), and filled in automatically whenever a document is regenerated.
+   An empty value forgets a saved answer.
+4. For wording changes beyond an answer: `docs show <id> > doc.md`, edit,
+   `docs save <id> --file doc.md --note "what changed"` (409 = someone saved
+   since you read it; show again and re-apply).
+5. Tell the user what is still open. **Do not approve**: approval is a named
+   person's sign-off in the dashboard (Compliance, then Documents), and the CLI
+   has no approve command on purpose.
+
+Never write that an app "is compliant" or "certified"; documents describe
+controls and auditors decide. After infrastructure or integration changes,
+`docs regenerate --all` refreshes every document from current records (new
+versions; earlier ones stay in history).
 
 ## Portal Compliance Page
 
@@ -924,6 +1271,17 @@ data_residency = ["us-east-1", "eu-west-1"]
 ```
 
 Enforced at deploy time by the platform — deployments to unauthorized regions are rejected.
+
+## TLS in Transit (`encryption.tls-in-transit`)
+
+An environment-level compliance control (~$50/month per app environment-region). **Everything below happens only when it is on.** With it off, nothing is provisioned and service-to-service traffic is unchanged.
+
+- **Encryption:** the deploy provisions an AWS Private CA (short-lived-certificate mode) and turns on ECS Service Connect TLS (TLS 1.3) for every service, worker and the app's monitoring task. Certificates rotate every 5 days.
+- **Access:** each component's Service Connect port only admits the components recorded as calling it. That record is built from SDK registrations (`getEnvVar('<TARGET>_URL')` → manifest `usedBy`, or an imported `*SdkClient`). A call through anything else is blocked. See backend-patterns → "Registering the services you call".
+- **App URLs stay `http://<service>:<port>`.** TLS is proxy to proxy; the app never terminates it.
+- **Load balancer → task:** also TLS 1.3 for services behind an HTTPS listener. Their Service Connect proxy takes the container port, and the target group and health checks speak HTTPS. Services behind an HTTP-only listener keep plain HTTP from the load balancer.
+- **Not covered:** extra public ports (`additionalPorts`) and shared-pool (bridge) apps stay inside the private network without TLS. The opt-in `encryption.tls-all-ports` feature adds load balancer → service TLS to a service's extra public ports (websocket, MCP); switching it on replaces those ports' target groups, interrupting connections on them for a few minutes during that one deploy.
+- **BYOC:** the deploy role needs the acm-pca permissions from the current CloudFormation template / Terraform module. An older stack fails fast before anything changes, with instructions to update it.
 
 ## Platform API Endpoints
 

@@ -14,3 +14,6 @@ Cargo.toml
 # Include necessary files for npm package
 !bin/
 !scripts/
+
+# Tests of the npm installer scripts
+scripts/*.test.js

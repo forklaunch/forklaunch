@@ -1,4 +1,8 @@
-import { ResolvedEntity } from '@forklaunch/core/persistence';
+import type {
+  CompliantField,
+  EncryptedComplianceLevel,
+  ResolvedEntity
+} from '@forklaunch/core/persistence';
 import {
   Cart,
   Inventory,
@@ -7,6 +11,22 @@ import {
   Product,
   Variant
 } from '../../persistence/entities';
+
+/**
+ * A customer identifier names a person, so the base entities classify it
+ * pii. The service types accept any classification an app gives it: pii or
+ * phi (queryable or not), or 'none' for apps generated before it was
+ * personal data. The base services never read it; only app mappers do.
+ */
+export type CustomerIdentifier =
+  | string
+  | CompliantField<string, EncryptedComplianceLevel, boolean>
+  | null
+  | undefined;
+
+type WithCustomerIdentifier<Entity> = Omit<Entity, 'customerId'> & {
+  customerId?: CustomerIdentifier;
+};
 
 // product entity types
 export type BaseProductEntities = {
@@ -42,17 +62,23 @@ export type BaseInventoryEntities = {
 };
 
 // cart entity types
+type BaseCartEntity = WithCustomerIdentifier<
+  ResolvedEntity<(typeof Cart)['~entity']>
+>;
 export type BaseCartEntities = {
-  CartMapper: { '~entity': ResolvedEntity<(typeof Cart)['~entity']> };
-  CreateCartMapper: { '~entity': ResolvedEntity<(typeof Cart)['~entity']> };
-  UpdateCartMapper: { '~entity': ResolvedEntity<(typeof Cart)['~entity']> };
+  CartMapper: { '~entity': BaseCartEntity };
+  CreateCartMapper: { '~entity': BaseCartEntity };
+  UpdateCartMapper: { '~entity': BaseCartEntity };
 };
 
 // order entity types
+type BaseOrderEntity = WithCustomerIdentifier<
+  ResolvedEntity<(typeof Order)['~entity']>
+>;
 export type BaseOrderEntities = {
-  OrderMapper: { '~entity': ResolvedEntity<(typeof Order)['~entity']> };
-  CreateOrderMapper: { '~entity': ResolvedEntity<(typeof Order)['~entity']> };
-  UpdateOrderMapper: { '~entity': ResolvedEntity<(typeof Order)['~entity']> };
+  OrderMapper: { '~entity': BaseOrderEntity };
+  CreateOrderMapper: { '~entity': BaseOrderEntity };
+  UpdateOrderMapper: { '~entity': BaseOrderEntity };
 };
 
 // payment entity types

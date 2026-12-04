@@ -11,15 +11,19 @@ repository.workspace = true
 default = []
 redis-client = ["dep:redis"]
 encryption = ["forklaunch-core/encryption", "dep:serde"]
+# A Redis `ApprovalStore` so agent approvals are single-use across replicas.
+agent = ["redis-client", "forklaunch-core/agent", "dep:tokio"]
 
 [dependencies]
-forklaunch-core = { version = "0.2.5", path = "../core" }
+forklaunch-core = { version = "0.5.2", path = "../core" }
 
 redis = { version = "1.7", default-features = false, features = ["tls-rustls", "tls-rustls-webpki-roots"], optional = true }
 serde = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
 
 [dev-dependencies]
 serde_json = "=1.0.151"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [lints]
 workspace = true

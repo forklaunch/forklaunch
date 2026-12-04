@@ -3,13 +3,28 @@ import {spawn} from 'node:child_process';
 import {createHmac} from 'node:crypto';
 import {once} from 'node:events';
 import {STATUS_CODES} from 'node:http';
-import {probeMcp,mcpRpc} from './rust_mcp_probe.mjs';
+import {probeMcp} from './rust_mcp_probe.mjs';
 const textErrors=process.env.FORKLAUNCH_TEST_AUTH_TEXT==='1';
 async function readBody(response){
  if(textErrors&&response.status>=400){assert.equal(response.headers.get('content-type'),'text/plain; charset=utf-8');return response.text();}
  return response.json();
 }
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
+// The MCP endpoint admits only a credential that authenticates for some tool's
+// route, with the routes' own verifier; anything else gets 401 before a tool
+// runs. Returns the tool result, or null when the endpoint refused the call,
+// in which case the route must refuse that credential too.
+async function callTool(base,name,headers,status){
+ const response=await fetch(`${base}/mcp`,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':'2025-11-25',...headers},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{}}}),signal:AbortSignal.timeout(10000)});
+ if(response.status===401){
+  assert.equal(response.headers.get('www-authenticate'),'Bearer');
+  assert.notEqual(status,200,`${name}: endpoint refused a credential the route accepts`);
+  return null;
+ }
+ assert.ok(headers.authorization,`${name}: endpoint admitted a request without a credential`);
+ assert.equal(response.status,200,await response.clone().text());
+ const body=await response.json();assert.ok(!body.error,JSON.stringify(body));return body.result;
+}
 function token(claims){const payload=`${encode({alg:'HS256',typ:'JWT'})}.${encode({sub:'fixture-subject',exp:Math.floor(Date.now()/1000)+300,...claims})}`;return `${payload}.${createHmac('sha256','fixture-only-session-authorization-key').update(payload).digest('base64url')}`;}
 const server=spawn(process.argv[2],[],{env:{...process.env,HOST:'127.0.0.1',PORT:'0',RUST_LOG:'info',MCP_ENABLED:'true',PROTOCOL:'http',VERSION:'v1',DOCS_PATH:'/docs'},stdio:['ignore','pipe','pipe']});
 const exited=once(server,'exit');exited.catch(()=>{});
@@ -17,7 +32,7 @@ let errors='';server.stderr.on('data',chunk=>errors+=chunk);
 const timer=setTimeout(()=>server.kill('SIGKILL'),60000);
 try {
  const base=await new Promise((resolve,reject)=>{let output='';server.stdout.on('data',chunk=>{output+=chunk;const match=output.match(/listening on (http:\/\/[^\s]+)/);if(match)resolve(match[1]);});server.once('exit',()=>reject(Error(errors)));});
- await probeMcp(base,['checkPermissions','checkScope','checkFeatures','checkUnconfigured','checkBasic','checkResource','checkJwtResource','checkHmac','checkSession','checkMissingSessionCallback']);
+ await probeMcp(base,['checkPermissions','checkScope','checkFeatures','checkUnconfigured','checkBasic','checkResource','checkJwtResource','checkHmac','checkSession','checkMissingSessionCallback'],'/mcp',base,`Bearer ${token({})}`);
  const cases=[
   ['permissions',{permissions:['read']},200],['permissions',{roles:['admin']},403],
   ['scope',{scopes:['team']},200],['scope',{scopes:['admin']},403],['scope',{scopes:['team','unknown']},403],
@@ -29,13 +44,13 @@ try {
   const response=await fetch(`${base}/policy/${name}`,{headers:{authorization}});
   assert.equal(response.status,status,`${name} ${JSON.stringify(claims)}`);
   const body=await readBody(response);
-  const result=await mcpRpc(base,'tools/call',{name:`check${name[0].toUpperCase()+name.slice(1)}`,arguments:{}},{authorization});
-  assert.equal(result.isError,status!==200,JSON.stringify(result));
+  const result=await callTool(base,`check${name[0].toUpperCase()+name.slice(1)}`,{authorization},status);
+  if(result)assert.equal(result.isError,status!==200,JSON.stringify(result));
   if(status===200){assert.deepEqual(body,{subject:'fixture-subject'});assert.deepEqual(JSON.parse(result.content[0].text),body);}
  }
  for(const [headers,status] of [[{},401],[{authorization:'Bearer invalid'},403]]) {
   const response=await fetch(`${base}/policy/permissions`,{headers});assert.equal(response.status,status);
-  const result=await mcpRpc(base,'tools/call',{name:'checkPermissions',arguments:{}},headers);assert.equal(result.isError,true);
+  const result=await callTool(base,'checkPermissions',headers,status);if(result)assert.equal(result.isError,true);
  }
  for(const [credential,status,message] of [
   [null,401,'Authorization token required.'],
@@ -48,11 +63,12 @@ try {
   const response=await fetch(`${base}/policy/basic`,{headers});
   assert.equal(response.status,status);
   const body=await readBody(response);
-  const result=await mcpRpc(base,'tools/call',{name:'checkBasic',arguments:{}},headers);
-  assert.equal(result.isError,status!==200);
+  const result=await callTool(base,'checkBasic',headers,status);
+  if(result)assert.equal(result.isError,status!==200);
   if(status===200){assert.deepEqual(body,{subject:'fixture-user'});assert.deepEqual(JSON.parse(result.content[0].text),body);}
   else {
    assert.equal(textErrors ? body : body.message, message);
+   if(!result)continue;
    const prefix=`HTTP ${status} ${STATUS_CODES[status]}: `;
    assert.ok(result.content[0].text.startsWith(prefix));
    const mcpBody=result.content[0].text.slice(prefix.length);
@@ -65,8 +81,8 @@ try {
   const response=await fetch(`${base}/policy/resource`,{headers});
   assert.equal(response.status,status,`resource: ${credential}`);
   const body=await readBody(response);
-  const result=await mcpRpc(base,'tools/call',{name:'checkResource',arguments:{}},headers);
-  assert.equal(result.isError,status!==200);
+  const result=await callTool(base,'checkResource',headers,status);
+  if(result)assert.equal(result.isError,status!==200);
   if(status===200){assert.deepEqual(body,{subject:'resource-user',team:'verified-team'});assert.deepEqual(JSON.parse(result.content[0].text),body);}
  }
  for(const [credential,status] of [[null,401],['bearer invalid',401],['Bearer invalid',403],[`Bearer ${token({roles:['admin'],exp:1})}`,403],[`Bearer ${token({roles:['reader']})}`,403],[`Bearer ${token({roles:['admin']})} ignored`,200]]) {
@@ -75,8 +91,8 @@ try {
   assert.equal(response.status,status,'JWT resource');
   const body=await readBody(response);
   assert.ok(!JSON.stringify(body).includes('private verification details'));
-  const result=await mcpRpc(base,'tools/call',{name:'checkJwtResource',arguments:{}},headers);
-  assert.equal(result.isError,status!==200);
+  const result=await callTool(base,'checkJwtResource',headers,status);
+  if(result)assert.equal(result.isError,status!==200);
   assert.ok(!JSON.stringify(result).includes('private verification details'));
   if(status===200){assert.deepEqual(body,{subject:'fixture-subject',team:'jwt-verified-team'});assert.deepEqual(JSON.parse(result.content[0].text),body);}
  }
@@ -89,8 +105,10 @@ try {
   const headers=credential===null?{}:{authorization:credential};
   const response=await fetch(`${base}/policy/hmac`,{headers});assert.equal(response.status,status,'HMAC verifier');
   const body=await readBody(response);
-  const result=await mcpRpc(base,'tools/call',{name:'checkHmac',arguments:{}},headers);assert.equal(result.isError,status!==200);
-  if(status===200){assert.deepEqual(body,{subject:'trusted-peer'});assert.deepEqual(JSON.parse(result.content[0].text),body);}
+  // An HMAC signature covers one request, so it cannot authenticate the MCP
+  // request: the endpoint refuses it before any tool runs.
+  const result=await callTool(base,'checkHmac',headers,status===200?401:status);assert.equal(result,null);
+  if(status===200)assert.deepEqual(body,{subject:'trusted-peer'});
  }
  const fullSession={scopes:['team'],permissions:['read'],active_subscription:true,features:['reports']};
  for(const [name,claims,status,message] of [
@@ -105,11 +123,13 @@ try {
   const headers={authorization:`Bearer ${token(claims)}`};
   const response=await fetch(`${base}/policy/${name}`,{headers});assert.equal(response.status,status,`ordered ${name}`);
   const body=await readBody(response);
-  const result=await mcpRpc(base,'tools/call',{name:name==='session'?'checkSession':'checkMissingSessionCallback',arguments:{}},headers);
+  const result=await callTool(base,name==='session'?'checkSession':'checkMissingSessionCallback',headers,status);
+  assert.ok(result,`${name}: a verified session reaches the tool`);
   assert.equal(result.isError,status!==200);
   if(status===200){assert.deepEqual(body,{subject:'fixture-subject',team:'ordered-session-team'});assert.deepEqual(JSON.parse(result.content[0].text),body);}
   else {
    assert.equal(textErrors ? body : body.message, message);
+   if(!result)continue;
    const prefix=`HTTP ${status} ${STATUS_CODES[status]}: `;
    assert.ok(result.content[0].text.startsWith(prefix));
    const mcpBody=result.content[0].text.slice(prefix.length);

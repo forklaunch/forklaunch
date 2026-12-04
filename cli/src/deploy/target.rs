@@ -7,10 +7,7 @@
 //! on it, asked "production or development?" and would have created the
 //! environment on that application (Main Street, Sept 2026).
 
-use std::{
-    io::{IsTerminal, Write},
-    process::Command,
-};
+use std::{io::Write, process::Command};
 
 use anyhow::{Result, bail};
 use dialoguer::{Confirm, theme::ColorfulTheme};
@@ -213,7 +210,7 @@ pub(crate) fn confirm_target(
         ),
     }
 
-    let interactive = std::io::stdin().is_terminal();
+    let interactive = crate::core::interactive::is_interactive();
     match gate(
         target,
         local_origin_url().as_deref(),

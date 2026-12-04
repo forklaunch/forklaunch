@@ -44,7 +44,8 @@ impl RetentionStore for PostgresEcommerceStore {
                 RetentionAction::Anonymize => {
                     sqlx::query("INSERT INTO fl_ecommerce.order_retention(tenant_id,order_id,anonymized_at) VALUES($1,$2,$3::text::timestamptz)")
                         .bind(self.tenant.id()).bind(&id).bind(stamp(request.now)).execute(&mut *tx).await.map_err(storage_error)?;
-                    sqlx::query("UPDATE fl_ecommerce.records SET data=jsonb_set(data,'{updatedAt}',to_jsonb($3::text)) WHERE tenant_id=$1 AND kind='order' AND id=$2")
+                    // Clears the classified nullable customer id (absent = none) and its blind index.
+                    sqlx::query("UPDATE fl_ecommerce.records SET data=jsonb_set(data-'customerId'-'customerIdIndex','{updatedAt}',to_jsonb($3::text)) WHERE tenant_id=$1 AND kind='order' AND id=$2")
                         .bind(self.tenant.id()).bind(&id).bind(stamp(request.now)).execute(&mut *tx).await.map_err(storage_error)?;
                 }
             }

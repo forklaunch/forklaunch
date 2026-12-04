@@ -110,7 +110,7 @@ impl Verifier {
                     router.application = true;
                     return Ok(Value::Router(router));
                 }
-                if name == "with_openapi" {
+                if name == "with_openapi" || name == "with_docs" {
                     ensure!(
                         !call
                             .args
@@ -120,8 +120,7 @@ impl Verifier {
                         "Docs metadata touches tracked assembly state"
                     );
                     ensure!(
-                        self.resolver
-                            .routing_method(source, &path.path, "with_openapi")?,
+                        self.resolver.routing_method(source, &path.path, &name)?,
                         "Unresolved framework docs adapter"
                     );
                     return self.expression(
@@ -260,8 +259,11 @@ impl Verifier {
                         );
                         Ok(value)
                     }
-                    // Neither changes which routes are assembled.
-                    (Value::Router(router), "with_state" | "with_cors_origins") => {
+                    // None of these changes which routes are assembled.
+                    (
+                        Value::Router(router),
+                        "with_state" | "with_cors_origins" | "with_mcp_authenticate",
+                    ) => {
                         ensure!(
                             !call
                                 .args

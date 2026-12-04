@@ -87,6 +87,9 @@ impl Cancellation {
 #[derive(Clone)]
 pub struct AgentCaller {
     pub user_id: String,
+    /// The caller's tenant (organization), when the app has tenants. An
+    /// approval can only be decided in the tenant it was issued in.
+    pub tenant_id: Option<String>,
     pub authorization: Option<String>,
     pub cancellation: Cancellation,
 }
@@ -106,9 +109,15 @@ impl AgentCaller {
     pub fn new(user_id: impl Into<String>) -> Self {
         Self {
             user_id: user_id.into(),
+            tenant_id: None,
             authorization: None,
             cancellation: Cancellation::new(),
         }
+    }
+    #[must_use]
+    pub fn with_tenant(mut self, tenant_id: Option<String>) -> Self {
+        self.tenant_id = tenant_id.filter(|tenant| !tenant.is_empty());
+        self
     }
     #[must_use]
     pub fn with_authorization(mut self, authorization: Option<String>) -> Self {

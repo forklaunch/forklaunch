@@ -42,13 +42,7 @@ impl PostgresRetentionStore {
         columns: RetentionColumns,
         audit: Arc<dyn RetentionAudit>,
     ) -> FrameworkResult<Self> {
-        let valid = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 63
-                && s.bytes().enumerate().all(|(i, b)| {
-                    b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
-                })
-        };
+        let valid = valid_identifier;
         let names = [
             &columns.tenant,
             &columns.id,
@@ -78,14 +72,34 @@ impl PostgresRetentionStore {
         })
     }
     fn validate(&self, r: RetentionRequest<'_>) -> FrameworkResult<()> {
+        // A counts-from column is validated as an identifier when the policy is
+        // built; here it must also not be a control column or a field that
+        // anonymization nulls (the row would stop being due mid-run).
+        let counts_from_ok = r.policy.counts_from().is_none_or(|column| {
+            let c = &self.columns;
+            // Interpolated into SQL: re-checked here, not only where the policy was built.
+            valid_identifier(column)
+                && column != c.tenant
+                && column != c.id
+                && column != c.anonymized_at
+                && !self.nullable.contains(&column)
+        });
         if r.policy.entity() != self.entity
             || r.policy.anonymize_fields() != self.nullable
             || r.policy.cutoff() > r.now
             || !(1..=10_000).contains(&r.batch_size)
+            || !counts_from_ok
         {
             return Err(error());
         }
         Ok(())
+    }
+    /// The column the cutoff applies to: the policy's counts-from column, or
+    /// the mapped creation column.
+    fn counted_from<'a>(&'a self, r: RetentionRequest<'a>) -> &'a str {
+        r.policy
+            .counts_from()
+            .unwrap_or(self.columns.created_at.as_str())
     }
     fn predicate(&self, r: RetentionRequest<'_>) -> String {
         let c = &self.columns;
@@ -94,9 +108,12 @@ impl PostgresRetentionStore {
         } else {
             String::new()
         };
+        // `<` is never true for NULL, so a row whose counted-from column is
+        // NULL (an open account under `deleted_at`) is never selected.
         format!(
             "\"{}\"::text=$1 AND \"{}\"<to_timestamp($2){extra}",
-            c.tenant, c.created_at
+            c.tenant,
+            self.counted_from(r)
         )
     }
     async fn transaction(
@@ -138,7 +155,7 @@ impl RetentionStore for PostgresRetentionStore {
             c.id,
             c.table,
             self.predicate(r),
-            c.created_at,
+            self.counted_from(r),
             c.id
         );
         let sql = match r.policy.action() {
@@ -171,6 +188,13 @@ impl RetentionStore for PostgresRetentionStore {
         tx.commit().await.map_err(|_| error())?;
         usize::try_from(changed.rows_affected()).map_err(|_| error())
     }
+}
+fn valid_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
 }
 fn epoch(time: SystemTime) -> FrameworkResult<f64> {
     Ok(time

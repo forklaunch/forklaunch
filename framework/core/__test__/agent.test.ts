@@ -1,13 +1,20 @@
 import { optional, string, SchemaValidator } from '@forklaunch/validator/zod';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AgentError,
   defineAgent,
+  InMemoryApprovalStore,
   localTools,
   mcpServer,
   openContinuation,
+  sealContinuation,
   serviceTools,
   toolFactory,
-  type AgentEvent
+  type AgentDefinition,
+  type AgentEvent,
+  type AgentTool,
+  type ApprovalStore,
+  type Continuation
 } from '../src/agent';
 import type {
   GatewayChatChunk,
@@ -17,8 +24,9 @@ import type {
 } from '../src/http/modelGatewayClient';
 
 const defineTool = toolFactory(SchemaValidator());
-const context = (userId = 'user-1') => ({
+const context = (userId = 'user-1', tenantId?: string) => ({
   userId,
+  tenantId,
   authorization: 'Bearer user-token',
   signal: new AbortController().signal
 });
@@ -31,6 +39,7 @@ type Turn =
 /** Plays scripted model turns and records each request. */
 function scripted(turns: Turn[]) {
   const requests: GatewayChatRequest[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   let index = 0;
   const next = (request: GatewayChatRequest) => {
     requests.push(structuredClone(request));
@@ -47,7 +56,8 @@ function scripted(turns: Turn[]) {
     }),
     chat: {
       completions: {
-        async create(request) {
+        async create(request, options) {
+          signals.push(options?.signal);
           const turn = next(request);
           return {
             id: 'c',
@@ -115,7 +125,7 @@ function scripted(turns: Turn[]) {
       }
     }
   };
-  return { client: () => client, requests };
+  return { client: () => client, requests, signals };
 }
 
 const ran: string[] = [];
@@ -140,7 +150,11 @@ const cancel = defineTool({
   }
 });
 
-const agent = (turns: Turn[], streaming = false) => {
+const agent = (
+  turns: Turn[],
+  streaming = false,
+  overrides: Partial<AgentDefinition> = {}
+) => {
   const model = scripted(turns);
   return {
     model,
@@ -150,8 +164,11 @@ const agent = (turns: Turn[], streaming = false) => {
       model: 'luna',
       sources: [localTools('assistant', [lookup, cancel])],
       continuationSecret: SECRET,
+      // One process, one test: the in-memory store is enough here.
+      approvals: { store: new InMemoryApprovalStore() },
       streaming,
-      client: model.client
+      client: model.client,
+      ...overrides
     })
   };
 };
@@ -199,6 +216,13 @@ describe('agent', () => {
       orderId: 'A1',
       status: 'shipped'
     });
+  });
+
+  it('hands the run signal to a non-streaming model call', async () => {
+    const { agent: a, model } = agent([{ content: 'Done.' }]);
+    const ctx = context();
+    await a.run({ task: 'Anything?' }, ctx);
+    expect(model.signals).toEqual([ctx.signal]);
   });
 
   it('pauses before a tool that changes data and resumes after approval', async () => {
@@ -481,4 +505,415 @@ describe('external MCP servers', () => {
       await server.stop();
     }
   }, 20000);
+});
+
+/**
+ * A cache shared by every copy of the app, with the one method the approval
+ * store uses. Like Redis `SET NX PX`, the claim itself is a single step; the
+ * awaits around it let simultaneous callers interleave.
+ */
+function sharedCache() {
+  const keys = new Map<string, number>();
+  const claims: { key: string; ttlMilliseconds: number }[] = [];
+  return {
+    keys,
+    claims,
+    async putRecordIfAbsent<T>(record: {
+      key: string;
+      value: T;
+      ttlMilliseconds: number;
+    }) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      claims.push({ key: record.key, ttlMilliseconds: record.ttlMilliseconds });
+      const until = keys.get(record.key);
+      const first = until === undefined || until <= Date.now();
+      if (first) keys.set(record.key, Date.now() + record.ttlMilliseconds);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      return first;
+    }
+  };
+}
+
+const cancelTurns = (orderId: string): Turn[] => [
+  { calls: [{ name: 'cancel_order', arguments: { orderId } }] },
+  { content: `Cancelled ${orderId}.` },
+  // Left over on purpose: a replay that got as far as the model would use it.
+  { content: 'A second run answered.' }
+];
+
+describe('approvals are single-use', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('refuses the same approval posted a second time, without running the tool again', async () => {
+    ran.length = 0;
+    const { agent: a, model } = agent(cancelTurns('R1'));
+    const first = await a.run({ task: 'Cancel R1' }, context());
+    const decision = {
+      continuation: first.approval!.continuation,
+      decision: 'approve' as const
+    };
+    const approved = await a.run(decision, context());
+    expect(approved.answer).toBe('Cancelled R1.');
+    expect(ran).toEqual(['cancel:R1']);
+
+    const replay = await a.run(decision, context()).catch((error) => error);
+    expect(replay).toBeInstanceOf(AgentError);
+    expect(replay).toMatchObject({
+      status: 409,
+      code: 'approval_already_used',
+      message: 'This approval was already used. Ask again if you still want it.'
+    });
+    // The stream route reports the same thing as a typed error event.
+    expect(await events(a.stream(decision, context()))).toEqual([
+      {
+        type: 'error',
+        code: 'approval_already_used',
+        message:
+          'This approval was already used. Ask again if you still want it.'
+      }
+    ]);
+    expect(ran).toEqual(['cancel:R1']);
+    expect(model.requests).toHaveLength(2);
+  });
+
+  it('treats a re-encoded copy of the token as the same approval', async () => {
+    ran.length = 0;
+    const { agent: a } = agent(cancelTurns('R2'));
+    const first = await a.run({ task: 'Cancel R2' }, context());
+    const token = first.approval!.continuation;
+    await a.run({ continuation: token, decision: 'approve' }, context());
+    // base64 decoding is lenient, so these strings open to the same bytes.
+    for (const variant of [
+      `${token}=`,
+      ` ${token}`,
+      token.replace(/-/g, '+').replace(/_/g, '/')
+    ])
+      await expect(
+        a.run({ continuation: variant, decision: 'approve' }, context())
+      ).rejects.toMatchObject({ code: 'approval_already_used' });
+    expect(ran).toEqual(['cancel:R2']);
+  });
+
+  it('runs the tool exactly once when the same approval is posted at the same time to several copies', async () => {
+    ran.length = 0;
+    const cache = sharedCache();
+    // Two copies of the app behind a load balancer: separate agents, one cache.
+    const copy = () =>
+      agent(cancelTurns('C1'), false, { approvals: { store: cache } }).agent;
+    const copies = [copy(), copy()];
+    const first = await copies[0]!.run({ task: 'Cancel C1' }, context());
+    const decision = {
+      continuation: first.approval!.continuation,
+      decision: 'approve' as const
+    };
+    const results = await Promise.allSettled(
+      Array.from({ length: 12 }, (_, i) =>
+        copies[i % 2]!.run(decision, context())
+      )
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    for (const result of results)
+      if (result.status === 'rejected')
+        expect(result.reason).toMatchObject({
+          status: 409,
+          code: 'approval_already_used'
+        });
+    expect(ran).toEqual(['cancel:C1']);
+    // One key, namespaced by agent, kept until the token can no longer open.
+    expect(new Set(cache.claims.map((c) => c.key)).size).toBe(1);
+    expect(cache.claims[0]!.key).toMatch(/^agent-approval:assistant:.{22}$/);
+    expect(cache.claims[0]!.ttlMilliseconds).toBeGreaterThan(15 * 60_000);
+  });
+
+  it('consumes the approval on deny: it cannot be approved afterwards', async () => {
+    ran.length = 0;
+    const { agent: a } = agent([
+      { calls: [{ name: 'cancel_order', arguments: { orderId: 'D1' } }] },
+      { content: 'I did not cancel D1.' }
+    ]);
+    const first = await a.run({ task: 'Cancel D1' }, context());
+    const token = first.approval!.continuation;
+    const denied = await a.run(
+      { continuation: token, decision: 'deny' },
+      context()
+    );
+    expect(denied.answer).toBe('I did not cancel D1.');
+    await expect(
+      a.run({ continuation: token, decision: 'approve' }, context())
+    ).rejects.toMatchObject({ status: 409, code: 'approval_already_used' });
+    expect(ran).toEqual([]);
+  });
+
+  it('consumes the approval on approve: it cannot be denied or approved afterwards', async () => {
+    ran.length = 0;
+    const { agent: a } = agent(cancelTurns('D2'));
+    const first = await a.run({ task: 'Cancel D2' }, context());
+    const token = first.approval!.continuation;
+    await a.run({ continuation: token, decision: 'approve' }, context());
+    await expect(
+      a.run({ continuation: token, decision: 'deny' }, context())
+    ).rejects.toMatchObject({ code: 'approval_already_used' });
+    expect(ran).toEqual(['cancel:D2']);
+  });
+
+  it('expires approvals after 15 minutes by default, and after approvals.ttlMs when set', async () => {
+    ran.length = 0;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+    const issue = async (ttlMs?: number) => {
+      const { agent: a } = agent(cancelTurns('E1'), false, {
+        approvals: { store: new InMemoryApprovalStore(), ttlMs }
+      });
+      const first = await a.run({ task: 'Cancel E1' }, context());
+      return { a, token: first.approval!.continuation };
+    };
+    const byDefault = await issue();
+    const short = await issue(60_000);
+    expect(openContinuation(byDefault.token, SECRET, 'user-1')!.expiresAt).toBe(
+      Date.now() + 15 * 60_000
+    );
+
+    vi.setSystemTime(Date.now() + 60_001);
+    await expect(
+      short.a.run({ continuation: short.token, decision: 'approve' }, context())
+    ).rejects.toMatchObject({ status: 400, code: 'approval_invalid' });
+
+    vi.setSystemTime(Date.now() + 14 * 60_000 + 1);
+    await expect(
+      byDefault.a.run(
+        { continuation: byDefault.token, decision: 'approve' },
+        context()
+      )
+    ).rejects.toMatchObject({ status: 400, code: 'approval_invalid' });
+    expect(ran).toEqual([]);
+
+    for (const ttlMs of [0, 999, 24 * 60 * 60_000 + 1, Number.NaN])
+      expect(() => agent([], false, { approvals: { ttlMs } })).toThrow(
+        /approvals.ttlMs/
+      );
+  });
+
+  it('only lets the user, tenant and agent it was issued to redeem an approval', async () => {
+    ran.length = 0;
+    const store = new InMemoryApprovalStore();
+    const { agent: a } = agent(cancelTurns('X1'), false, {
+      approvals: { store }
+    });
+    // Same sealing key and store, different agent name.
+    const { agent: other } = agent(cancelTurns('X1'), false, {
+      name: 'billing',
+      approvals: { store }
+    });
+    const first = await a.run(
+      { task: 'Cancel X1' },
+      context('user-1', 'org-a')
+    );
+    const decision = {
+      continuation: first.approval!.continuation,
+      decision: 'approve' as const
+    };
+    const invalid = { status: 400, code: 'approval_invalid' };
+    // Another signed-in user of the same tenant.
+    await expect(
+      a.run(decision, context('user-2', 'org-a'))
+    ).rejects.toMatchObject(invalid);
+    // The same user signed in to another tenant, or to none.
+    await expect(
+      a.run(decision, context('user-1', 'org-b'))
+    ).rejects.toMatchObject(invalid);
+    await expect(a.run(decision, context('user-1'))).rejects.toMatchObject(
+      invalid
+    );
+    // Another agent that shares HMAC_SECRET_KEY.
+    await expect(
+      other.run(decision, context('user-1', 'org-a'))
+    ).rejects.toMatchObject(invalid);
+    expect(ran).toEqual([]);
+    expect(store.size).toBe(0);
+    // Refused attempts do not use the approval up for its owner.
+    const approved = await a.run(decision, context('user-1', 'org-a'));
+    expect(approved.answer).toBe('Cancelled X1.');
+    expect(ran).toEqual(['cancel:X1']);
+  });
+
+  it('refuses tokens in the version 1 format, which had no id to claim', async () => {
+    ran.length = 0;
+    const { agent: a } = agent(cancelTurns('V1'));
+    const v1 = sealContinuation(
+      {
+        v: 1,
+        userId: 'user-1',
+        expiresAt: Date.now() + 60_000,
+        steps: 1,
+        messages: [],
+        pending: [
+          { id: 'call_1', name: 'cancel_order', arguments: '{"orderId":"V1"}' }
+        ],
+        toolCalls: []
+      } as unknown as Continuation,
+      SECRET
+    );
+    await expect(
+      a.run({ continuation: v1, decision: 'approve' }, context())
+    ).rejects.toMatchObject({ status: 400, code: 'approval_invalid' });
+    expect(ran).toEqual([]);
+  });
+
+  it('runs nothing when the approval store fails', async () => {
+    ran.length = 0;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let down = false;
+    const memory = new InMemoryApprovalStore();
+    const store: ApprovalStore = {
+      claim: async (id, ttlMs) => {
+        if (down) throw new Error('ECONNREFUSED');
+        return memory.claim(id, ttlMs);
+      }
+    };
+    const { agent: a } = agent(cancelTurns('S1'), false, {
+      approvals: { store: () => store }
+    });
+    const first = await a.run({ task: 'Cancel S1' }, context());
+    const decision = {
+      continuation: first.approval!.continuation,
+      decision: 'approve' as const
+    };
+    down = true;
+    await expect(a.run(decision, context())).rejects.toMatchObject({
+      status: 503,
+      code: 'approval_store_unavailable'
+    });
+    expect(ran).toEqual([]);
+    down = false;
+    await a.run(decision, context());
+    expect(ran).toEqual(['cancel:S1']);
+  });
+
+  it('rejects a cache that cannot claim atomically when the agent is defined', () => {
+    const checkThenWrite = {
+      peekRecord: async () => false,
+      putRecord: async () => undefined
+    };
+    expect(() =>
+      agent([], false, { approvals: { store: checkThenWrite as never } })
+    ).toThrow(/putRecordIfAbsent/);
+  });
+
+  it('honours a deny even if the tool was re-annotated read-only in the meantime', async () => {
+    ran.length = 0;
+    let annotations: AgentTool['annotations'] = { destructiveHint: true };
+    const { agent: a } = agent(
+      [
+        { calls: [{ name: 'cancel_order', arguments: { orderId: 'N1' } }] },
+        { content: 'I did not cancel N1.' }
+      ],
+      false,
+      {
+        sources: [
+          {
+            kind: 'local',
+            name: 'assistant',
+            list: async () => [{ ...(cancel as AgentTool), annotations }]
+          }
+        ]
+      }
+    );
+    const first = await a.run({ task: 'Cancel N1' }, context());
+    annotations = { readOnlyHint: true };
+    await a.run(
+      { continuation: first.approval!.continuation, decision: 'deny' },
+      context()
+    );
+    expect(ran).toEqual([]);
+  });
+});
+
+describe('an agent without an approval store', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('still runs read-only tools, never touching a store', async () => {
+    ran.length = 0;
+    const claim = vi.fn(() => true);
+    for (const approvals of [undefined, { store: { claim } }]) {
+      const { agent: a } = agent(
+        [
+          { calls: [{ name: 'lookup_order', arguments: { orderId: 'A1' } }] },
+          { content: 'Order A1 has shipped.' }
+        ],
+        false,
+        { approvals, sources: [localTools('assistant', [lookup])] }
+      );
+      const result = await a.run({ task: 'Where is A1?' }, context());
+      expect(result.answer).toBe('Order A1 has shipped.');
+      expect(result.approval).toBeUndefined();
+    }
+    expect(ran).toEqual(['lookup:A1', 'lookup:A1']);
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it('switches off tools that need approval, says why, and accepts no decision', async () => {
+    ran.length = 0;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { agent: a, model } = agent(
+      [
+        // A model that names the tool anyway gets "Unknown tool", not a run.
+        { calls: [{ name: 'cancel_order', arguments: { orderId: 'Z9' } }] },
+        { content: 'I cannot cancel orders.' }
+      ],
+      false,
+      { approvals: undefined }
+    );
+    const listing = await a.listTools(context());
+    expect(
+      listing.tools.map((t) => [t.name, t.requiresApproval, t.available])
+    ).toEqual([
+      ['cancel_order', true, false],
+      ['lookup_order', false, true]
+    ]);
+    expect(listing.tools[0]!.unavailableReason).toMatch(/approvals\.store/);
+
+    const result = await a.run({ task: 'Cancel Z9' }, context());
+    expect(result.approval).toBeUndefined();
+    expect(result.answer).toBe('I cannot cancel orders.');
+    expect(result.toolCalls).toEqual([
+      { id: expect.any(String), name: 'cancel_order', ok: false }
+    ]);
+    expect(
+      (model.requests[0]!.tools as { function: { name: string } }[]).map(
+        (t) => t.function.name
+      )
+    ).toEqual(['lookup_order']);
+    expect(ran).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toMatch(/cancel_order.*approvals\.store/s);
+
+    // A validly sealed approval (from a copy that has a store) is refused too.
+    const { agent: withStore } = agent(cancelTurns('Z9'));
+    const issued = await withStore.run({ task: 'Cancel Z9' }, context());
+    await expect(
+      a.run(
+        { continuation: issued.approval!.continuation, decision: 'approve' },
+        context()
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'approval_store_missing' });
+    expect(ran).toEqual([]);
+  });
+});
+
+describe('InMemoryApprovalStore', () => {
+  it('claims each id once until it expires, and refuses new claims when full', () => {
+    const store = new InMemoryApprovalStore({ maxEntries: 2 });
+    expect(store.claim('a', 1000, 0)).toBe(true);
+    expect(store.claim('a', 1000, 999)).toBe(false);
+    expect(store.claim('b', 5000, 0)).toBe(true);
+    // Full of unexpired approvals: fail closed rather than forget one.
+    expect(() => store.claim('c', 1000, 500)).toThrow(/full/);
+    expect(store.claim('a', 1000, 500)).toBe(false);
+    // Expired entries make room.
+    expect(store.claim('c', 1000, 1000)).toBe(true);
+    expect(store.claim('a', 1000, 6000)).toBe(true);
+  });
 });

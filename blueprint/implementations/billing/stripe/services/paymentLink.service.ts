@@ -11,6 +11,7 @@ import { PaymentLinkService } from '@forklaunch/interfaces-billing/interfaces';
 import { AnySchemaValidator } from '@forklaunch/validator';
 import { EntityManager } from '@mikro-orm/core';
 import Stripe from 'stripe';
+import { localIdFor, rememberLocalId, stripeErrorReason, withPaymentMethodTypes } from '../utils/providerIds';
 import { CurrencyEnum, PaymentMethodEnum } from '../domain/enum';
 import { StripePaymentLinkMappers } from '../domain/types/paymentLink.mapper.types';
 import {
@@ -130,11 +131,23 @@ export class StripePaymentLinkService<
     await this.mappers.CreatePaymentLinkMapper.validateCreate?.(paymentLinkDto);
 
     validatePaymentLinkCreateFields(paymentLinkDto.stripeFields);
-    const session = await this.stripeClient.paymentLinks.create({
-      ...paymentLinkDto.stripeFields,
-      payment_method_types: paymentLinkDto.paymentMethods,
-      currency: paymentLinkDto.currency as string
-    });
+    let session: Stripe.PaymentLink;
+    try {
+      session = await this.stripeClient.paymentLinks.create(
+        withPaymentMethodTypes(
+          {
+            ...paymentLinkDto.stripeFields,
+            currency: paymentLinkDto.currency as string
+          } as Stripe.PaymentLinkCreateParams,
+          paymentLinkDto.paymentMethods as string[] | undefined
+        )
+      );
+    } catch (error) {
+      this.openTelemetryCollector.error(
+        `Stripe refused payment link: ${stripeErrorReason(error)}`
+      );
+      throw error;
+    }
 
     await this.mappers.CreatePaymentLinkMapper.validateProviderCreate?.(
       session
@@ -157,8 +170,36 @@ export class StripePaymentLinkService<
     );
 
     paymentLink.stripeFields = session;
+    // Stripe events name the link by its plink_ id; the record is keyed by its own
+    await rememberLocalId(this.cache, 'payment_link', session.id, paymentLink.id);
 
     return paymentLink;
+  }
+
+  /**
+   * Remembers that the payment link Stripe calls `stripeId` (`plink_…`) is
+   * stored here under `localId`, for `localIdFor`. Links made through
+   * `createPaymentLink` are remembered already; the webhook calls this for a
+   * link made elsewhere that it stores from `payment_link.created`.
+   */
+  async rememberLocalId(stripeId: string, localId: string): Promise<void> {
+    await rememberLocalId(this.cache, 'payment_link', stripeId, localId);
+  }
+
+  /**
+   * The local id of the payment link Stripe calls `stripeId` (`plink_…`), or
+   * undefined when this service does not hold it: it neither created it nor
+   * stored it from a `payment_link.created` event (or no longer has it).
+   */
+  async localIdFor(stripeId: string): Promise<string | undefined> {
+    return localIdFor(
+      this.cache,
+      'payment_link',
+      stripeId,
+      this.options?.enableDatabaseBackup
+        ? { em: this.em, entity: this.mappers.PaymentLinkMapper.entity }
+        : undefined
+    );
   }
 
   /**

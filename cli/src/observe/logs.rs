@@ -47,7 +47,7 @@ impl CliCommand for LogsCommand {
                 Arg::new("region")
                     .short('r')
                     .long("region")
-                    .help("Cloud region to inspect (for example: us-west-2); defaults to every region the environment is deployed in"),
+                    .help("Cloud region to inspect (for example: us-west-2). Without it, every region the environment runs in is searched"),
             )
             .arg(
                 Arg::new("service")
@@ -79,13 +79,27 @@ impl CliCommand for LogsCommand {
                     .help(
                         "Log source: otel = the app's OpenTelemetry pipeline (structured, filter-rich); \
                          cloudwatch = raw container stdout/stderr captured by the platform (survives \
-                         crashes that happen before the OTel exporter flushes)",
+                         crashes that happen before the OTel exporter flushes). The otel source keeps \
+                         7 days of logs by default",
                     ),
             )
             .arg(
                 Arg::new("since")
                     .long("since")
-                    .help("Return logs newer than this ISO timestamp"),
+                    .conflicts_with("range")
+                    .help(
+                        "Return logs newer than this ISO timestamp (for example: \
+                         2026-11-25T00:00:00Z). Cannot be combined with --range",
+                    ),
+            )
+            .arg(
+                Arg::new("range")
+                    .long("range")
+                    .value_parser(TIME_RANGES)
+                    .help(
+                        "How far back to look: 15m, 1h, 6h, 24h, 7d or 30d. Defaults to 24h \
+                         when --since is not given",
+                    ),
             )
             .arg(
                 Arg::new("limit")
@@ -128,6 +142,10 @@ impl CliCommand for LogsCommand {
             level: matches.get_one::<String>("level").cloned(),
             query: matches.get_one::<String>("query").cloned(),
             since: matches.get_one::<String>("since").cloned(),
+            time_range: resolve_time_range(
+                matches.get_one::<String>("range").map(String::as_str),
+                matches.contains_id("since"),
+            ),
             // The server defaults to the OTel/Loki pipeline; only "cloudwatch"
             // needs to be sent explicitly.
             source: (source == "cloudwatch").then(|| source.to_string()),
@@ -170,8 +188,26 @@ struct LogFilters {
     level: Option<String>,
     query: Option<String>,
     since: Option<String>,
+    /// Lookback window sent as `timeRange`. None only when `--since` is set,
+    /// because the server lets `since` override the window anyway.
+    time_range: Option<String>,
     /// "cloudwatch" to read raw container stdout/stderr; None = OTel/Loki (server default).
     source: Option<String>,
+}
+
+/// Lookback windows the observability API accepts (its timeRangeEnum).
+const TIME_RANGES: [&str; 6] = ["15m", "1h", "6h", "24h", "7d", "30d"];
+
+/// Without a range the server falls back to one hour, which hid most of a
+/// day's logs. Ask for 24 hours unless the caller chose a window or `--since`.
+const DEFAULT_TIME_RANGE: &str = "24h";
+
+fn resolve_time_range(range: Option<&str>, since_given: bool) -> Option<String> {
+    match (range, since_given) {
+        (Some(range), _) => Some(range.to_string()),
+        (None, true) => None,
+        (None, false) => Some(DEFAULT_TIME_RANGE.to_string()),
+    }
 }
 
 // ── HTTP query (no --follow) ──────────────────────────────────────────────────
@@ -193,8 +229,7 @@ fn query_logs(
     Ok(())
 }
 
-fn fetch_logs(application_id: &str, filters: &LogFilters, limit: u32) -> Result<LogsResponse> {
-    let api_url = get_observability_api_url();
+fn build_logs_url(api_url: &str, application_id: &str, filters: &LogFilters, limit: u32) -> String {
     let mut url = format!(
         "{}/applications/{}/logs?environment={}&limit={}&direction=backward",
         api_url,
@@ -213,7 +248,13 @@ fn fetch_logs(application_id: &str, filters: &LogFilters, limit: u32) -> Result<
     push_param("level", &filters.level);
     push_param("q", &filters.query);
     push_param("since", &filters.since);
+    push_param("timeRange", &filters.time_range);
     push_param("source", &filters.source);
+    url
+}
+
+fn fetch_logs(application_id: &str, filters: &LogFilters, limit: u32) -> Result<LogsResponse> {
+    let url = build_logs_url(&get_observability_api_url(), application_id, filters, limit);
 
     let response = get(&url).with_context(|| "Failed to reach observability API")?;
 
@@ -272,12 +313,8 @@ fn stream_logs(
             );
         }
         AuthMode::Hmac { secret_key } => {
-            let auth_header = crate::core::hmac::generate_hmac_auth_header(
-                secret_key,
-                "GET",
-                "/ws",
-                None,
-            )?;
+            let auth_header =
+                crate::core::hmac::generate_hmac_auth_header(secret_key, "GET", "/ws", None)?;
             request.headers_mut().insert(
                 "Authorization",
                 auth_header
@@ -301,16 +338,18 @@ fn stream_logs(
         "level": filters.level,
     });
     socket
-        .send(tungstenite::Message::Text(
-            subscribe_msg.to_string().into(),
-        ))
+        .send(tungstenite::Message::Text(subscribe_msg.to_string().into()))
         .with_context(|| "Failed to send subscribe message")?;
 
     let mut stdout = StandardStream::stdout(ColorChoice::Always);
 
     if !json_output {
         stdout.set_color(ColorSpec::new().set_fg(Some(Color::Cyan)).set_bold(true))?;
-        writeln!(stdout, "Streaming logs for {} ({})…  Ctrl+C to stop", application_id, filters.environment)?;
+        writeln!(
+            stdout,
+            "Streaming logs for {} ({})…  Ctrl+C to stop",
+            application_id, filters.environment
+        )?;
         stdout.reset()?;
         writeln!(stdout)?;
     }
@@ -382,7 +421,11 @@ fn print_logs(logs: &[LogEntry]) -> Result<()> {
         let color = level_color(&level);
 
         stdout.set_color(ColorSpec::new().set_fg(Some(Color::White)))?;
-        let ts_display = entry.timestamp.get(..19).unwrap_or(&entry.timestamp).replace('T', " ");
+        let ts_display = entry
+            .timestamp
+            .get(..19)
+            .unwrap_or(&entry.timestamp)
+            .replace('T', " ");
         write!(stdout, "{} ", ts_display)?;
 
         stdout.set_color(ColorSpec::new().set_fg(Some(color)).set_bold(true))?;
@@ -450,4 +493,86 @@ struct LogsResponse {
     has_more: Option<bool>,
     #[serde(default)]
     next_cursor: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<ArgMatches, clap::Error> {
+        let mut argv = vec!["logs", "-e", "production"];
+        argv.extend_from_slice(args);
+        LogsCommand::new()
+            .command()
+            .version("0.0.0-test")
+            .try_get_matches_from(argv)
+    }
+
+    fn filters(time_range: Option<&str>, since: Option<&str>) -> LogFilters {
+        LogFilters {
+            environment: "production".to_string(),
+            region: None,
+            service: None,
+            deployment_id: None,
+            level: None,
+            query: None,
+            since: since.map(str::to_string),
+            time_range: time_range.map(str::to_string),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn accepts_every_range_the_api_accepts() {
+        for range in TIME_RANGES {
+            let matches = parse(&["--range", range]).expect(range);
+            assert_eq!(matches.get_one::<String>("range").unwrap(), range);
+        }
+    }
+
+    #[test]
+    fn rejects_a_range_the_api_would_refuse() {
+        assert!(parse(&["--range", "2h"]).is_err());
+        assert!(parse(&["--range", "90d"]).is_err());
+    }
+
+    #[test]
+    fn since_and_range_cannot_be_combined() {
+        let err = parse(&["--since", "2026-11-25T00:00:00Z", "--range", "7d"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn defaults_to_24_hours_without_range_or_since() {
+        assert_eq!(resolve_time_range(None, false).as_deref(), Some("24h"));
+    }
+
+    #[test]
+    fn sends_no_range_when_since_is_given() {
+        assert_eq!(resolve_time_range(None, true), None);
+    }
+
+    #[test]
+    fn an_explicit_range_wins() {
+        assert_eq!(resolve_time_range(Some("7d"), false).as_deref(), Some("7d"));
+    }
+
+    #[test]
+    fn the_request_carries_the_time_range() {
+        let url = build_logs_url("https://api", "app-1", &filters(Some("24h"), None), 100);
+        assert!(url.contains("&timeRange=24h"), "{url}");
+        assert!(!url.contains("since="), "{url}");
+    }
+
+    #[test]
+    fn the_request_carries_since_without_a_range() {
+        let url = build_logs_url(
+            "https://api",
+            "app-1",
+            &filters(None, Some("2026-11-25T00:00:00Z")),
+            100,
+        );
+        assert!(url.contains("&since=2026-11-25T00%3A00%3A00Z"), "{url}");
+        assert!(!url.contains("timeRange="), "{url}");
+    }
 }

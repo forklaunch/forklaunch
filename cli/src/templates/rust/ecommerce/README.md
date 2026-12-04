@@ -25,8 +25,10 @@ The native `forklaunch_ecommerce_base::compliance` service provides tenant-bound
 Order export and whole-record erasure hooks. Construct it with an existing store
 and an explicit `OrderSubjectField`: `Id` matches the TypeScript generic walk's
 fallback, while `CustomerId` matches a TypeScript `{ Order: 'customerId' }`
-override. Exported shipping addresses serialize as opaque objects; use their
-`deanon` method with a trusted audit sink for explicit plaintext access. Database
+override. `customerId` is pii: the PostgreSQL store keeps it sealed with a blind
+index for lookups. Exported customer ids and shipping addresses serialize as
+opaque objects; use their `deanon` method with a trusted audit sink for explicit
+plaintext access. Database
 reads and audit inserts commit together; failed audits or decryption roll back
 an erasure. A nonempty `failures` list means the operation is incomplete.
 Unclassified carts, payments and event receipts are not cascaded. These are
@@ -36,8 +38,8 @@ The store implements the framework `RetentionStore` API for explicit
 default retention duration. Resolve the calendar cutoff in trusted application
 configuration and pass the store's tenant to `retention::enforce`. Dry runs count,
 and mutations use bounded oldest-first batches. The configured address is
-non-nullable: an anonymization policy records completion without clearing that
-address, matching TypeScript; a delete policy erases the whole order. Migration
+non-nullable: an anonymization policy clears the customer id and records
+completion without clearing that address, matching TypeScript; a delete policy erases the whole order. Migration
 `5_order_retention.sql` stores tenant-isolated markers that survive ordinary
 order updates and disappear on deletion. Memory development stores use
 `InMemoryEcommerceStore::for_tenant` to bind retention requests. Treat any reported

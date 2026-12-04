@@ -2,6 +2,8 @@
 #[path = "support/bound_subscription_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use forklaunch_billing_base::services::postgres::TrustedSubscriptionPublisher;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::ops::Deref;
@@ -177,7 +179,7 @@ async fn matrix(f: &Harness) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        axum::serve(listener, router.into_router_with_default_mcp().unwrap())
+        axum::serve(listener, hmac_mcp::mount(router))
             .await
             .unwrap();
     });
@@ -363,13 +365,13 @@ async fn uncertain(f: &Harness, client: &reqwest::Client, base: &str) {
 }
 async fn mcp(f: &Harness, client: &reqwest::Client, base: &str) {
     let input = body(f);
-    let result=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"createBoundSubscription","arguments":{"body":input,"headers":{"authorization":sign("POST","/bound-subscriptions",Some(&input),"default")}}}})).send().await.unwrap().json::<Value>().await.unwrap();
+    let result=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign("POST","/bound-subscriptions",Some(&input),"default")).json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"createBoundSubscription","arguments":{"body":input}}})).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(result["result"]["isError"], false, "{result}");
     let path = format!(
         "/bound-subscription-operations/{}",
         input["operationId"].as_str().unwrap()
     );
-    let result=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspectBoundSubscriptionOperation","arguments":{"params":{"operationId":input["operationId"]},"headers":{"authorization":sign("GET",&path,None,"default")}}}})).send().await.unwrap().json::<Value>().await.unwrap();
+    let result=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign("GET",&path,None,"default")).json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspectBoundSubscriptionOperation","arguments":{"params":{"operationId":input["operationId"]}}}})).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(result["result"]["isError"], false, "{result}");
 }
 async fn startup(f: &Harness) {

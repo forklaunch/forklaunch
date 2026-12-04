@@ -85,7 +85,9 @@ pub(crate) fn parse_blocked_components(error_message: &str) -> Vec<BlockedCompon
         };
         // `<type> '<name>'` — the name is quoted, which is what makes this
         // parseable at all; a component name may contain spaces or hyphens.
-        let Some(open) = head.find('\'') else { continue };
+        let Some(open) = head.find('\'') else {
+            continue;
+        };
         let Some(close) = head[open + 1..].find('\'') else {
             continue;
         };
@@ -109,6 +111,73 @@ pub(crate) fn parse_blocked_components(error_message: &str) -> Vec<BlockedCompon
         });
     }
     components
+}
+
+/// Which deploy holds an environment's website, when a deploy was refused for it.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct WebsiteClaimHold {
+    /// The holder's deployment status (`failed`, `deploying`, ...).
+    pub(crate) status: String,
+    #[serde(rename = "deploymentId")]
+    pub(crate) deployment_id: String,
+    /// How far the holder got with the live website: `not-started`,
+    /// `started`, `completed` or `unknown`.
+    pub(crate) phase: Option<String>,
+    /// `held since ...`, `held for ...`, `ended ...` as the platform wrote them.
+    pub(crate) details: Vec<String>,
+    /// What to do next, as the platform worded it.
+    pub(crate) next: Option<String>,
+}
+
+/// Recover the holder from a "Website execution was not admitted" error.
+///
+/// One deploy at a time may work on an environment's website. A deploy that
+/// failed after it started changing the website keeps the environment until a
+/// person reviews it, and every later deploy is refused. The platform names
+/// the holder in one line, which becomes the refused deploy's error:
+///
+///   `environment held by <status> deploy <id> (<detail>, <detail>, website
+///   publication <phase>). Next: <hint>`
+///
+/// Fails closed like `parse_blocked_components`: anything else yields `None`.
+pub(crate) fn parse_website_claim_hold(error_message: &str) -> Option<WebsiteClaimHold> {
+    const MARKER: &str = "environment held by ";
+    let rest = error_message.split_once(MARKER)?.1;
+    let (status, rest) = rest.split_once(" deploy ")?;
+    let (deployment_id, rest) = rest.split_once(" (")?;
+    if status.is_empty() || status.contains(' ') || deployment_id.contains(' ') {
+        return None;
+    }
+    let (inside, after) = rest.split_once(").")?;
+    let mut phase = None;
+    let mut details = Vec::new();
+    for detail in inside.split(", ") {
+        match detail.strip_prefix("website publication ") {
+            Some(value) => phase = Some(value.to_string()),
+            None => details.push(detail.to_string()),
+        }
+    }
+    let next = after
+        .trim()
+        .strip_prefix("Next:")
+        .map(|hint| hint.trim().to_string())
+        .filter(|hint| !hint.is_empty());
+    Some(WebsiteClaimHold {
+        status: status.to_string(),
+        deployment_id: deployment_id.to_string(),
+        phase,
+        details,
+        next,
+    })
+}
+
+fn describe_phase(phase: Option<&str>) -> &'static str {
+    match phase {
+        Some("not-started") => "not started (the live website was not touched)",
+        Some("started") => "started (the live website may be partly switched)",
+        Some("completed") => "completed",
+        _ => "unknown (reported by an older worker)",
+    }
 }
 
 /// The exact commands that unblock a deploy, so an agent does not have to
@@ -190,6 +259,32 @@ pub(crate) fn print_remediation(
     environment: Option<&str>,
     region: Option<&str>,
 ) -> Result<()> {
+    if let Some(hold) = parse_website_claim_hold(error_message) {
+        writeln!(out)?;
+        out.set_color(ColorSpec::new().set_bold(true))?;
+        writeln!(out, "  Website held by:")?;
+        out.reset()?;
+        writeln!(out, "    {} deploy {}", hold.status, hold.deployment_id)?;
+        writeln!(
+            out,
+            "    Publication: {}",
+            describe_phase(hold.phase.as_deref())
+        )?;
+        for detail in &hold.details {
+            writeln!(out, "    {}", detail)?;
+        }
+        if let Some(next) = &hold.next {
+            writeln!(out)?;
+            out.set_color(ColorSpec::new().set_bold(true))?;
+            writeln!(out, "  Next:")?;
+            out.reset()?;
+            for line in wrap_prompt(next, 76) {
+                writeln!(out, "    {}", line)?;
+            }
+        }
+        writeln!(out)?;
+        return Ok(());
+    }
     let blocked = parse_blocked_components(error_message);
     if blocked.is_empty() {
         return Ok(());
@@ -255,7 +350,10 @@ fn print_field(out: &mut StandardStream, label: &str, value: &Option<String>) ->
 /// stack outputs onto `deployment.metadata.outputs` on completion. Surface
 /// them here so a service's URL can be looked up after the fact, not just
 /// during the one foreground `deploy create` run that happened to produce it.
-fn print_service_urls(out: &mut StandardStream, metadata: &Option<serde_json::Value>) -> Result<()> {
+fn print_service_urls(
+    out: &mut StandardStream,
+    metadata: &Option<serde_json::Value>,
+) -> Result<()> {
     let Some(outputs) = metadata.as_ref().and_then(|m| m.get("outputs")) else {
         return Ok(());
     };
@@ -347,11 +445,7 @@ impl CliCommand for InfoCommand {
         // never miss deployments that fall outside a capped list page.
         let owned: Vec<DeploymentSummary> = match matches.get_one::<String>("deployment") {
             Some(id) => {
-                let url = format!(
-                    "{}/deployments/{}",
-                    get_platform_management_api_url(),
-                    id
-                );
+                let url = format!("{}/deployments/{}", get_platform_management_api_url(), id);
                 let response =
                     http_client::get(&url).with_context(|| ERROR_FAILED_TO_SEND_REQUEST)?;
                 if response.status().as_u16() == 404 {
@@ -416,6 +510,10 @@ impl CliCommand for InfoCommand {
                         .as_deref()
                         .map(parse_blocked_components)
                         .unwrap_or_default();
+                    let website_claim = deployment
+                        .error_message
+                        .as_deref()
+                        .and_then(parse_website_claim_hold);
                     let remediation = remediation_commands(
                         &blocked,
                         deployment.environment.as_deref(),
@@ -433,6 +531,7 @@ impl CliCommand for InfoCommand {
                         "errorMessage": deployment.error_message,
                         "blocked": blocked,
                         "remediation": remediation,
+                        "websiteClaim": website_claim,
                     })
                 })
                 .collect();
@@ -591,6 +690,64 @@ mod tests {
         assert!(commands[0].contains("-r <region>"), "{:?}", commands);
     }
 
+    /// 2026-12-01: deploy e2461fb7 was refused because 8254a6fc held the demo
+    /// environment. This is the line the platform now writes for that case.
+    const REAL_HELD: &str = "Website execution was not admitted: environment held by failed deploy \
+         8254a6fc-0000-4000-8000-000000000000 (held since 2026-12-01T20:19:00.000Z, held for 48m, \
+         ended 2026-12-01T21:05:55.000Z, website publication not-started). Next: the website was \
+         not touched, so an operator can free it now: \
+         src/modules/platform-management/scripts/recover-website-claim.ts release-unpublished \
+         --deployment 8254a6fc-0000-4000-8000-000000000000 --operator <who> --reason <why>.";
+
+    #[test]
+    fn a_website_hold_names_the_holder_its_phase_and_what_to_do() {
+        let hold = parse_website_claim_hold(REAL_HELD).unwrap();
+        assert_eq!(hold.status, "failed");
+        assert_eq!(hold.deployment_id, "8254a6fc-0000-4000-8000-000000000000");
+        assert_eq!(hold.phase.as_deref(), Some("not-started"));
+        assert_eq!(
+            hold.details,
+            vec![
+                "held since 2026-12-01T20:19:00.000Z",
+                "held for 48m",
+                "ended 2026-12-01T21:05:55.000Z"
+            ]
+        );
+        assert!(hold.next.unwrap().contains("release-unpublished"));
+    }
+
+    #[test]
+    fn a_running_holder_without_a_hint_still_parses() {
+        let hold = parse_website_claim_hold(
+            "Website execution was not admitted: environment held by deploying deploy abc \
+             (website publication started).",
+        )
+        .unwrap();
+        assert_eq!(hold.status, "deploying");
+        assert_eq!(hold.phase.as_deref(), Some("started"));
+        assert!(hold.details.is_empty());
+        assert!(hold.next.is_none());
+    }
+
+    /// The old fixed sentence and unrelated failures name no holder.
+    #[test]
+    fn other_failures_yield_no_hold() {
+        assert!(
+            parse_website_claim_hold(
+                "Website execution was not admitted. Preserve its current owner before retrying."
+            )
+            .is_none()
+        );
+        assert!(parse_website_claim_hold(REAL_BLOCKED).is_none());
+        assert!(parse_website_claim_hold("").is_none());
+        assert!(parse_website_claim_hold("environment held by failed deploy x").is_none());
+    }
+
+    #[test]
+    fn a_hold_is_not_also_read_as_missing_configuration() {
+        assert!(parse_blocked_components(REAL_HELD).is_empty());
+    }
+
     #[test]
     fn deployment_summary_deserializes_metadata_outputs() {
         let json = r#"{
@@ -659,6 +816,18 @@ mod render_preview {
             &mut out,
             "Deployment blocked due to missing configuration: worker 'managed-apps-worker' missing keys: TEMPLATE_BUILD_ORG_ID",
             Some("production"),
+            Some("us-west-2"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn render_the_website_hold() {
+        let mut out = StandardStream::stdout(ColorChoice::Never);
+        print_remediation(
+            &mut out,
+            "Website execution was not admitted: environment held by failed deploy 8254a6fc (held since 2026-12-01T20:19:00.000Z, held for 48m, ended 2026-12-01T21:05:55.000Z, website publication started). Next: its website publication had started, so a person reviews the live site first.",
+            Some("demo"),
             Some("us-west-2"),
         )
         .unwrap();

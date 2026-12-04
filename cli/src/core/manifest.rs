@@ -107,6 +107,16 @@ pub(crate) struct ResourceInventory {
     pub(crate) cache: Option<String>,
     pub(crate) queue: Option<String>,
     pub(crate) object_store: Option<String>,
+    /// With `object_store`: the store is this bucket, which already exists
+    /// (`forklaunch infra add <project> object-store --existing-bucket`).
+    /// The platform creates no bucket for it; it grants the project's task
+    /// role access to `object_store_prefixes` of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) object_store_bucket: Option<String>,
+    /// The key prefixes of `object_store_bucket` the project may read and
+    /// write (`--prefix`, at least one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) object_store_prefixes: Option<Vec<String>>,
     pub(crate) redis_partition: Option<u32>,
     /// Platform-held capabilities this project uses through the managed
     /// gateway (payments, email, sms, whatsapp, voice, models), added with
@@ -114,6 +124,12 @@ pub(crate) struct ResourceInventory {
     /// matching platform type, bound to this service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) capabilities: Option<Vec<String>>,
+    /// Call flows this project starts with its `voice` capability
+    /// (`forklaunch infra add <project> voice --flow <name>`): names of files
+    /// in `.forklaunch/voice/`. The release carries each file's content in
+    /// the project's voice resource; the deploy publishes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) voice_flows: Option<Vec<String>>,
 }
 
 /// Top-level keys earlier CLIs wrote into `.forklaunch/manifest.toml` by
@@ -137,7 +153,10 @@ pub(crate) fn strip_retired_manifest_keys(text: &str) -> String {
     let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
         return text.to_string();
     };
-    if !RETIRED_MANIFEST_KEYS.iter().any(|key| doc.contains_key(key)) {
+    if !RETIRED_MANIFEST_KEYS
+        .iter()
+        .any(|key| doc.contains_key(key))
+    {
         return text.to_string();
     }
     // The first key carries the header comment as its decor; hand it on.
@@ -146,7 +165,12 @@ pub(crate) fn strip_retired_manifest_keys(text: &str) -> String {
         .next()
         .map(|(key, _)| key.to_string())
         .filter(|key| RETIRED_MANIFEST_KEYS.contains(&key.as_str()))
-        .and_then(|key| doc.key(&key).and_then(|k| k.leaf_decor().prefix()).and_then(|p| p.as_str()).map(str::to_owned));
+        .and_then(|key| {
+            doc.key(&key)
+                .and_then(|k| k.leaf_decor().prefix())
+                .and_then(|p| p.as_str())
+                .map(str::to_owned)
+        });
     for key in RETIRED_MANIFEST_KEYS {
         doc.remove(key);
     }
@@ -175,14 +199,22 @@ pub(crate) fn preserve_manifest_layout(original: &str, rendered: &str) -> String
     if before == after {
         return original.to_string();
     }
-    let (Ok(source), Ok(mut doc)) = (original.parse::<DocumentMut>(), rendered.parse::<DocumentMut>()) else {
+    let (Ok(source), Ok(mut doc)) = (
+        original.parse::<DocumentMut>(),
+        rendered.parse::<DocumentMut>(),
+    ) else {
         return rendered.to_string();
     };
     fn order(table: &mut Table, source: &Table) {
-        let rank: HashMap<String, usize> =
-            source.iter().enumerate().map(|(i, (key, _))| (key.to_string(), i)).collect();
+        let rank: HashMap<String, usize> = source
+            .iter()
+            .enumerate()
+            .map(|(i, (key, _))| (key.to_string(), i))
+            .collect();
         table.sort_values_by(|a, _, b, _| {
-            rank.get(a.get()).unwrap_or(&usize::MAX).cmp(rank.get(b.get()).unwrap_or(&usize::MAX))
+            rank.get(a.get())
+                .unwrap_or(&usize::MAX)
+                .cmp(rank.get(b.get()).unwrap_or(&usize::MAX))
         });
         for (key, item) in table.iter_mut() {
             match (item, source.get(key.get())) {
@@ -193,7 +225,9 @@ pub(crate) fn preserve_manifest_layout(original: &str, rendered: &str) -> String
                         let name = inner.get("name").and_then(Item::as_str).map(str::to_owned);
                         let matched = name
                             .and_then(|name| {
-                                sources.iter().find(|t| t.get("name").and_then(Item::as_str) == Some(name.as_str()))
+                                sources.iter().find(|t| {
+                                    t.get("name").and_then(Item::as_str) == Some(name.as_str())
+                                })
                             })
                             .or_else(|| sources.get(i));
                         if let Some(source) = matched {
@@ -228,7 +262,12 @@ pub(crate) fn preserve_manifest_layout(original: &str, rendered: &str) -> String
     // the original had it, whichever key comes first after sorting.
     fn first_prefix(table: &Table) -> Option<String> {
         let (key, _) = table.iter().next()?;
-        table.key(key)?.leaf_decor().prefix()?.as_str().map(str::to_owned)
+        table
+            .key(key)?
+            .leaf_decor()
+            .prefix()?
+            .as_str()
+            .map(str::to_owned)
     }
     fn set_first_prefix(table: &mut Table, prefix: &str) {
         if let Some((mut key, _)) = table.iter_mut().next() {
@@ -269,7 +308,12 @@ pub(crate) fn next_available_redis_partition(projects: &[ProjectEntry]) -> u32 {
 #[derive(Debug, Serialize, Deserialize, Content, Clone, Default)]
 pub(crate) struct ProjectMetadata {
     /// Explicit generated service SDK ownership; absent retains legacy layouts.
-    #[serde(rename="sdkLayout", alias="sdk_layout", default, skip_serializing_if="Option::is_none")]
+    #[serde(
+        rename = "sdkLayout",
+        alias = "sdk_layout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) sdk_layout: Option<String>,
     /// Explicit opt-out for components without a framework HTTP contract exporter.
     /// Absent means enabled, preserving existing service and worker behavior.
@@ -348,12 +392,20 @@ pub(crate) struct ProjectMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) worker_type: Option<String>,
-    #[serde(rename="workerRuntime",default,skip_serializing_if="Option::is_none")]
+    #[serde(
+        rename = "workerRuntime",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) worker_runtime: Option<String>,
     /// Worker project owns an independently runnable producer HTTP/MCP service.
-    #[serde(rename="workerService",default,skip_serializing_if="Option::is_none")]
+    #[serde(
+        rename = "workerService",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) worker_service: Option<bool>,
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) persistence: Option<String>,
     /// Generated durable worker supports a separate control-only executable role.
     #[serde(
@@ -381,6 +433,27 @@ pub(crate) struct ProjectMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) privileged: Option<bool>,
+    /// Seconds ECS waits after SIGTERM before it kills the service's container
+    /// (its `stopTimeout`), for a service that drains long work on shutdown.
+    /// The platform keeps it within what ECS accepts (at most 120 s while the
+    /// task can run on Fargate). Optional — absent means the AWS default, 30 s.
+    #[serde(
+        rename = "stopTimeout",
+        alias = "stop_timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) stop_timeout: Option<u32>,
+    /// The service holds ECS task scale-in protection while it works, so a
+    /// rolling deploy waits for in-flight work; the platform grants its task
+    /// role `ecs:UpdateTaskProtection`. Optional — absent means false.
+    #[serde(
+        rename = "taskProtection",
+        alias = "task_protection",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) task_protection: Option<bool>,
 }
 
 /// A port a project serves beyond its main HTTP port, declared as
@@ -452,6 +525,46 @@ pub(crate) struct ComplianceManifestConfig {
     /// The framework's SecretsAccessor validates these at startup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) secrets: Vec<String>,
+
+    /// `[compliance.tenancy]`: how `compliance audit-tenancy` treats each of
+    /// its data-access rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenancy: Option<TenancyManifestConfig>,
+}
+
+/// `[compliance.tenancy]` in `manifest.toml`: one key per data-access rule of
+/// `compliance audit-tenancy`, each `"error"`, `"warn"` or `"off"`. A rule
+/// with no key takes the CLI's default.
+#[derive(Debug, Serialize, Deserialize, Content, Clone, Default, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) struct TenancyManifestConfig {
+    /// `block = false` turns every error of the check (every rule, including
+    /// the fixed-severity ones) into a warning: findings are still printed,
+    /// and the run (and so CI) fails only under `--strict`. Absent or `true`:
+    /// errors fail the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) block: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unbound_orm_access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unbound_orm_handoff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant_filter_off: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) raw_sql: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) blank_tenant_write: Option<String>,
+    /// Functions the application declares as the way to cross, or check, the
+    /// tenant line (`tenantSql`, `crossTenantSql`, `crossTenantEm`, ...).
+    /// Handing one an entity manager is not an `unbound-orm-handoff`, calls to
+    /// one that take a SQL statement are not read as raw SQL, and the body of
+    /// one is not scanned: the helper is where the tenant check lives.
+    #[serde(
+        default,
+        alias = "sanctioned_helpers",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) sanctioned_helpers: Option<Vec<String>>,
 }
 
 #[macro_export]
@@ -611,7 +724,7 @@ macro_rules! config_struct {
             }
         }
 
-        paste::paste! {
+        pastey::paste! {
             crate::internal_config_struct! {
                 $(#[$meta])*
                 #[derive(Deserialize)]
@@ -866,12 +979,17 @@ mod retired_key_tests {
 
     #[test]
     fn stray_snake_case_name_is_dropped_and_the_header_kept() {
-        let stray = format!("{HEADER}snake_case_name = \"accounts\"\nsdkTargets = [\"typescript\"]\napp_name = \"zebra\"\n\n[[projects]]\nname = \"accounts\"\n");
-        let clean = format!("{HEADER}sdkTargets = [\"typescript\"]\napp_name = \"zebra\"\n\n[[projects]]\nname = \"accounts\"\n");
+        let stray = format!(
+            "{HEADER}snake_case_name = \"accounts\"\nsdkTargets = [\"typescript\"]\napp_name = \"zebra\"\n\n[[projects]]\nname = \"accounts\"\n"
+        );
+        let clean = format!(
+            "{HEADER}sdkTargets = [\"typescript\"]\napp_name = \"zebra\"\n\n[[projects]]\nname = \"accounts\"\n"
+        );
         assert_eq!(strip_retired_manifest_keys(&stray), clean);
         assert_eq!(strip_retired_manifest_keys(&clean), clean);
         // A project's own key of that name is not top-level and stays.
-        let nested = "app_name = \"zebra\"\n\n[[projects]]\nname = \"a\"\nsnake_case_name = \"a\"\n";
+        let nested =
+            "app_name = \"zebra\"\n\n[[projects]]\nname = \"a\"\nsnake_case_name = \"a\"\n";
         assert_eq!(strip_retired_manifest_keys(nested), nested);
     }
 
@@ -882,10 +1000,14 @@ mod retired_key_tests {
         let reordered = "# Generated by ForkLaunch\n\nid = \"x\"\napp_name = \"zebra\"\n\n[project_peer_topology]\nzebra = [\"a\"]\n\n[[projects]]\ntype = \"Service\"\nname = \"a\"\n\n[projects.resources]\ndatabase = \"postgresql\"\n\n[[projects]]\ntype = \"Library\"\nname = \"b\"\n";
         assert_eq!(preserve_manifest_layout(original, reordered), original);
         // A change keeps the order, and a new key follows the existing ones.
-        let changed = reordered.replace("id = \"x\"\n", "id = \"x\"\nlicense = \"MIT\"\n").replace("\"Library\"", "\"Worker\"");
+        let changed = reordered
+            .replace("id = \"x\"\n", "id = \"x\"\nlicense = \"MIT\"\n")
+            .replace("\"Library\"", "\"Worker\"");
         assert_eq!(
             preserve_manifest_layout(original, &changed),
-            original.replace("id = \"x\"\n", "id = \"x\"\nlicense = \"MIT\"\n").replace("\"Library\"", "\"Worker\"")
+            original
+                .replace("id = \"x\"\n", "id = \"x\"\nlicense = \"MIT\"\n")
+                .replace("\"Library\"", "\"Worker\"")
         );
     }
 
@@ -893,8 +1015,16 @@ mod retired_key_tests {
     fn service_and_worker_data_do_not_serialize_derived_names() {
         let manifest = "id='x'\ncli_version='1.0.0'\napp_name='demo'\nmodules_path='src'\nruntime='node'\nformatter='prettier'\nlinter='oxlint'\nvalidator='zod'\nhttp_framework='express'\ntest_framework='vitest'\napp_description='d'\nauthor='a'\nlicense='MIT'\nsnake_case_name='old'\nprojects=[]\nproject_peer_topology={}\n";
         let service: ServiceManifestData = toml::from_str(manifest).unwrap();
-        assert!(!to_string_pretty(&service).unwrap().contains("snake_case_name"));
+        assert!(
+            !to_string_pretty(&service)
+                .unwrap()
+                .contains("snake_case_name")
+        );
         let worker: WorkerManifestData = toml::from_str(manifest).unwrap();
-        assert!(!to_string_pretty(&worker).unwrap().contains("snake_case_name"));
+        assert!(
+            !to_string_pretty(&worker)
+                .unwrap()
+                .contains("snake_case_name")
+        );
     }
 }

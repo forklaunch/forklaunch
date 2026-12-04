@@ -1,6 +1,6 @@
 use std::{collections::HashSet, path::Path};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::{from_str, to_string_pretty};
 use walkdir::WalkDir;
 
@@ -124,8 +124,12 @@ pub(crate) fn change_database_base_entity(
             // of databases is unordered.
             content: all_projects_scan
                 .iter()
-                .flat_map(|export_source| export_source.metadata().exclusive_files.unwrap_or_default())
-                .map(|export_source| format!("export * from './{}'", export_source.replace(".ts", "")))
+                .flat_map(|export_source| {
+                    export_source.metadata().exclusive_files.unwrap_or_default()
+                })
+                .map(|export_source| {
+                    format!("export * from './{}'", export_source.replace(".ts", ""))
+                })
                 .collect::<std::collections::BTreeSet<String>>()
                 .into_iter()
                 .collect::<Vec<String>>()
@@ -230,11 +234,22 @@ pub(crate) fn change_database_seed_script(
     };
 }
 
+/// Template of the daily retention script that `retention:enforce` runs.
+const RETENTION_SCRIPT_TEMPLATE: &str = "project/service/scripts/enforce-retention.ts";
+
+/// Sets `retention:enforce` and makes sure the script it runs exists.
+///
+/// Before, adding a database to an existing service or worker wrote the
+/// `retention:enforce` script but not `scripts/enforce-retention.ts`, so the
+/// platform's daily retention schedule started a command whose file was
+/// missing.
 pub(crate) fn change_database_retention_script(
     project_package_json: &mut ProjectPackageJson,
     runtime: &crate::constants::Runtime,
     has_database: bool,
-) {
+    base_path: &Path,
+    rendered_templates_cache: &mut RenderedTemplatesCache,
+) -> Result<()> {
     project_package_json
         .scripts
         .as_mut()
@@ -244,4 +259,86 @@ pub(crate) fn change_database_retention_script(
     } else {
         None
     };
+    if has_database {
+        let script_path = base_path.join("scripts").join("enforce-retention.ts");
+        if !script_path.exists() && rendered_templates_cache.get(&script_path)?.is_none() {
+            let content = TEMPLATES_DIR
+                .get_file(RETENTION_SCRIPT_TEMPLATE)
+                .and_then(|file| file.contents_utf8())
+                .context("Retention script template is missing")?;
+            let key = script_path.to_string_lossy().into_owned();
+            rendered_templates_cache.insert(
+                key,
+                RenderedTemplate {
+                    path: script_path,
+                    content: content.to_string(),
+                    context: None,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::Runtime;
+    use crate::core::package_json::project_package_json::{ProjectPackageJson, ProjectScripts};
+
+    fn package() -> ProjectPackageJson {
+        ProjectPackageJson {
+            scripts: Some(ProjectScripts::default()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn adding_a_database_writes_the_retention_script_it_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = RenderedTemplatesCache::new();
+        let mut json = package();
+        change_database_retention_script(&mut json, &Runtime::Node, true, dir.path(), &mut cache)
+            .unwrap();
+        assert_eq!(
+            json.scripts.as_ref().unwrap().retention_enforce.as_deref(),
+            Some("pnpm tsx scripts/enforce-retention.ts")
+        );
+        let script = cache
+            .get(dir.path().join("scripts/enforce-retention.ts"))
+            .unwrap()
+            .expect("scripts/enforce-retention.ts is written with the script");
+        assert!(script.content.contains("runRetentionEnforcement"));
+    }
+
+    #[test]
+    fn an_existing_retention_script_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+        std::fs::write(dir.path().join("scripts/enforce-retention.ts"), "// mine\n").unwrap();
+        let mut cache = RenderedTemplatesCache::new();
+        let mut json = package();
+        change_database_retention_script(&mut json, &Runtime::Bun, true, dir.path(), &mut cache)
+            .unwrap();
+        let cached = cache
+            .get(dir.path().join("scripts/enforce-retention.ts"))
+            .unwrap();
+        assert!(cached.is_none_or(|template| template.content == "// mine\n"));
+    }
+
+    #[test]
+    fn no_database_no_retention_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = RenderedTemplatesCache::new();
+        let mut json = package();
+        change_database_retention_script(&mut json, &Runtime::Node, false, dir.path(), &mut cache)
+            .unwrap();
+        assert!(json.scripts.as_ref().unwrap().retention_enforce.is_none());
+        assert!(
+            cache
+                .get(dir.path().join("scripts/enforce-retention.ts"))
+                .unwrap()
+                .is_none()
+        );
+    }
 }

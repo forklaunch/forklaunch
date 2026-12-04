@@ -58,11 +58,15 @@ must implement atomic tenant-scoped batches, oldest-first selection and storage
 metadata validation; anonymization clears only classified nullable fields and
 records its timestamp even when no field qualifies. Batch sizes and pass lengths
 are bounded. Duplicate scopes, future cutoffs and counter overflow fail explicitly.
+`RetentionPolicy::counting_from::<T>(cutoff, action, "deleted_at")` applies the
+cutoff to a lifecycle column instead of creation (TS `retention.from`): rows
+where that column is NULL, such as accounts still open, are never due, and the
+column may not be a pii/phi/pci field.
 Calendar-duration parsing and timezone selection remain application responsibilities.
 The opt-in `retention::postgres` adapter provides bounded PostgreSQL enforcement
 for explicit service-owned column mappings. The [in-memory conformance adapter](crates/core/examples/retention_hooks.rs)
-illustrates the hook boundary; 24 cases compare it with the actual TypeScript
-retention service. This does not claim generic SQL/ORM retention parity.
+illustrates the hook boundary; 48 cases compare it with the actual TypeScript
+retention service, counting both from creation and from a lifecycle column. This does not claim generic SQL/ORM retention parity.
 
 See [protected persistence and subject lifecycle](crates/core/PERSISTENCE.md) for
 audited fields, explicit partial disclosures, durable exports with physical
@@ -1213,10 +1217,12 @@ the worker channel v3 envelope; their version numbers are not interchangeable.
 Passing no tenant still selects the explicitly unencrypted JSON path.
 
 `JsonRecordCodec::with_typescript_safe_values()` explicitly enables TypeScript's
-`safeStringify`/`safeParse` behavior for JSON-compatible values. It writes top-level
-strings verbatim and treats non-JSON plaintext as a string. Strings containing
-valid JSON change type on read: `"false"` becomes a boolean, and `"[1]"` becomes an
-array. A requested Rust type may reject that result. Strict JSON remains the
+`safeStringify`/`safeParse` behavior for JSON-compatible values. Like
+`safeStringify`, it writes every value as JSON, so a string is stored quoted and
+reads back as the same string. On read it also accepts non-JSON plaintext as a
+string, so records written unquoted by older TypeScript or Rust writers still
+read; a legacy record whose text is valid JSON (`false`, `[1]`) reads as that JSON
+value. A requested Rust type may reject that result. Strict JSON remains the
 codec default. Both profiles reject invalid UTF-8 and enforce authentication
 before parsing encrypted values; missing tenant context, wrong keys and tampering
 never become plaintext fallbacks. JavaScript class/BigInt serialization, number
@@ -1230,8 +1236,8 @@ count reads the entire current queue, matching TypeScript's LRANGE behavior.
 Ordinary native methods continue preserving falsy values and return empty batches
 for zero counts. Both profiles authenticate before filtering, retain FIFO order
 and propagate decoding errors. Dequeue failures do not requeue removed messages.
-Select `with_typescript_safe_values` on the codec as well when TS producers write
-unquoted string values. These typed APIs accept nonnegative integer counts.
+Select `with_typescript_safe_values` on the codec as well when TS producers may
+have written unquoted string values before `safeStringify` quoted strings. These typed APIs accept nonnegative integer counts.
 
 The optional `zod-uri` feature on validation (or its Axum feature forwarder) adds
 `ZodStringFormat::Uri`. It matches the WHATWG URL admission used by Node 24.2.0 /

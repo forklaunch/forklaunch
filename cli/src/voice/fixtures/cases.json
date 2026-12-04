@@ -1,0 +1,394 @@
+{
+  "about": "Voice flow file checks shared by the platform (managed-apps voice-flow-spec.ts) and the CLI (forklaunch-js cli/src/voice/spec.rs). Keep this file byte-identical in both repos. Each case: the flow, and the first problem both must report (null: valid).",
+  "cases": [
+    {
+      "name": "appointment reminder (the documented example)",
+      "flow": {
+        "name": "appointment_reminder",
+        "description": "Reminds a patient of an appointment and asks them to confirm",
+        "inputs": {
+          "patient_first_name": { "type": "string", "maxLength": 40 },
+          "appointment_time": { "type": "string", "maxLength": 40 }
+        },
+        "limits": { "maxConcurrentCalls": 2, "monthlyMinutes": 300 },
+        "steps": [
+          {
+            "say": "Hi {{patient_first_name}}, this is a reminder of your appointment at {{appointment_time}}."
+          },
+          {
+            "ask": {
+              "prompt": "Press 1 to confirm, or 2 to cancel.",
+              "options": ["1", "2"],
+              "timeoutSeconds": 5
+            }
+          },
+          {
+            "branch": {
+              "on": "keypress",
+              "cases": {
+                "1": [
+                  { "set": { "confirmed": "yes" } },
+                  { "say": "Thank you, see you then." }
+                ],
+                "2": [
+                  { "set": { "confirmed": "no" } },
+                  { "say": "We will call you to reschedule." }
+                ]
+              },
+              "default": [{ "set": { "confirmed": "no_answer" } }]
+            }
+          },
+          { "hangup": true }
+        ]
+      },
+      "firstError": null
+    },
+    {
+      "name": "branch on an enum input",
+      "flow": {
+        "name": "clinic-greeting",
+        "inputs": {
+          "clinic": { "type": "enum", "values": ["downtown", "uptown"] },
+          "minutes": { "type": "number" }
+        },
+        "steps": [
+          {
+            "branch": {
+              "on": "clinic",
+              "cases": {
+                "downtown": [{ "say": "Downtown, in {{minutes}} minutes." }],
+                "uptown": [{ "say": "Uptown." }]
+              }
+            }
+          }
+        ]
+      },
+      "firstError": null
+    },
+    {
+      "name": "not an object",
+      "flow": ["say"],
+      "firstError": "flow: must be an object"
+    },
+    {
+      "name": "unknown top-level field",
+      "flow": { "name": "a", "transfer": "+15551230000", "steps": [{ "say": "Hi" }] },
+      "firstError": "flow: unknown field 'transfer'"
+    },
+    {
+      "name": "bad name",
+      "flow": { "name": "Appointment Reminder", "steps": [{ "say": "Hi" }] },
+      "firstError": "name: must be lowercase letters, digits, _ or - (starting with a letter, max 64)"
+    },
+    {
+      "name": "description too long",
+      "flow": {
+        "name": "a",
+        "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "description: must be a string of at most 200 characters"
+    },
+    {
+      "name": "inputs not an object",
+      "flow": { "name": "a", "inputs": ["x"], "steps": [{ "say": "Hi" }] },
+      "firstError": "inputs: must be an object of input name -> {type, ...}"
+    },
+    {
+      "name": "reserved input name",
+      "flow": {
+        "name": "a",
+        "inputs": { "fl_instance": { "type": "string" } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.fl_instance: names starting with 'fl_' are reserved for the platform"
+    },
+    {
+      "name": "bad input name",
+      "flow": {
+        "name": "a",
+        "inputs": { "first-name": { "type": "string" } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.first-name: input names are letters, digits or _ (starting with a letter, max 64)"
+    },
+    {
+      "name": "unknown input type",
+      "flow": {
+        "name": "a",
+        "inputs": { "when": { "type": "date" } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.when.type: must be string, number or enum"
+    },
+    {
+      "name": "maxLength out of range",
+      "flow": {
+        "name": "a",
+        "inputs": { "who": { "type": "string", "maxLength": 1000 } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.who.maxLength: must be an integer from 1 to 256"
+    },
+    {
+      "name": "maxLength on a number",
+      "flow": {
+        "name": "a",
+        "inputs": { "n": { "type": "number", "maxLength": 3 } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.n.maxLength: only string inputs take maxLength"
+    },
+    {
+      "name": "enum without values",
+      "flow": {
+        "name": "a",
+        "inputs": { "clinic": { "type": "enum", "values": [] } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.clinic.values: an enum needs 1 to 50 distinct values of letters, digits, _ or - (max 64 each)"
+    },
+    {
+      "name": "values on a string",
+      "flow": {
+        "name": "a",
+        "inputs": { "who": { "type": "string", "values": ["x"] } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.who.values: only enum inputs take values"
+    },
+    {
+      "name": "unknown input field",
+      "flow": {
+        "name": "a",
+        "inputs": { "who": { "type": "string", "optional": true } },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "inputs.who: unknown field 'optional'"
+    },
+    {
+      "name": "limit not an integer",
+      "flow": {
+        "name": "a",
+        "limits": { "maxConcurrentCalls": 0 },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "limits.maxConcurrentCalls: must be an integer from 1 to 100"
+    },
+    {
+      "name": "unknown limit",
+      "flow": {
+        "name": "a",
+        "limits": { "dailyCalls": 5 },
+        "steps": [{ "say": "Hi" }]
+      },
+      "firstError": "limits: unknown field 'dailyCalls'"
+    },
+    {
+      "name": "no steps",
+      "flow": { "name": "a", "steps": [] },
+      "firstError": "steps: must be a non-empty list of steps"
+    },
+    {
+      "name": "transfer is not a step",
+      "flow": { "name": "a", "steps": [{ "transfer": "+15551230000" }] },
+      "firstError": "steps[0]: a step is one of say, ask, branch, set, hangup"
+    },
+    {
+      "name": "two kinds in one step",
+      "flow": { "name": "a", "steps": [{ "say": "Hi", "hangup": true }] },
+      "firstError": "steps[0]: a step is one of say, ask, branch, set, hangup"
+    },
+    {
+      "name": "empty say",
+      "flow": { "name": "a", "steps": [{ "say": "  " }] },
+      "firstError": "steps[0].say: must be text of 1 to 1000 characters"
+    },
+    {
+      "name": "say reads an undeclared input",
+      "flow": { "name": "a", "steps": [{ "say": "Hi {{ name }}" }] },
+      "firstError": "steps[0].say: unknown input 'name' in {{name}}"
+    },
+    {
+      "name": "say uses Connect's own attribute syntax",
+      "flow": { "name": "a", "steps": [{ "say": "Hi $.Attributes.name" }] },
+      "firstError": "steps[0].say: '$.' is reserved; use {{input}} to read an input"
+    },
+    {
+      "name": "ask with a bad key",
+      "flow": {
+        "name": "a",
+        "steps": [{ "ask": { "prompt": "Press 1", "options": ["1", "10"] } }]
+      },
+      "firstError": "steps[0].ask.options: must be 1 to 12 distinct keys, each one of 0-9, * or #"
+    },
+    {
+      "name": "ask timeout too long",
+      "flow": {
+        "name": "a",
+        "steps": [
+          { "ask": { "prompt": "Press 1", "options": ["1"], "timeoutSeconds": 60 } }
+        ]
+      },
+      "firstError": "steps[0].ask.timeoutSeconds: must be an integer from 1 to 30"
+    },
+    {
+      "name": "ask with an unknown field",
+      "flow": {
+        "name": "a",
+        "steps": [{ "ask": { "prompt": "Say yes", "options": ["1"], "speech": true } }]
+      },
+      "firstError": "steps[0].ask: unknown field 'speech'"
+    },
+    {
+      "name": "keypress branch without an ask",
+      "flow": {
+        "name": "a",
+        "steps": [{ "branch": { "on": "keypress", "cases": { "1": [{ "say": "One" }] } } }]
+      },
+      "firstError": "steps[0].branch.on: keypress needs an ask step before it"
+    },
+    {
+      "name": "keypress case not among the options",
+      "flow": {
+        "name": "a",
+        "steps": [
+          { "ask": { "prompt": "Press 1", "options": ["1"] } },
+          { "branch": { "on": "keypress", "cases": { "2": [{ "say": "Two" }] } } }
+        ]
+      },
+      "firstError": "steps[1].branch.cases.2: '2' is not one of the ask's options"
+    },
+    {
+      "name": "enum case not among the values",
+      "flow": {
+        "name": "a",
+        "inputs": { "clinic": { "type": "enum", "values": ["downtown"] } },
+        "steps": [
+          { "branch": { "on": "clinic", "cases": { "midtown": [{ "say": "Mid" }] } } }
+        ]
+      },
+      "firstError": "steps[0].branch.cases.midtown: 'midtown' is not one of the input's values"
+    },
+    {
+      "name": "branch on an undeclared input",
+      "flow": {
+        "name": "a",
+        "steps": [{ "branch": { "on": "clinic", "cases": { "x": [{ "say": "X" }] } } }]
+      },
+      "firstError": "steps[0].branch.on: must be keypress or a declared input"
+    },
+    {
+      "name": "branch with no cases",
+      "flow": {
+        "name": "a",
+        "inputs": { "who": { "type": "string" } },
+        "steps": [{ "branch": { "on": "who", "cases": {} } }]
+      },
+      "firstError": "steps[0].branch.cases: must map 1 to 12 values to steps"
+    },
+    {
+      "name": "empty branch arm",
+      "flow": {
+        "name": "a",
+        "inputs": { "who": { "type": "string" } },
+        "steps": [{ "branch": { "on": "who", "cases": { "x": [] } } }]
+      },
+      "firstError": "steps[0].branch.cases.x: must be a non-empty list of steps"
+    },
+    {
+      "name": "nested step problem is reported with its path",
+      "flow": {
+        "name": "a",
+        "steps": [
+          { "ask": { "prompt": "Press 1", "options": ["1"] } },
+          {
+            "branch": {
+              "on": "keypress",
+              "cases": { "1": [{ "say": "One" }] },
+              "default": [{ "queue": "sales" }]
+            }
+          }
+        ]
+      },
+      "firstError": "steps[1].branch.default[0]: a step is one of say, ask, branch, set, hangup"
+    },
+    {
+      "name": "branches nested too deep",
+      "flow": {
+        "name": "a",
+        "inputs": { "v": { "type": "string" } },
+        "steps": [
+          {
+            "branch": {
+              "on": "v",
+              "cases": {
+                "a": [
+                  {
+                    "branch": {
+                      "on": "v",
+                      "cases": {
+                        "a": [
+                          {
+                            "branch": {
+                              "on": "v",
+                              "cases": {
+                                "a": [
+                                  {
+                                    "branch": {
+                                      "on": "v",
+                                      "cases": {
+                                        "a": [
+                                          {
+                                            "branch": {
+                                              "on": "v",
+                                              "cases": { "a": [{ "say": "deep" }] }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "firstError": "steps[0].branch.cases.a[0].branch.cases.a[0].branch.cases.a[0].branch.cases.a[0].branch: branches nest at most 4 deep"
+    },
+    {
+      "name": "set with a bad result name",
+      "flow": { "name": "a", "steps": [{ "set": { "Confirmed": "yes" } }] },
+      "firstError": "steps[0].set: result names are lowercase letters, digits or _ (starting with a letter, max 40)"
+    },
+    {
+      "name": "set with nothing",
+      "flow": { "name": "a", "steps": [{ "set": {} }] },
+      "firstError": "steps[0].set: must set 1 to 10 results"
+    },
+    {
+      "name": "set reads an undeclared input",
+      "flow": { "name": "a", "steps": [{ "set": { "who": "{{patient}}" } }] },
+      "firstError": "steps[0].set.who: unknown input 'patient' in {{patient}}"
+    },
+    {
+      "name": "hangup is not last",
+      "flow": { "name": "a", "steps": [{ "hangup": true }, { "say": "Bye" }] },
+      "firstError": "steps[0]: nothing runs after hangup; it must be the last step of its list"
+    },
+    {
+      "name": "hangup must be true",
+      "flow": { "name": "a", "steps": [{ "hangup": "now" }] },
+      "firstError": "steps[0].hangup: must be true"
+    }
+  ]
+}

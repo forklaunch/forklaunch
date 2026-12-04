@@ -50,18 +50,26 @@ pub async fn exercise<S: EcommerceStore + EcommerceComplianceStore>(store: Arc<S
         .unwrap();
     assert!(audited);
     assert_eq!(plaintext.name, "Compliance Person");
+    let customer = exported.entities["Order"][0]
+        .customer_id
+        .as_ref()
+        .unwrap()
+        .deanon(|access| assert_eq!(access.field, "Order.customerId"));
+    assert_eq!(customer, "compliance-owner");
     let serialized = serde_json::to_value(exported).unwrap();
     assert_eq!(
         serialized["entities"]["Order"][0]["shippingAddress"],
         json!({})
     );
     assert!(!serialized.to_string().contains("Private Street"));
+    assert_eq!(serialized["entities"]["Order"][0]["customerId"], json!({}));
+    assert!(!serialized.to_string().contains("compliance-owner\"}"));
     assert_eq!(
         serialized["entities"]["Order"][0]
             .as_object()
             .unwrap()
             .len(),
-        2
+        3
     );
     assert!(service.export("").await.is_err());
     let erased = service.erase("compliance-owner").await.unwrap();

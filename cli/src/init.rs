@@ -3,6 +3,7 @@ use anyhow::Result;
 use application::ApplicationCommand;
 use clap::{ArgMatches, Command};
 use frontend::FrontendCommand;
+use job::JobCommand;
 use library::LibraryCommand;
 use module::ModuleCommand;
 use router::RouterCommand;
@@ -14,6 +15,7 @@ use crate::{CliCommand, core::command::command};
 pub(crate) mod agent;
 pub(crate) mod application;
 pub(crate) mod frontend;
+pub(crate) mod job;
 pub(crate) mod library;
 pub(crate) mod module;
 pub(crate) mod relay;
@@ -28,6 +30,7 @@ pub(crate) mod worker;
 #[derive(Debug)]
 pub(crate) struct InitCommand {
     frontend: FrontendCommand,
+    job: JobCommand,
     agent: AgentCommand,
     application: ApplicationCommand,
     library: LibraryCommand,
@@ -41,6 +44,7 @@ impl InitCommand {
     pub(crate) fn new() -> Self {
         Self {
             frontend: FrontendCommand::new(),
+            job: JobCommand::new(),
             agent: AgentCommand::new(),
             application: ApplicationCommand::new(),
             library: LibraryCommand::new(),
@@ -58,6 +62,7 @@ impl CliCommand for InitCommand {
             .alias("add")
             .subcommand_required(true)
             .subcommand(self.frontend.command())
+            .subcommand(self.job.command())
             .subcommand(self.agent.command())
             .subcommand(self.application.command())
             .subcommand(self.library.command())
@@ -72,6 +77,7 @@ impl CliCommand for InitCommand {
             return Ok(());
         }
         match matches.subcommand() {
+            Some(("job", sub_matches)) => self.job.handler(sub_matches),
             Some(("frontend", sub_matches)) => self.frontend.handler(sub_matches),
             Some(("agent", sub_matches)) => self.agent.handler(sub_matches),
             Some(("application", sub_matches)) => self.application.handler(sub_matches),

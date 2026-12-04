@@ -234,7 +234,7 @@ impl CliCommand for StorefrontCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Storefront name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Storefront name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -344,7 +344,12 @@ impl CliCommand for StorefrontCommand {
             None,
             None,
             Some(ProjectMetadata {
-                static_path: Some(project_output_path.strip_prefix(&app_root_path)?.to_string_lossy().into_owned()),
+                static_path: Some(
+                    project_output_path
+                        .strip_prefix(&app_root_path)?
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
                 ..ProjectMetadata::default()
             }),
         )
@@ -398,7 +403,6 @@ impl CliCommand for StorefrontCommand {
 
         write_rendered_templates(&rendered_templates, dryrun, &mut stdout)
             .with_context(|| "Failed to write storefront project metadata to manifest")?;
-
 
         print_summary(
             &mut stdout,
@@ -485,7 +489,10 @@ mod tests {
             "captures/shop",
             "manifest.json",
         ] {
-            assert!(!looks_like_url(value), "{value} should be treated as a path");
+            assert!(
+                !looks_like_url(value),
+                "{value} should be treated as a path"
+            );
         }
     }
 

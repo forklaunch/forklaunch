@@ -8,7 +8,6 @@
 
 use std::{
     fs::{create_dir_all, write},
-    io::IsTerminal,
     path::{Path, PathBuf},
 };
 
@@ -20,7 +19,8 @@ use include_dir::{Dir, DirEntry, File, include_dir};
 use crate::{CliCommand, core::command::command};
 
 /// The ForkLaunch skill/context pack, vendored from `.claude/skills` and embedded in the binary.
-static SKILLS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/assets/forklaunch-skills");
+pub(crate) static SKILLS: Dir<'static> =
+    include_dir!("$CARGO_MANIFEST_DIR/assets/forklaunch-skills");
 
 /// Supported coding agents: `(id, display name, where the pack lands)`.
 ///
@@ -47,7 +47,7 @@ fn resolve_agent(matches: &ArgMatches) -> Result<String> {
     if let Some(agent) = matches.get_one::<String>("agent") {
         return Ok(agent.clone());
     }
-    if !std::io::stdin().is_terminal() {
+    if !crate::core::interactive::is_interactive() {
         return Ok(DEFAULT_AGENT.to_string());
     }
 
@@ -158,7 +158,7 @@ impl CliCommand for ContextCommand {
 }
 
 /// Recursively collect every embedded `.md` skill file.
-fn collect_md_files<'a>(dir: &'a Dir<'a>) -> Vec<&'a File<'a>> {
+pub(crate) fn collect_md_files<'a>(dir: &'a Dir<'a>) -> Vec<&'a File<'a>> {
     let mut out = Vec::new();
     collect_into(dir, &mut out);
     out.sort_by_key(|f| f.path().to_path_buf());
@@ -188,7 +188,9 @@ fn write_bundle(dest: &Path, files: &[&File], mdc: bool) -> Result<()> {
     if mdc {
         body.push_str("---\ndescription: ForkLaunch framework conventions and skills\nalwaysApply: true\n---\n\n");
     }
-    body.push_str("# ForkLaunch Skill Pack\n\nFollow these conventions when building this ForkLaunch app.\n");
+    body.push_str(
+        "# ForkLaunch Skill Pack\n\nFollow these conventions when building this ForkLaunch app.\n",
+    );
     for f in files {
         body.push_str(&format!(
             "\n\n<!-- ===== {} ===== -->\n\n",

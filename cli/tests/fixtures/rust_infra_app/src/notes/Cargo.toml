@@ -49,7 +49,7 @@ version = "=0.2.2"
 default-features = false
 features = [
     "runtime-tokio",
-    "tls-rustls",
+    "tls-rustls-aws-lc-rs",
     "postgres",
     "uuid",
     "migrate",

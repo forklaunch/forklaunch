@@ -12,7 +12,13 @@ pub struct S3Environment {
     pub options: AwsS3Options,
     endpoint: Option<String>,
     credentials: Option<Credentials>,
+    presign_role_arn: Option<String>,
 }
+
+/// IAM's ceiling for a role session reached by `AssumeRole`.
+const PRESIGN_SESSION: Duration = Duration::from_secs(3600);
+/// A link must expire at least this long before the credentials that signed it.
+const PRESIGN_CREDENTIAL_MARGIN: Duration = Duration::from_secs(60);
 
 impl S3Environment {
     /// # Errors
@@ -37,6 +43,9 @@ impl S3Environment {
         let credentials = access.zip(secret).map(|(access, secret)| {
             Credentials::new(access, secret, None, None, "forklaunch-environment")
         });
+        let presign_role_arn = get("S3_PRESIGN_ROLE_ARN")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let prefix = get("S3_PREFIX")
             .unwrap_or_default()
             .trim_matches('/')
@@ -63,7 +72,14 @@ impl S3Environment {
             options,
             endpoint,
             credentials,
+            presign_role_arn,
         })
+    }
+
+    /// The role that signs presigned links (`S3_PRESIGN_ROLE_ARN`), when set.
+    #[must_use]
+    pub fn presign_role_arn(&self) -> Option<&str> {
+        self.presign_role_arn.as_deref()
     }
 
     #[must_use]
@@ -91,14 +107,46 @@ impl S3Environment {
         }
         let sdk = loader.load().await;
         let mut config = aws_sdk_s3::config::Builder::from(&sdk);
+        // A custom endpoint is MinIO or another S3-compatible store: there is
+        // no STS there, so a configured signing role is ignored locally.
+        let presign_role = if self.endpoint.is_none() {
+            self.presign_role_arn
+        } else {
+            None
+        };
         if let Some(endpoint) = self.endpoint {
             config = config.endpoint_url(endpoint).force_path_style(true);
         }
-        AwsS3ObjectStore::new(
+        let longest_link = self
+            .options
+            .max_upload_lifetime
+            .max(self.options.max_download_lifetime);
+        let store = AwsS3ObjectStore::new(
             aws_sdk_s3::Client::from_conf(config.build()),
             self.store,
             self.options,
-        )
+        )?;
+        let Some(role) = presign_role else {
+            return Ok(store);
+        };
+        // Short-lived credentials of the signing role, cached and renewed
+        // early enough that every link expires before the session that signed
+        // it. Assuming the role uses the service's own credential chain.
+        let provider = aws_config::sts::AssumeRoleProvider::builder(role)
+            .session_name("forklaunch-presign")
+            .session_length(PRESIGN_SESSION)
+            .configure(&sdk)
+            .build()
+            .await;
+        let presign_config = aws_sdk_s3::config::Builder::from(&sdk)
+            .credentials_provider(provider)
+            .identity_cache(
+                aws_sdk_s3::config::IdentityCache::lazy()
+                    .buffer_time(longest_link + PRESIGN_CREDENTIAL_MARGIN)
+                    .build(),
+            )
+            .build();
+        Ok(store.with_presign_client(aws_sdk_s3::Client::from_conf(presign_config)))
     }
 }
 

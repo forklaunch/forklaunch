@@ -123,10 +123,9 @@ Tool shape matches MCP `tools/list`: `name`, `title`, `description`,
    DELETE destructive; PUT idempotent; anything else not read-only. Health,
    docs, OpenAPI, compliance, MCP and agent routes, and operations whose body
    is not JSON, are skipped.
-   Why not the services' MCP endpoints: TypeScript services serve MCP on
-   `port + 2000` and Rust services on the main port, and Service Connect only
-   routes the main port, so MCP between services is not reachable in
-   production. OpenAPI over the main port works the same for both languages.
+   Why not the services' MCP endpoints: OpenAPI over the main port works the
+   same for both languages and for services still on frameworks that served
+   TypeScript MCP on `port + 2000`, which Service Connect never routed.
 3. **External MCP servers**: `mcpServer({ url, headers })` over streamable
    HTTP. Their tools are namespaced `<server>__<tool>` and treated as
    open-world. stdio servers are not supported in deployed agents.
@@ -142,9 +141,28 @@ A tool runs without asking only if `readOnlyHint: true`. Every other tool
 
 - The run stops and emits `approval_required` with the tool name, arguments and
   a `continuation` token.
-- The token is HMAC-signed with the service's `HMAC_SECRET_KEY`, bound to the
-  user id, expires after 15 minutes and carries the transcript so far (max
-  256 KiB). No server-side state, so it works across replicas.
+- The token is sealed (AES-256-GCM) with a key derived from the service's
+  `HMAC_SECRET_KEY` and carries the transcript so far (max 256 KiB). Token
+  format version 2 (`v: 2`) adds a random `id`, the issuing `agent` and the
+  caller's `tenantId`; version 1 tokens are refused (the user asks again).
+- It is bound to the user id, the tenant (`activeOrganizationId`, else
+  `organizationId`, or none) and the agent name. A token presented by anyone
+  else, or after it expires, is refused with 400 `approval_invalid`.
+- It expires after 15 minutes by default (`approvals.ttlMs` /
+  `AgentBuilder::approval_ttl`, 1 second to 24 hours).
+- It is single-use. Before anything runs, the agent claims
+  `<agent>:<id>` in the approval store as one atomic step (Redis
+  `SET NX PX`, kept until the token expires plus 5 minutes for clock skew).
+  Approve and deny both use it up. A second post, including one that arrives
+  at the same instant on another replica, gets 409 `approval_already_used`
+  and nothing runs again. If the store fails, 503 `approval_store_unavailable`
+  and nothing runs.
+- The approval store must be shared by every replica and survive restarts
+  (scale to zero). Agents with no store do not offer tools that need approval
+  (`available: false` with a reason in `GET /tools`) and refuse any posted
+  continuation with 503 `approval_store_missing`; read-only tools work as
+  before. The in-memory store is for tests and single-process development
+  only.
 - The client resumes with `{ continuation, decision: "approve" | "deny" }`.
   Deny tells the model the user declined.
 - `destructiveHint: true` tools are always shown with a warning in the UI.
@@ -194,13 +212,14 @@ object per `data:` line:
 | `tool_result`       | `id`, `ok`, `summary` (≤ 200 chars, no secrets) |
 | `approval_required` | `id`, `name`, `arguments`, `annotations`, `continuation` |
 | `done`              | `model`                                         |
-| `error`             | `message`                                       |
+| `error`             | `message`, `code`? (approval failures, below)   |
 
 The existing `{ "type": "status" | "delta" | "done" | "error" }` events stay
 compatible with today's Test agent page.
 
 Because the agent is a ForkLaunch service, the framework also exposes these
-routes over MCP at `port + 2000`, so other MCP clients can run the agent.
+routes over MCP at `/mcp` on its own port, so other MCP clients can run the
+agent.
 
 ## Model calls
 
@@ -221,10 +240,15 @@ tools are `<service>__<tool>` and MCP tools `<server>__<tool>`, all matching
   `StreamAgentTask` (POST /tasks/stream). Because agents are services, /tools
   and /tasks are also exposed over MCP; the SSE route need not be.
 - `POST /tasks` statuses: 400 invalid task or expired/foreign continuation,
-  401 not signed in, 403 role, 429 model allowance reached, 502 model call
-  failed or interrupted, 503 not connected to AI or missing setting (including
-  `HMAC_SECRET_KEY`). The stream route reports the same failures as `error`
-  events after a 200.
+  401 not signed in, 403 role, 409 continuation already used, 429 model
+  allowance reached, 502 model call failed or interrupted, 503 not connected
+  to AI or missing setting (including `HMAC_SECRET_KEY`), no approval store,
+  or approval store down. The stream route reports the same failures as
+  `error` events after a 200.
+- Approval failures carry a `code` (on the stream's `error` event, and on
+  `AgentError.code` in process): `approval_already_used` (409),
+  `approval_invalid` (400), `approval_store_missing` (503),
+  `approval_store_unavailable` (503).
 - `toolCalls[].name` is always filled in.
 - Local tools report `source: { kind: "local", name: <agent name> }`.
 - The `GET /tools` listing is sorted by tool name and bypasses the 5-minute

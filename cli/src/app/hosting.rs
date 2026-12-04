@@ -46,7 +46,37 @@ struct PlacementResponse {
     change_is_free: bool,
     #[serde(rename = "migrationId")]
     migration_id: Option<String>,
+    /// Environment × region pairs where building dedicated infrastructure on
+    /// the first deploy was accepted. Absent on older platforms.
+    #[serde(rename = "dedicatedAcknowledgements", default)]
+    dedicated_acknowledgements: Vec<DedicatedAcknowledgement>,
     message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DedicatedAcknowledgement {
+    environment: String,
+    region: String,
+    #[serde(rename = "acknowledgedAt")]
+    acknowledged_at: String,
+    #[serde(rename = "estimatedMonthlyUsd", default)]
+    estimated_monthly_usd: Option<f64>,
+}
+
+/// One line per acknowledgement, for the read view.
+fn acknowledgement_lines(acks: &[DedicatedAcknowledgement]) -> Vec<String> {
+    acks.iter()
+        .map(|a| {
+            let estimate = a
+                .estimated_monthly_usd
+                .map(|usd| format!(", about ${:.0}/month (estimate)", usd))
+                .unwrap_or_default();
+            format!(
+                "{} / {} (accepted {}{})",
+                a.environment, a.region, a.acknowledged_at, estimate
+            )
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -88,6 +118,13 @@ fn render(stdout: &mut StandardStream, placement: &PlacementResponse) -> Result<
             _ => String::from("not declared"),
         }
     )?;
+    let acks = acknowledgement_lines(&placement.dedicated_acknowledgements);
+    if !acks.is_empty() {
+        writeln!(stdout, "  Dedicated accepted  {}", acks[0])?;
+        for line in &acks[1..] {
+            writeln!(stdout, "                      {}", line)?;
+        }
+    }
     writeln!(stdout)?;
     Ok(())
 }
@@ -123,6 +160,24 @@ impl CliCommand for HostingCommand {
                 .help("Region the change applies to (required when changing anything)"),
         )
         .arg(
+            Arg::new("acknowledge_dedicated")
+                .long("acknowledge-dedicated")
+                .action(ArgAction::SetTrue)
+                .requires("environment")
+                .requires("region")
+                .help(
+                    "Accept that the first deploy to --environment/--region builds this application \
+                     its own cluster, load balancer and monitoring. Stored, so an autodeploy there \
+                     can proceed",
+                ),
+        )
+        .arg(
+            Arg::new("environment")
+                .long("environment")
+                .short('e')
+                .help("Environment for --acknowledge-dedicated"),
+        )
+        .arg(
             Arg::new("confirm_downtime")
                 .long("confirm-downtime")
                 .action(ArgAction::SetTrue)
@@ -152,8 +207,10 @@ impl CliCommand for HostingCommand {
             .get_many::<String>("compliance_framework")
             .map(|values| values.cloned().collect());
 
+        let acknowledge_dedicated = matches.get_flag("acknowledge_dedicated");
+
         // No change requested: this is a read.
-        if cluster_type.is_none() && frameworks.is_none() {
+        if cluster_type.is_none() && frameworks.is_none() && !acknowledge_dedicated {
             let response = http_client::get(&format!(
                 "{}/applications/{}/placement",
                 api_url, application_id
@@ -199,6 +256,11 @@ impl CliCommand for HostingCommand {
         }
         if matches.get_flag("confirm_downtime") {
             body["confirmDowntime"] = serde_json::json!(true);
+        }
+        if acknowledge_dedicated {
+            body["acknowledgeDedicated"] = serde_json::json!(true);
+            body["environment"] =
+                serde_json::json!(matches.get_one::<String>("environment").cloned());
         }
 
         let response = http_client::patch(
@@ -257,9 +319,7 @@ mod tests {
     /// would send a PATCH with nothing in it on every plain `app hosting`.
     #[test]
     fn no_flags_means_read() {
-        let matches = hosting_cmd()
-            .try_get_matches_from(vec!["hosting"])
-            .unwrap();
+        let matches = hosting_cmd().try_get_matches_from(vec!["hosting"]).unwrap();
         assert!(matches.get_one::<String>("cluster_type").is_none());
         assert!(matches.get_many::<String>("compliance_framework").is_none());
     }
@@ -291,5 +351,49 @@ mod tests {
                 .try_get_matches_from(vec!["hosting", "--cluster-type", "serverless"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn acknowledging_dedicated_needs_an_environment_and_a_region() {
+        assert!(
+            hosting_cmd()
+                .try_get_matches_from(vec![
+                    "hosting",
+                    "--acknowledge-dedicated",
+                    "--region",
+                    "us-east-2"
+                ])
+                .is_err()
+        );
+        let matches = hosting_cmd()
+            .try_get_matches_from(vec![
+                "hosting",
+                "--acknowledge-dedicated",
+                "--environment",
+                "production",
+                "--region",
+                "us-east-2",
+            ])
+            .unwrap();
+        assert!(matches.get_flag("acknowledge_dedicated"));
+    }
+
+    #[test]
+    fn stored_acknowledgements_are_shown_with_a_labelled_estimate() {
+        let placement: PlacementResponse = serde_json::from_str(
+            r#"{"changeIsFree":true,"message":"m","dedicatedAcknowledgements":[
+                {"environment":"production","region":"us-east-2","acknowledgedAt":"2026-12-04T00:00:00.000Z","acknowledgedBy":"u","estimatedMonthlyUsd":148}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            acknowledgement_lines(&placement.dedicated_acknowledgements),
+            vec![
+                "production / us-east-2 (accepted 2026-12-04T00:00:00.000Z, about $148/month (estimate))"
+            ]
+        );
+        let older: PlacementResponse =
+            serde_json::from_str(r#"{"changeIsFree":true,"message":"m"}"#).unwrap();
+        assert!(older.dedicated_acknowledgements.is_empty());
     }
 }

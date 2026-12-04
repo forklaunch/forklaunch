@@ -13,7 +13,7 @@ pub(crate) const ESLINT_VERSION: &str = "^10.0.1";
 // @types/jest
 pub(crate) const JEST_TYPES_VERSION: &str = "^30.0.0";
 // @types/node
-pub(crate) const TYPES_NODE_VERSION: &str = "^26.6.5";
+pub(crate) const TYPES_NODE_VERSION: &str = "^26.6.11";
 // jest
 pub(crate) const JEST_VERSION: &str = "^30.5.2";
 // oxlint
@@ -21,19 +21,19 @@ pub(crate) const OXLINT_VERSION: &str = "^1.89.0";
 // oxlint-tsgolint
 pub(crate) const OXLINT_TSGOLINT_VERSION: &str = "^7.0.2004";
 // prettier
-pub(crate) const PRETTIER_VERSION: &str = "^3.9.10";
+pub(crate) const PRETTIER_VERSION: &str = "^3.10.1";
 // ts-jest
 pub(crate) const TS_JEST_VERSION: &str = "^29.4.15";
 // ts-node
 pub(crate) const TS_NODE_VERSION: &str = "^10.9.2";
 // typescript-eslint
-pub(crate) const TYPESCRIPT_ESLINT_VERSION: &str = "^8.72.0";
+pub(crate) const TYPESCRIPT_ESLINT_VERSION: &str = "^8.74.0";
 // vitest
-pub(crate) const VITEST_VERSION: &str = "^5.0.5";
+pub(crate) const VITEST_VERSION: &str = "^5.1.2";
 
 // Application package.json dependencies constants
 // globals
-pub(crate) const GLOBALS_VERSION: &str = "^17.13.0";
+pub(crate) const GLOBALS_VERSION: &str = "^17.15.0";
 // husky
 pub(crate) const HUSKY_VERSION: &str = "^9.1.7";
 // lint-staged
@@ -151,7 +151,11 @@ pub(crate) fn compose_up_command<S: AsRef<str>>(services: &[S]) -> String {
             ready.into_iter().collect::<Vec<_>>().join(" ")
         ));
     }
-    commands.extend(initializers.into_iter().map(|init| format!("docker compose up {init}")));
+    commands.extend(
+        initializers
+            .into_iter()
+            .map(|init| format!("docker compose up {init}")),
+    );
     if commands.is_empty() {
         commands.push("docker compose up".to_string());
     }
@@ -238,7 +242,44 @@ pub(crate) fn application_test_script(
         Runtime::Bun => "bun run --bun",
         Runtime::Node => "pnpm",
     };
+    // vitest starts its default "forks" pool through `child.channel.unref()`,
+    // which Bun's child processes do not have (vitest 5.1.1 fails every test
+    // file with "child.channel?.unref is not a function"). Worker threads run
+    // under Bun on every vitest 5 release.
+    let pool = match (runtime, test_framework.as_ref()?) {
+        (Runtime::Bun, TestFramework::Vitest) => " --pool=threads",
+        _ => "",
+    };
+    Some(format!("{command} {runner}{pool} --passWithNoTests"))
+}
+
+/// The test script earlier CLI versions wrote, before the Bun vitest pool was
+/// set. Changing an application's runtime still has to recognise it.
+pub(crate) fn legacy_application_test_script(
+    runtime: &Runtime,
+    test_framework: &Option<TestFramework>,
+) -> Option<String> {
+    let runner = match test_framework.as_ref()? {
+        TestFramework::Jest => "jest",
+        TestFramework::Vitest => "vitest",
+    };
+    let command = match runtime {
+        Runtime::Bun => "bun run --bun",
+        Runtime::Node => "pnpm",
+    };
     Some(format!("{command} {runner} --passWithNoTests"))
+}
+
+/// Whether `script` is a test script this CLI generated for the runtime,
+/// in its current or earlier form.
+pub(crate) fn is_generated_test_script(
+    script: &Option<String>,
+    runtime: &Runtime,
+    test_framework: &Option<TestFramework>,
+) -> bool {
+    script.is_some()
+        && (*script == application_test_script(runtime, test_framework)
+            || *script == legacy_application_test_script(runtime, test_framework))
 }
 
 pub(crate) fn application_up_packages_script(runtime: &Runtime) -> String {
@@ -269,94 +310,100 @@ pub(crate) const APP_MONITORING_VERSION: &str = "workspace:*";
 // @forklaunch/bunrun
 pub(crate) const BUNRUN_VERSION: &str = "~1.2.25";
 // @forklaunch/common
-pub(crate) const COMMON_VERSION: &str = "~1.2.32";
+pub(crate) const COMMON_VERSION: &str = "~2.0.0";
 // @forklaunch/core
-pub(crate) const CORE_VERSION: &str = "~3.3.0";
+pub(crate) const CORE_VERSION: &str = "~4.7.0";
 // @forklaunch/express
-pub(crate) const EXPRESS_VERSION: &str = "~1.2.53";
+pub(crate) const EXPRESS_VERSION: &str = "~2.2.3";
 // @forklaunch/hyper-express
-pub(crate) const HYPER_EXPRESS_VERSION: &str = "~1.2.51";
+pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.3";
 // uWebSockets.js — a peer of @forklaunch/hyper-express rather than one of its
 // dependencies, so generated projects must declare it themselves. pnpm 11
 // blocks git-resolved SUBdependencies (ERR_PNPM_EXOTIC_SUBDEP); a direct one is
 // fine, and uWebSockets.js ships only from GitHub.
 pub(crate) const UWEBSOCKETS_VERSION: &str = "github:uNetworking/uWebSockets.js#v20.52.0";
 // @forklaunch/implementation-billing-base
-pub(crate) const BILLING_BASE_VERSION: &str = "~1.1.0";
+pub(crate) const BILLING_BASE_VERSION: &str = "~2.1.2";
 // @forklaunch/implementation-billing-stripe
-pub(crate) const BILLING_STRIPE_VERSION: &str = "~1.3.0";
+pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.1.3";
 // @forklaunch/implementation-ecommerce-base
-pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~1.0.16";
+pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.1.2";
 // @forklaunch/implementation-ecommerce-paypal
-pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~1.0.10";
+pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-ecommerce-stripe
-pub(crate) const ECOMMERCE_STRIPE_VERSION: &str = "~1.1.0";
+pub(crate) const ECOMMERCE_STRIPE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-iam-base
-pub(crate) const IAM_BASE_VERSION: &str = "~1.0.43";
+pub(crate) const IAM_BASE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-messaging-base
-pub(crate) const MESSAGING_BASE_VERSION: &str = "~1.1.10";
+pub(crate) const MESSAGING_BASE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-messaging-twilio
-pub(crate) const MESSAGING_TWILIO_VERSION: &str = "~1.1.10";
+pub(crate) const MESSAGING_TWILIO_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-cac-base
-pub(crate) const CAC_BASE_VERSION: &str = "~0.2.9";
+pub(crate) const CAC_BASE_VERSION: &str = "~0.3.4";
+// @forklaunch/implementation-mlse-base
+pub(crate) const MLSE_BASE_VERSION: &str = "~0.1.3";
 // @forklaunch/implementation-worker-bullmq
-pub(crate) const WORKER_BULLMQ_VERSION: &str = "~1.0.41";
+pub(crate) const WORKER_BULLMQ_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-worker-redis
-pub(crate) const WORKER_REDIS_VERSION: &str = "~1.0.40";
+pub(crate) const WORKER_REDIS_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-worker-database
-pub(crate) const WORKER_DATABASE_VERSION: &str = "~1.1.0";
+pub(crate) const WORKER_DATABASE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-worker-kafka
-pub(crate) const WORKER_KAFKA_VERSION: &str = "~1.0.41";
+pub(crate) const WORKER_KAFKA_VERSION: &str = "~2.0.3";
 // @forklaunch/infrastructure-redis
-pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.4.22";
+pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.6.0";
 // @forklaunch/infrastructure-s3
-pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.5.4";
+pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.6.0";
 // @forklaunch/interfaces-billing
-pub(crate) const BILLING_INTERFACES_VERSION: &str = "~1.0.40";
+pub(crate) const BILLING_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-ecommerce
-pub(crate) const ECOMMERCE_INTERFACES_VERSION: &str = "~1.0.14";
+pub(crate) const ECOMMERCE_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-iam
-pub(crate) const IAM_INTERFACES_VERSION: &str = "~1.0.39";
+pub(crate) const IAM_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-messaging
-pub(crate) const MESSAGING_INTERFACES_VERSION: &str = "~1.1.8";
+pub(crate) const MESSAGING_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-cac
-pub(crate) const CAC_INTERFACES_VERSION: &str = "~0.2.8";
+pub(crate) const CAC_INTERFACES_VERSION: &str = "~0.3.3";
+// @forklaunch/interfaces-mlse
+pub(crate) const MLSE_INTERFACES_VERSION: &str = "~0.1.3";
 // @forklaunch/interfaces-worker
-pub(crate) const WORKER_INTERFACES_VERSION: &str = "~1.0.37";
+pub(crate) const WORKER_INTERFACES_VERSION: &str = "~1.0.40";
 // @forklaunch/internal
-pub(crate) const INTERNAL_VERSION: &str = "~1.2.35";
+pub(crate) const INTERNAL_VERSION: &str = "~1.2.38";
 // @forklaunch/testing
-pub(crate) const TESTING_VERSION: &str = "~1.3.0";
+pub(crate) const TESTING_VERSION: &str = "~1.3.2";
 // @forklaunch/universal-sdk
-pub(crate) const UNIVERSAL_SDK_VERSION: &str = "~1.4.1";
+pub(crate) const UNIVERSAL_SDK_VERSION: &str = "~1.4.2";
 // @forklaunch/validator
-pub(crate) const VALIDATOR_VERSION: &str = "~1.3.0";
+pub(crate) const VALIDATOR_VERSION: &str = "~1.3.1";
 // @mikro-orm/core
-pub(crate) const MIKRO_ORM_CORE_VERSION: &str = "7.2.5";
+pub(crate) const MIKRO_ORM_CORE_VERSION: &str = "7.2.13";
 // @mikro-orm/migrations
-pub(crate) const MIKRO_ORM_MIGRATIONS_VERSION: &str = "7.2.5";
+pub(crate) const MIKRO_ORM_MIGRATIONS_VERSION: &str = "7.2.13";
 // @mikro-orm/postgresql,@mikro-orm/mongodb,@mikro-orm/mysql,@mikro-orm/sqlite,@mikro-orm/mariadb,@mikro-orm/libsql,@mikro-orm/mssql
-pub(crate) const MIKRO_ORM_DATABASE_VERSION: &str = "7.2.5";
+pub(crate) const MIKRO_ORM_DATABASE_VERSION: &str = "7.2.13";
 // @mikro-orm/seeder
-pub(crate) const MIKRO_ORM_SEEDER_VERSION: &str = "7.2.5";
+pub(crate) const MIKRO_ORM_SEEDER_VERSION: &str = "7.2.13";
 // @opentelemetry/api
-pub(crate) const OPENTELEMETRY_API_VERSION: &str = "^1.9.1";
+pub(crate) const OPENTELEMETRY_API_VERSION: &str = "^1.10.0";
 // @sinclair/typebox
 pub(crate) const TYPEBOX_VERSION: &str = "^0.34.52";
 // ajv
 pub(crate) const AJV_VERSION: &str = "^8.20.0";
 // better-auth
-pub(crate) const BETTER_AUTH_VERSION: &str = "^1.7.11";
+pub(crate) const BETTER_AUTH_VERSION: &str = "^1.7.29";
 // bullmq
-pub(crate) const BULLMQ_VERSION: &str = "^6.3.17";
+pub(crate) const BULLMQ_VERSION: &str = "^6.7.11";
 // better-sqlite3
-pub(crate) const BETTER_SQLITE3_VERSION: &str = "^13.0.3";
+pub(crate) const BETTER_SQLITE3_VERSION: &str = "^13.2.0";
 // dotenv
-pub(crate) const DOTENV_VERSION: &str = "^18.0.8";
+pub(crate) const DOTENV_VERSION: &str = "^18.0.10";
 // jose
-pub(crate) const JOSE_VERSION: &str = "^6.2.12";
+pub(crate) const JOSE_VERSION: &str = "^6.2.19";
 // sqlite3
 pub(crate) const SQLITE3_VERSION: &str = "^6.0.1";
+// @anthropic-ai/sdk
+pub(crate) const ANTHROPIC_SDK_VERSION: &str = "^0.128.0";
 // stripe
 pub(crate) const STRIPE_VERSION: &str = "^22.6.2";
 // uuid
@@ -366,7 +413,7 @@ pub(crate) const ZOD_VERSION: &str = "^4.6.7";
 
 // Project package.json devDependencies constants
 // @mikro-orm/cli
-pub(crate) const MIKRO_ORM_CLI_VERSION: &str = "7.2.5";
+pub(crate) const MIKRO_ORM_CLI_VERSION: &str = "7.2.13";
 // @types/express
 pub(crate) const TYPES_EXPRESS_VERSION: &str = "^5.0.6";
 // @types/express-serve-static-core
@@ -380,7 +427,7 @@ pub(crate) const TYPES_QS_VERSION: &str = "^6.15.1";
 // pino
 pub(crate) const PINO_VERSION: &str = "^10.4.0";
 // ioredis
-pub(crate) const IOREDIS_VERSION: &str = "^6.0.0";
+pub(crate) const IOREDIS_VERSION: &str = "^6.1.1";
 // typedoc
 pub(crate) const TYPEDOC_VERSION: &str = "^0.28.20";
 
@@ -392,11 +439,43 @@ pub(crate) const PROJECT_DOCS_SCRIPT: &str = "typedoc --out docs *";
 // as nothing to seed.
 pub(crate) const PROJECT_SEED_SCRIPT: &str = "if ls persistence/entities/*.entity.ts >/dev/null 2>&1; then [ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local; NODE_OPTIONS='--import=tsx' mikro-orm seeder:run; fi";
 
+// The cac module's code-set loader (ICD-10-CM, HCPCS, an organization's own
+// CPT feed): without it a scaffolded cac app has empty reference tables and
+// every diagnosis is denied as unrecognized.
+pub(crate) fn project_cac_refresh_code_sets_script(runtime: &Runtime) -> String {
+    String::from(match runtime {
+        Runtime::Bun => "bun run scripts/refresh-code-sets.ts",
+        Runtime::Node => "pnpm tsx scripts/refresh-code-sets.ts",
+    })
+}
+
 pub(crate) fn project_retention_enforce_script(runtime: &Runtime) -> String {
     String::from(match runtime {
         Runtime::Bun => "bun run scripts/enforce-retention.ts",
         Runtime::Node => "pnpm tsx scripts/enforce-retention.ts",
     })
+}
+
+// MLSE corpus maintenance, run from the service directory. The worker drains
+// what corpus:refresh queues; mesh:load reads NLM's annual descriptor file.
+pub(crate) fn project_mlse_scripts(runtime: &Runtime) -> Vec<(String, String)> {
+    let run = match runtime {
+        Runtime::Bun => "bun run",
+        Runtime::Node => "pnpm tsx",
+    };
+    [
+        ("corpus:refresh", "scripts/refresh-corpus.ts"),
+        ("mesh:load", "scripts/load-mesh.ts"),
+        ("eval:run", "scripts/run-eval.ts"),
+    ]
+    .into_iter()
+    .map(|(name, file)| {
+        (
+            name.to_string(),
+            format!("DOTENV_FILE_PATH=.env.local {run} {file}"),
+        )
+    })
+    .collect()
 }
 
 pub(crate) fn project_format_script(formatter: &Formatter) -> String {
@@ -604,7 +683,9 @@ mod tests {
             "docker compose up -d --wait mongodb && docker compose up mongo-init && bun --filter='*' run migrate:init"
         );
         for databases in [&postgres, &mongo] {
-            assert!(!application_migrate_script(&Runtime::Node, databases, "init").contains("sleep"));
+            assert!(
+                !application_migrate_script(&Runtime::Node, databases, "init").contains("sleep")
+            );
         }
         assert_eq!(
             application_seed_script(&Runtime::Node, &postgres),
@@ -618,7 +699,10 @@ mod tests {
         let (services, rest) = split_compose_up_command(current);
         assert_eq!(services, ["mongodb", "postgresql", "mongo-init"]);
         assert_eq!(rest, "bun --filter='*' run migrate:init");
-        assert_eq!(format!("{} && {rest}", compose_up_command(&services)), current);
+        assert_eq!(
+            format!("{} && {rest}", compose_up_command(&services)),
+            current
+        );
 
         let legacy = "docker compose up -d postgresql -d mongodb -d mongo-init && sleep 5 && pnpm -r --no-bail run migrate:init";
         let (services, rest) = split_compose_up_command(legacy);
@@ -638,7 +722,27 @@ mod tests {
             (TestFramework::Jest, "jest"),
         ] {
             for (runtime, command) in [(Runtime::Bun, "bun run --bun"), (Runtime::Node, "pnpm")] {
-                let expected = Some(format!("{command} {runner} --passWithNoTests"));
+                let pool = match (&runtime, &framework) {
+                    (Runtime::Bun, TestFramework::Vitest) => " --pool=threads",
+                    _ => "",
+                };
+                let expected = Some(format!("{command} {runner}{pool} --passWithNoTests"));
+                let legacy = Some(format!("{command} {runner} --passWithNoTests"));
+                assert!(is_generated_test_script(
+                    &legacy,
+                    &runtime,
+                    &Some(framework.clone())
+                ));
+                assert!(is_generated_test_script(
+                    &expected,
+                    &runtime,
+                    &Some(framework.clone())
+                ));
+                assert!(!is_generated_test_script(
+                    &Some(String::from("my-own-test-command")),
+                    &runtime,
+                    &Some(framework.clone())
+                ));
                 assert_eq!(
                     application_test_script(&runtime, &Some(framework.clone())),
                     expected

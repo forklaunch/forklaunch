@@ -69,7 +69,7 @@ export const OrderMapper = responseMapper({
   mapperDefinition: {
     toDto: async (entity) => ({
       ...deanon(entity),
-      customerId: entity.customerId ?? undefined
+      customerId: entity.customerId?.deanon ?? undefined
     })
   }
 });
