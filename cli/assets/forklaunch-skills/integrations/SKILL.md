@@ -669,19 +669,27 @@ forklaunch infra remove <service> payments
 - `registrations.ts`: `StripeClient` built by `createStripeClient`
   (`@forklaunch/core/http`). A service with no Stripe gets
   `factory: () => createStripeClient({ Stripe })` and the `stripe` dependency.
-  A service that already registers one (billing-stripe, ecommerce-stripe) has
-  its factory **switched**, never duplicated:
-  `createStripeClient({ Stripe, apiKey: STRIPE_API_KEY })`, with
-  `STRIPE_API_KEY` / `STRIPE_WEBHOOK_SECRET` made `optional(...)` (used only
-  when the gateway settings are absent). A factory it does not recognise is
-  refused, not guessed.
+  A service that already registers one (ecommerce-stripe) has its factory
+  **switched**, never duplicated, to the billing-stripe shape: the service's
+  own `STRIPE_API_KEY` when it is set, else `createStripeClient({ Stripe })`
+  through the gateway when the gateway settings are present, else an error.
+  `STRIPE_API_KEY` / `STRIPE_WEBHOOK_SECRET` become `optional(...)`. **A set
+  key wins over the gateway** (the gateway settings also reach components
+  that only use email, and those must not reroute payments), and the factory
+  logs a warning when both are present. Leave `STRIPE_API_KEY` unset to take
+  payments through the gateway. A factory it does not recognise is refused,
+  not guessed.
 - The gateway contract (`PLATFORM_GATEWAY_URL`, `INSTANCE_ID`,
   `INSTANCE_HMAC_KEY`, all optional), the local gateway mock in docker-compose,
   and the manifest capability (release resource type `payment`).
 - `/platform-events/:feature` plus `api/platformEvents/payments.ts` exporting
   `handle(event)`: dedupes on `event.id`, with a TODO where the app records the
   payment. In billing-stripe it hands the event to the existing
-  `StripeWebhookService`.
+  `StripeWebhookService`. In ecommerce-stripe it is the blueprint's working
+  handler: a paid Checkout Session marks its order paid (amount, currency and
+  a not-cancelled order checked first), an expired one fails the payment, and
+  PaymentIntent events go to the webhook controller's own handlers, which it
+  exports.
 
 ### Using it
 
@@ -736,6 +744,18 @@ The fee and the rate are settings: `forklaunch managed template update --slug
 the product, `forklaunch managed instance payments-gateway --id <id>
 --fee-percent 1` for one instance. Unset, the platform's `PAYMENTS_APPLICATION_FEES`
 and `PAYMENTS_RPM` apply.
+
+**Test mode, for demos (not live yet).** Platform support for test mode is still rolling out, and `PaymentsStatus.testMode` is typed in the `@forklaunch/core` release after 4.2.0 (not yet published). Until both ship, `payments.status()` has no `testMode` field. When it is live: the platform operator can mark an app environment,
+a product or one instance `mode: "test"` (an environment's is
+`settingsOverrides.payments.mode` on its gateway principal; ForkLaunch sets
+it). Its payments then go through a Stripe sandbox: same code, same calls, no
+real money. Onboarding takes Stripe's test data, test cards such as
+`4242 4242 4242 4242` pay, and `payments.status()` answers `testMode: true`
+so the app can show a "test mode" banner. Test mode has its own connected
+account; switching back to live finds the live one as it was. A test-mode
+caller never touches the live Connect key (if the platform has no sandbox
+key it gets 503 `payments_unconfigured`), and a live caller never touches the
+sandbox. The app holds no Stripe key either way.
 
 ### Events
 

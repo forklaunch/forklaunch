@@ -65,6 +65,7 @@ impl RetentionStore for InMemoryEcommerceStore {
                     if let Some(Record::Order(order)) =
                         records.get_mut(&(RecordKind::Order, id.clone()))
                     {
+                        order.customer_id = None;
                         order.updated_at = Some(now.clone());
                     }
                     markers.insert(id);

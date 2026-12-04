@@ -257,52 +257,95 @@ export class StripeWebhookService<
         break;
       }
 
-      case 'checkout.session.expired': {
-        await this.checkoutSessionService.handleCheckoutFailure({
-          id: event.data.object.id
-        });
-        break;
-      }
-
+      case 'checkout.session.expired':
       case 'checkout.session.completed': {
-        await this.checkoutSessionService.handleCheckoutSuccess({
-          id: event.data.object.id
-        });
+        // Stripe names the session by its cs_ id; ours is keyed by a local id.
+        // A session this service did not create (a payment link's, the
+        // Dashboard's, the app's own) is not ours to settle.
+        const localId = await this.checkoutSessionService.localIdFor(
+          event.data.object.id
+        );
+        if (!localId) {
+          this.openTelemetryCollector.info(
+            `${event.type}: checkout session ${event.data.object.id} was not created by this service; skipped`
+          );
+          break;
+        }
+        if (event.type === 'checkout.session.completed') {
+          await this.checkoutSessionService.handleCheckoutSuccess({
+            id: localId
+          });
+        } else {
+          await this.checkoutSessionService.handleCheckoutFailure({
+            id: localId
+          });
+        }
         break;
       }
 
       case 'payment_link.created':
         {
-          await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
-            {
-              id: event.data.object.id,
-              amount:
-                event.data.object.line_items?.data.reduce<number>(
-                  (total, item) => total + item.amount_total,
-                  0
-                ) ?? 0,
-              paymentMethods: event.data.object
-                .payment_method_types as PaymentMethodEnum[],
-              status: 'CREATED' as StatusEnum[keyof StatusEnum],
-              currency: event.data.object.currency as CurrencyEnum
-            }
+          // links made through this service are already stored: this event
+          // is Stripe echoing our own create, and storing it again duplicates it
+          if (
+            await this.paymentLinkService.localIdFor(event.data.object.id)
+          ) {
+            break;
+          }
+          // A link made elsewhere (the Dashboard, the app's own Stripe
+          // calls). Stored with Stripe's object, as links made here are, and
+          // remembered by its plink_ id, so payment_link.updated finds it.
+          const stored =
+            await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
+              {
+                id: event.data.object.id,
+                amount:
+                  event.data.object.line_items?.data.reduce<number>(
+                    (total, item) => total + item.amount_total,
+                    0
+                  ) ?? 0,
+                paymentMethods: event.data.object
+                  .payment_method_types as PaymentMethodEnum[],
+                status: 'CREATED' as StatusEnum[keyof StatusEnum],
+                currency: event.data.object.currency as CurrencyEnum
+              },
+              event.data.object
+            );
+          await this.paymentLinkService.rememberLocalId(
+            event.data.object.id,
+            stored.id
           );
         }
         break;
 
       case 'payment_link.updated': {
-        await this.paymentLinkService.basePaymentLinkService.updatePaymentLink({
-          id: event.data.object.id,
-          amount:
-            event.data.object.line_items?.data.reduce<number>(
-              (total, item) => total + item.amount_total,
-              0
-            ) ?? 0,
-          paymentMethods: event.data.object
-            .payment_method_types as PaymentMethodEnum[],
-          status: 'UPDATED' as StatusEnum[keyof StatusEnum],
-          currency: event.data.object.currency as CurrencyEnum
-        });
+        const localId = await this.paymentLinkService.localIdFor(
+          event.data.object.id
+        );
+        if (!localId) {
+          this.openTelemetryCollector.info(
+            `payment_link.updated: payment link ${event.data.object.id} was not created by this service; skipped`
+          );
+          break;
+        }
+        // With Stripe's object, as the service's own update passes it: the
+        // stored provider object stays Stripe's latest and keeps its plink_ id
+        // (mappers that require it reject an update without one).
+        await this.paymentLinkService.basePaymentLinkService.updatePaymentLink(
+          {
+            id: localId,
+            amount:
+              event.data.object.line_items?.data.reduce<number>(
+                (total, item) => total + item.amount_total,
+                0
+              ) ?? 0,
+            paymentMethods: event.data.object
+              .payment_method_types as PaymentMethodEnum[],
+            status: 'UPDATED' as StatusEnum[keyof StatusEnum],
+            currency: event.data.object.currency as CurrencyEnum
+          },
+          event.data.object
+        );
         break;
       }
 

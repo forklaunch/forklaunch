@@ -10,8 +10,8 @@ use forklaunch_axum::native::{
 };
 use forklaunch_axum::session::AuthenticatedSession;
 use forklaunch_core::agent::{
-    Agent, BoxFuture, McpServer, ModelBackend, ModelChunks, ModelError, Tool, contract,
-    service_tools,
+    Agent, BoxFuture, InMemoryApprovalStore, McpServer, ModelBackend, ModelChunks, ModelError,
+    Tool, contract, service_tools,
 };
 use forklaunch_core::auth::{AuthError, Principal};
 use forklaunch_core::contract::endpoint::{Endpoint, JsonBody, NoBody};
@@ -189,6 +189,7 @@ async fn agent_service(notes: &str, model: Arc<FakeModel>) -> String {
         .model("luna")
         .streaming(false)
         .continuation_secret("agent-secret")
+        .approval_store(InMemoryApprovalStore::new())
         .model_backend(model)
         .tool(
             Tool::new(
@@ -227,15 +228,18 @@ async fn agent_service(notes: &str, model: Arc<FakeModel>) -> String {
     .finish()
     .unwrap();
     let router = with_openapi(router, &registry, "/openapi.json", "v1").unwrap();
-    serve(
-        mount_http(
-            router,
-            &registry,
-            McpServerOptions::new("assistant", "1.0.0"),
-        )
-        .unwrap(),
-    )
-    .await
+    // The agent routes need a session, so the MCP endpoint checks one too.
+    let mut mcp = McpServerOptions::new("assistant", "1.0.0");
+    mcp.authenticate = Some(Arc::new(|parts: axum::http::request::Parts| {
+        Box::pin(async move {
+            parts
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some("Bearer user-token")
+        })
+    }));
+    serve(mount_http(router, &registry, mcp).unwrap()).await
 }
 
 #[tokio::test]
@@ -382,6 +386,16 @@ async fn agent_routes_list_tools_run_tasks_and_stream_events() {
         json!({"answer": "You have one note and the service is up.", "model": "luna",
                "toolCalls": [{"id": "c2", "name": "notes_mcp__status", "ok": true}]})
     );
+    // The same approval posted again is refused with 409 and runs nothing.
+    let replay = http
+        .post(format!("{base}/api/v1/agent/tasks"))
+        .bearer_auth("user-token")
+        .json(&json!({"continuation": continuation, "decision": "approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), 409);
+    assert_eq!(model.requests.lock().unwrap().len(), 3);
     let mcp_result = model.requests.lock().unwrap()[2]["messages"][5]["content"]
         .as_str()
         .unwrap()
@@ -495,9 +509,16 @@ async fn agent_routes_list_tools_run_tasks_and_stream_events() {
                 .is_some()
         );
     }
-    let client = McpClient::connect(McpClientOptions::new(format!("{base}/mcp")))
-        .await
-        .unwrap();
+    assert!(
+        McpClient::connect(McpClientOptions::new(format!("{base}/mcp")))
+            .await
+            .is_err()
+    );
+    let client = McpClient::connect(
+        McpClientOptions::new(format!("{base}/mcp")).header("authorization", "Bearer user-token"),
+    )
+    .await
+    .unwrap();
     let names: Vec<_> = client
         .list_tools()
         .await

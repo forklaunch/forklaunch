@@ -18,6 +18,7 @@ const JWKS_PUBLIC_KEY_URL = ci.resolve(tokens.JWKS_PUBLIC_KEY_URL);
 // organization is read with one plain query on the unencrypted column;
 // loading the Patient entity unscoped would try to decrypt its PHI.
 async function patientOrganization(patientId: string): Promise<string | undefined> {
+  // forklaunch-tenancy: allow GDPR erase/export (platform system roles only) must learn the patient's organization before it can bind it; reads only the plaintext organization_id by primary key
   const rows = await entityManagerFactory()
     .getConnection()
     .execute<{ organization_id: string }[]>(

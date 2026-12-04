@@ -35,7 +35,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -44,8 +44,24 @@ jobs:
         with:
           version: 11.28.7
 
+      # The bare `ubuntu` container talks to archive.ubuntu.com directly, which
+      # is sometimes unreachable from Actions for an hour at a time (2026-11-29:
+      # three runs in a row failed with "Unable to locate package git").
+      # Retry, and fall back to the Azure mirror that GitHub's own runner
+      # images use.
       - name: Install system dependencies
-        run: apt-get update && apt-get install -y git libatomic1
+        run: |
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
+              && apt-get install -y git libatomic1; then
+              exit 0
+            fi
+            echo "apt attempt $attempt failed; switching to azure.archive.ubuntu.com"
+            sed -i -E 's#https?://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' \
+              /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            sleep 10
+          done
+          exit 1
 
       - name: Install dependencies
         working-directory: ./framework

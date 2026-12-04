@@ -1168,9 +1168,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1549,7 +1549,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forklaunch-axum"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "bytes",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-common"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-regress",
  "ryu-js",
@@ -1594,11 +1594,12 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-core"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "ada-url",
  "aes-gcm",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "brotli",
@@ -1655,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-core-macros"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-common",
  "forklaunch-core",
@@ -1668,17 +1669,18 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-infrastructure-redis"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "redis",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
 name = "forklaunch-infrastructure-s3"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -1754,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-testing"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -1774,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-universal-sdk"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "chrono",
@@ -1791,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-validator"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "ada-url",
  "chrono",
@@ -1806,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ws"
-version = "0.3.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "futures-util",
@@ -3510,9 +3512,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -4156,7 +4158,6 @@ checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

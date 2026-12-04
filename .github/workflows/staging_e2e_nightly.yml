@@ -1,0 +1,153 @@
+name: Staging E2E
+
+# The whole path a user takes, against the STAGING platform, with the CLI
+# built from main: scaffold a TypeScript app with a Postgres service, create
+# the platform app (org-shared), `release create --local`, deploy (org-shared,
+# always-on), call the service (health, a database write and a read), then
+# destroy it through the platform. Nothing else tests this end to end.
+# Steps: .github/workflows/scripts/staging_e2e/run.sh
+#
+# ONE-TIME SETUP (a human, until then every run skips with a notice):
+#   1. On staging (https://staging.forklaunch.com), create a dedicated
+#      organization for this job only, e.g. "forklaunch-staging-e2e", with an
+#      active subscription or trial (deploys require one). Make sure its plan
+#      does not default components to platform-shared hosting.
+#   2. In that organization: Settings -> API keys -> create a key with role
+#      ApplicationAdmin (destroying an environment and deleting an application
+#      need Admin; ApplicationUser cannot clean up). Copy the flk_... key.
+#   3. In forklaunch/forklaunch -> Settings -> Secrets and variables -> Actions:
+#        secret   FL_STAGING_E2E_API_KEY   the flk_... key
+#        variable FL_STAGING_E2E_ORG_ID    the organization's id (the job
+#                                          refuses a key from any other org)
+#      Optional:
+#        secret   STAGING_E2E_SLACK_WEBHOOK_URL  incoming webhook for failures
+#                 (the platform repo's nightly uses SLACK_WEBHOOK_URL; the same
+#                 webhook works here)
+#        variable FL_STAGING_HOST  if the staging hostname changes (default
+#                 forklaunch-pl-staging-us-west-2-f7b7ae35.app.forklaunch.com)
+#
+# Guardrails: never platform-shared (staging and production share the
+# fl-platform-shared-<region>-pool name in one AWS account); the app is always
+# destroyed (if: always()); apps are named fl-e2e-<run id>-<attempt>; the job
+# is capped at 100 minutes.
+#
+# Staging sleeps outside weekdays 09:00-18:00 America/Los_Angeles (503s). The
+# schedule is 17:30 UTC Monday-Friday: 09:30 PST / 10:30 PDT. If staging still
+# answers 503 after 15 minutes, the run skips with a warning.
+on:
+  schedule:
+    - cron: '30 17 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      wake_wait_minutes:
+        description: 'Minutes to wait for a sleeping staging before skipping'
+        type: number
+        default: 15
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: staging-e2e
+  cancel-in-progress: false
+
+jobs:
+  staging-e2e:
+    name: Staging E2E (TypeScript + Postgres, org-shared)
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      FL_STAGING_E2E_API_KEY: ${{ secrets.FL_STAGING_E2E_API_KEY }}
+      FL_STAGING_E2E_ORG_ID: ${{ vars.FL_STAGING_E2E_ORG_ID }}
+      FL_STAGING_HOST: ${{ vars.FL_STAGING_HOST }}
+      STAGING_WAKE_WAIT_MINUTES: ${{ inputs.wake_wait_minutes || 15 }}
+      FORKLAUNCH_CLI: ${{ github.workspace }}/cli/target/release/forklaunch
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Preflight (credentials, staging awake, test org)
+        id: preflight
+        run: |
+          # Login happens here, so it needs the CLI; build it only when the
+          # credentials exist, or the skip would cost a full compile.
+          if [ -z "$FL_STAGING_E2E_API_KEY" ] || [ -z "$FL_STAGING_E2E_ORG_ID" ]; then
+            FORKLAUNCH_CLI=/bin/false bash .github/workflows/scripts/staging_e2e/run.sh preflight
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust
+        if: steps.preflight.outputs.configured == 'true'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Rust build cache
+        if: steps.preflight.outputs.configured == 'true'
+        uses: ./.github/actions/rust-build-cache
+        with:
+          family: staging-e2e
+          fallback-family: cli
+
+      - name: Build CLI from main
+        if: steps.preflight.outputs.configured == 'true'
+        working-directory: ./cli
+        run: cargo build --release
+
+      - name: Wait for staging and log in
+        id: ready
+        if: steps.preflight.outputs.configured == 'true'
+        run: bash .github/workflows/scripts/staging_e2e/run.sh preflight
+
+      # Generated applications pin Node 26 and pnpm 12 (see e2e_tests.yml).
+      - uses: actions/setup-node@v4
+        if: steps.ready.outputs.ready == 'true'
+        with:
+          node-version: '26'
+      - name: Install pnpm
+        if: steps.ready.outputs.ready == 'true'
+        run: npm install -g pnpm@12.23.0 && pnpm --version
+
+      - name: Scaffold and create the platform app (org-shared)
+        id: scaffold
+        if: steps.ready.outputs.ready == 'true'
+        run: bash .github/workflows/scripts/staging_e2e/run.sh scaffold
+
+      - name: Release (--local) and deploy (org-shared, always-on)
+        if: steps.ready.outputs.ready == 'true'
+        timeout-minutes: 55
+        run: bash .github/workflows/scripts/staging_e2e/run.sh deploy
+
+      - name: Call the service (health, database write and read)
+        if: steps.ready.outputs.ready == 'true'
+        timeout-minutes: 10
+        run: bash .github/workflows/scripts/staging_e2e/run.sh probe
+
+      - name: Destroy the app through the platform
+        if: always() && steps.scaffold.outputs.app_id != ''
+        timeout-minutes: 30
+        env:
+          APP_ID: ${{ steps.scaffold.outputs.app_id }}
+        run: bash .github/workflows/scripts/staging_e2e/run.sh destroy
+
+      - name: Save compiler cache
+        if: always() && steps.preflight.outputs.configured == 'true'
+        uses: ./.github/actions/rust-build-cache/save
+
+      - name: Alert on failure
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.STAGING_E2E_SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          APP_ID: ${{ steps.scaffold.outputs.app_id }}
+        run: |
+          echo "::error::Staging E2E failed: $RUN_URL"
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "STAGING_E2E_SLACK_WEBHOOK_URL is not set; the workflow failure is the alert."
+            exit 0
+          fi
+          text=":rotating_light: Staging E2E failed (scaffold -> release -> deploy -> probe -> destroy). App: ${APP_ID:-none created}. Run: $RUN_URL"
+          curl -fsS -X POST -H 'content-type: application/json' \
+            --data "$(jq -n --arg text "$text" '{text: $text}')" "$SLACK_WEBHOOK_URL"

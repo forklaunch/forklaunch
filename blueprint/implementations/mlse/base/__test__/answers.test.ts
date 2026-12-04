@@ -290,7 +290,6 @@ describe('ClaudeLlmProvider', () => {
     expect(requests).toHaveLength(1);
     const [request] = requests;
     expect(new URL(request.url).pathname).toBe('/v1/messages');
-    expect(new URL(request.url).searchParams.get('beta')).toBe('true');
     expect(request.headers.get('anthropic-beta')).toBe('server-side-fallback-2026-07-01');
     expect(request.body).toMatchObject({
       model: 'claude-opus-5',

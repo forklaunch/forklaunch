@@ -131,7 +131,7 @@ pub(crate) fn render_agent_config(
         ));
     }
     format!(
-        "import {{ {} }} from '@forklaunch/core/agent';\nimport {{ currentTime }} from './tools/currentTime.tool';\n\n/**\n * The {agent_name} agent. Tools follow MCP: only tools annotated\n * `readOnlyHint: true` run without asking; every other tool waits for the\n * user's approval. Read the `agents` skill before adding tools.\n */\nexport const agent = defineAgent({{\n  name: {},\n  instructions: {},\n  // Optional: model (default AGENT_MODEL) and limits, e.g. {{ maxSteps: 8 }}.\n  sources: [\n{}\n  ]\n}});\n",
+        "import {{ {} }} from '@forklaunch/core/agent';\nimport {{ ci, tokens }} from './bootstrapper';\nimport {{ currentTime }} from './tools/currentTime.tool';\n\n/**\n * The {agent_name} agent. Tools follow MCP: only tools annotated\n * `readOnlyHint: true` run without asking; every other tool waits for the\n * user's approval. Read the `agents` skill before adding tools.\n */\nexport const agent = defineAgent({{\n  name: {},\n  instructions: {},\n  // Optional: model (default AGENT_MODEL) and limits, e.g. {{ maxSteps: 8 }}.\n  sources: [\n{}\n  ],\n  // Each approval can be used once, on every copy of this service: decided\n  // approvals are recorded in the app's Redis cache. Without a store, tools\n  // that need approval are switched off. ttlMs (default 15 minutes) is how\n  // long the user has to decide.\n  approvals: {{ store: () => ci.resolve(tokens.TtlCache) }}\n}});\n",
         imports.join(", "),
         ts_string(agent_name),
         ts_string(instructions),
@@ -351,7 +351,7 @@ impl CliCommand for AgentCommand {
                     && !manifest_data.projects.iter().any(|p| p.name == input)
             },
             |_| {
-                "Agent name must be new, cannot be a substring of the application name, and cannot be empty or include numbers or spaces. Please try again"
+                "Agent name must be new, cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -597,6 +597,9 @@ mod tests {
         assert!(config.contains("(HEALTH_RECORDS_URL)"));
         assert!(config.contains("process.env.MY_LINEAR_MCP_URL"));
         assert!(config.contains("process.env.MY_LINEAR_MCP_TOKEN"));
+        // Approvals are single-use through the service's own Redis cache.
+        assert!(config.contains("import { ci, tokens } from './bootstrapper';"));
+        assert!(config.contains("approvals: { store: () => ci.resolve(tokens.TtlCache) }"));
         let plain = render_agent_config("assistant", "x", &[], &[]);
         assert!(plain.contains("import { defineAgent, localTools } from"));
         assert!(!plain.contains("serviceTools"));

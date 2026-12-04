@@ -18,6 +18,21 @@ let harness: BlueprintTestHarness;
 
 dotenv.config({ path: path.join(__dirname, '../.env.test') });
 
+// .env.test is git-ignored in generated applications, so a fresh checkout
+// (CI) has none: these test-only values apply wherever it sets nothing. The
+// CLI fills in the application's database when it copies this module.
+const testEnvDefaults: Record<string, string> = {
+  DATABASE_TYPE: '{{database}}',
+  ENCRYPTION_KEY: 'test-encryption-key-not-a-real-secret',
+  DB_SSL: 'false',
+  TWILIO_ACCOUNT_SID: '',
+  TWILIO_AUTH_TOKEN: '',
+  TWILIO_FROM_NUMBER: ''
+};
+for (const [key, value] of Object.entries(testEnvDefaults)) {
+  process.env[key] ??= value;
+}
+
 export const setupTestDatabase = async (): Promise<TestSetupResult> => {
   harness = new BlueprintTestHarness({
     getConfig: async () => {

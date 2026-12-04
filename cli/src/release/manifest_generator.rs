@@ -11,7 +11,10 @@ use crate::{
     constants::RELEASE_MANIFEST_SCHEMA_VERSION,
     core::{
         ast::infrastructure::{
-            compliance::scan_all_compliance, integrations::Integration,
+            compliance::{
+                EntityKey, FieldClassificationsByEntity, RetentionByEntity, scan_all_compliance,
+            },
+            integrations::Integration,
             worker_config::WorkerConfig as AstWorkerConfig,
         },
         library_scanner::{
@@ -216,6 +219,12 @@ pub(crate) struct ReleaseComplianceData {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleaseEntityCompliance {
     pub name: String,
+    /// The module (service directory) that declares this entity. Two modules
+    /// can each declare an entity with the same name, so `name` alone does not
+    /// identify one. Optional and additive: a reader that ignores it sees the
+    /// same shape as before, and older manifests without it still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     pub fields: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention: Option<ReleaseRetentionConfig>,
@@ -225,6 +234,10 @@ pub(crate) struct ReleaseEntityCompliance {
 pub(crate) struct ReleaseRetentionConfig {
     pub duration: String,
     pub action: String,
+    /// Date property the duration counts from when it is not `createdAt`.
+    /// Additive: omitted for the default, and older manifests still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -304,6 +317,12 @@ pub(crate) struct ServiceConfig {
     pub privileged: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serves: Option<Vec<ServingPortDefinition>>,
+    /// The manifest's `stopTimeout`, in seconds (see ProjectMetadata).
+    #[serde(rename = "stopTimeout", skip_serializing_if = "Option::is_none")]
+    pub stop_timeout: Option<u32>,
+    /// The manifest's `taskProtection` (see ProjectMetadata).
+    #[serde(rename = "taskProtection", skip_serializing_if = "Option::is_none")]
+    pub task_protection: Option<bool>,
 }
 
 /// Release-manifest shape of a `[[projects.serves]]` entry. The platform
@@ -700,6 +719,66 @@ fn project_build_context(
     Some(manifest.modules_path.clone())
 }
 
+/// The Dockerfiles, and the ignore files Docker reads with them, that the
+/// release manifest points the platform's image build at: every component's
+/// `dockerfile` in its `buildContext`, as absolute paths that exist.
+///
+/// The platform reads a Dockerfile containing `/` from the release root and
+/// any other from the build context; Compose reads it from the context. Both
+/// readings are checked, so whichever the build uses is found.
+pub(crate) fn release_build_files(
+    app_root: &Path,
+    manifest: &ApplicationManifestData,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut add = |path: PathBuf| {
+        if path.is_file() && !files.contains(&path) {
+            files.push(path);
+        }
+    };
+    for project in &manifest.projects {
+        let context = app_root.join(
+            project_build_context(app_root, manifest, project).unwrap_or_else(|| ".".to_string()),
+        );
+        let dockerfile = project_dockerfile(app_root, manifest, project);
+        let mut candidates = vec![context.join(&dockerfile)];
+        if dockerfile.contains('/') {
+            candidates.push(app_root.join(&dockerfile));
+        }
+        for candidate in candidates {
+            let Some(candidate) = normalize_path(&candidate) else {
+                continue;
+            };
+            let ignore = PathBuf::from(format!("{}.dockerignore", candidate.display()));
+            add(candidate);
+            add(ignore);
+        }
+        if let Some(context) = normalize_path(&context) {
+            add(context.join(".dockerignore"));
+        }
+    }
+    files
+}
+
+/// Resolve `.` and `..` without touching the filesystem; None if `..` climbs
+/// past the start of the path.
+fn normalize_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 fn project_native_worker_role(project: &ProjectEntry, role: &str) -> Option<String> {
     if !project_is_rust(project) {
         return None;
@@ -894,6 +973,8 @@ pub(crate) fn generate_release_manifest(
                     is_worker_service: None,
                     privileged: project.metadata.as_ref().and_then(|m| m.privileged),
                     serves: serving_ports(project),
+                    stop_timeout: project.metadata.as_ref().and_then(|m| m.stop_timeout),
+                    task_protection: project.metadata.as_ref().and_then(|m| m.task_protection),
                 }),
                 build_context: project_build_context(app_root, manifest, project),
                 dockerfile: Some(project_dockerfile(app_root, manifest, project)),
@@ -1035,6 +1116,8 @@ pub(crate) fn generate_release_manifest(
                         is_worker_service: Some(true),
                         privileged: project.metadata.as_ref().and_then(|m| m.privileged),
                         serves: serving_ports(project),
+                        stop_timeout: project.metadata.as_ref().and_then(|m| m.stop_timeout),
+                        task_protection: project.metadata.as_ref().and_then(|m| m.task_protection),
                     }),
                     build_context: project_build_context(app_root, manifest, project),
                     dockerfile: Some(project_dockerfile(app_root, manifest, project)),
@@ -1148,6 +1231,8 @@ pub(crate) fn generate_release_manifest(
         }
     }
 
+    attach_voice_flows(app_root, manifest, &mut resources)?;
+
     let infrastructure = InfrastructureConfig {
         regions: vec![],
         resources: if resources.is_empty() {
@@ -1188,31 +1273,7 @@ pub(crate) fn generate_release_manifest(
     let compliance_data = scan_all_compliance(&modules_root).ok().map(
         |(field_classifications, retention_policies)| {
             let compliance_config = manifest.compliance.as_ref();
-            let mut entity_names: std::collections::BTreeSet<String> =
-                std::collections::BTreeSet::new();
-            entity_names.extend(field_classifications.keys().cloned());
-            entity_names.extend(retention_policies.keys().cloned());
-
-            let entities: Vec<ReleaseEntityCompliance> = entity_names
-                .into_iter()
-                .map(|name| {
-                    let fields = field_classifications
-                        .get(&name)
-                        .cloned()
-                        .unwrap_or_default();
-                    let retention = retention_policies
-                        .get(&name)
-                        .map(|r| ReleaseRetentionConfig {
-                            duration: r.duration.clone(),
-                            action: r.action.clone(),
-                        });
-                    ReleaseEntityCompliance {
-                        name,
-                        fields,
-                        retention,
-                    }
-                })
-                .collect();
+            let entities = release_compliance_entities(&field_classifications, &retention_policies);
 
             ReleaseComplianceData {
                 entities,
@@ -1250,6 +1311,64 @@ pub(crate) fn generate_release_manifest(
     })
 }
 
+/// One compliance record per (module, entity). Keyed by bare name, two
+/// modules that each declare a `Patient` collapsed into whichever directory
+/// was read last; each now gets its own record, in a stable order, with the
+/// module that declares it.
+fn release_compliance_entities(
+    field_classifications: &FieldClassificationsByEntity,
+    retention_policies: &RetentionByEntity,
+) -> Vec<ReleaseEntityCompliance> {
+    let mut entity_keys: std::collections::BTreeSet<EntityKey> = std::collections::BTreeSet::new();
+    entity_keys.extend(field_classifications.keys().cloned());
+    entity_keys.extend(retention_policies.keys().cloned());
+
+    entity_keys
+        .into_iter()
+        .map(|key| {
+            let fields = field_classifications.get(&key).cloned().unwrap_or_default();
+            let retention = retention_policies
+                .get(&key)
+                .map(|r| ReleaseRetentionConfig {
+                    duration: r.duration.clone(),
+                    action: r.action.clone(),
+                    from: r.from.clone(),
+                });
+            ReleaseEntityCompliance {
+                name: key.entity,
+                module: Some(key.module),
+                fields,
+                retention,
+            }
+        })
+        .collect()
+}
+
+/// The call flows each project declares (`infra add <project> voice --flow
+/// <name>`), as `config.flows` on its components' voice resources: the
+/// files' content, which the platform publishes on deploy.
+fn attach_voice_flows(
+    app_root: &Path,
+    manifest: &ApplicationManifestData,
+    resources: &mut [ResourceDefinition],
+) -> Result<()> {
+    for (components, flows) in crate::voice::release_flows(app_root, &manifest.projects)? {
+        for resource in resources.iter_mut() {
+            let bound = resource
+                .service_name
+                .as_ref()
+                .is_some_and(|service| components.contains(service));
+            if resource.resource_type == "voice" && bound {
+                resource
+                    .config
+                    .get_or_insert_with(HashMap::new)
+                    .insert("flows".to_string(), Value::Array(flows.clone()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Platform-held capabilities as resources, one per capability, bound to the
 /// service. The type is the platform's IntegrationType literal.
 fn add_capability_resources(
@@ -1269,6 +1388,50 @@ fn add_capability_resources(
             service_name: Some(service_name.to_string()),
         });
     }
+}
+
+/// The project's object store as a resource bound to `service_name`.
+///
+/// A store declared on a bucket that already exists carries it in `config`:
+/// `existingBucket` (the bucket's name) and `prefixes` (the key prefixes of
+/// it this component may read and write). The platform then creates no
+/// bucket, key or CORS rule for the resource and grants the component's task
+/// role those prefixes only.
+fn add_object_store_resource(
+    service_name: &str,
+    inventory: &ResourceInventory,
+    resources: &mut Vec<ResourceDefinition>,
+) {
+    let Some(object_store) = &inventory.object_store else {
+        return;
+    };
+    let config = inventory.object_store_bucket.as_ref().map(|bucket| {
+        HashMap::from([
+            ("existingBucket".to_string(), Value::String(bucket.clone())),
+            (
+                "prefixes".to_string(),
+                Value::Array(
+                    inventory
+                        .object_store_prefixes
+                        .iter()
+                        .flatten()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
+        ])
+    });
+    resources.push(ResourceDefinition {
+        id: format!("{}-storage", service_name),
+        // Object storage maps to the "objectstore" integration type
+        resource_type: "objectstore".to_string(),
+        name: format!("{}-storage", service_name),
+        technology: object_store.clone(),
+        region: None,
+        config,
+        service_name: Some(service_name.to_string()),
+    });
 }
 
 fn add_resources_from_inventory(
@@ -1334,18 +1497,7 @@ fn add_resources_from_inventory(
 
     add_capability_resources(service_name, inventory, resources);
 
-    if let Some(object_store) = &inventory.object_store {
-        resources.push(ResourceDefinition {
-            id: format!("{}-storage", service_name),
-            // Object storage maps to the "objectstore" integration type
-            resource_type: "objectstore".to_string(),
-            name: format!("{}-storage", service_name),
-            technology: object_store.clone(),
-            region: None,
-            config: None,
-            service_name: Some(service_name.to_string()),
-        });
-    }
+    add_object_store_resource(service_name, inventory, resources);
 }
 
 /// Adds non-database resources from inventory (cache, queue, object_store).
@@ -1387,17 +1539,7 @@ fn add_non_db_resources(
 
     add_capability_resources(service_name, inventory, resources);
 
-    if let Some(object_store) = &inventory.object_store {
-        resources.push(ResourceDefinition {
-            id: format!("{}-storage", service_name),
-            resource_type: "objectstore".to_string(),
-            name: format!("{}-storage", service_name),
-            technology: object_store.clone(),
-            region: None,
-            config: None,
-            service_name: Some(service_name.to_string()),
-        });
-    }
+    add_object_store_resource(service_name, inventory, resources);
 }
 
 #[cfg(test)]
@@ -1408,6 +1550,60 @@ mod tests {
 
     use super::*;
     use crate::core::manifest::{ProjectMetadata, ResourceInventory};
+
+    #[test]
+    fn compliance_entities_keep_same_named_entities_per_module() {
+        use crate::core::ast::infrastructure::compliance::RetentionInfo;
+
+        let mut fields = FieldClassificationsByEntity::new();
+        fields.insert(
+            EntityKey::new("visits", "Patient"),
+            HashMap::from([("notes".to_string(), "phi".to_string())]),
+        );
+        fields.insert(
+            EntityKey::new("cac", "Patient"),
+            HashMap::from([("ssn".to_string(), "phi".to_string())]),
+        );
+        let mut retention = RetentionByEntity::new();
+        retention.insert(
+            EntityKey::new("cac", "Patient"),
+            RetentionInfo {
+                duration: "P7Y".to_string(),
+                action: "anonymize".to_string(),
+                from: None,
+            },
+        );
+
+        let entities = release_compliance_entities(&fields, &retention);
+        let json = serde_json::to_value(&entities).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {
+                    "name": "Patient",
+                    "module": "cac",
+                    "fields": { "ssn": "phi" },
+                    "retention": { "duration": "P7Y", "action": "anonymize" }
+                },
+                {
+                    "name": "Patient",
+                    "module": "visits",
+                    "fields": { "notes": "phi" }
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn compliance_entity_without_module_still_parses() {
+        // Manifests written before `module` existed carry only the name.
+        let entity: ReleaseEntityCompliance =
+            serde_json::from_value(serde_json::json!({ "name": "Order", "fields": {} })).unwrap();
+        assert_eq!(entity.name, "Order");
+        assert!(entity.module.is_none());
+        let back = serde_json::to_value(&entity).unwrap();
+        assert!(back.get("module").is_none());
+    }
 
     fn rust_release_test_manifest() -> ApplicationManifestData {
         ApplicationManifestData {
@@ -1452,6 +1648,9 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
+                        object_store_bucket: None,
+                        object_store_prefixes: None,
                     }),
                     routers: Some(vec!["users".to_string()]),
                     metadata: Some(ProjectMetadata {
@@ -1477,6 +1676,9 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
+                        object_store_bucket: None,
+                        object_store_prefixes: None,
                     }),
                     routers: None,
                     metadata: Some(ProjectMetadata {
@@ -1519,6 +1721,56 @@ mod tests {
             framework: None,
             compliance: None,
         }
+    }
+
+    #[test]
+    fn an_object_store_on_an_existing_bucket_carries_the_bucket_and_prefixes() {
+        let inventory = |bucket: Option<&str>| ResourceInventory {
+            database: None,
+            cache: Some("bullmq".to_string()),
+            queue: None,
+            object_store: Some("s3".to_string()),
+            redis_partition: None,
+            capabilities: None,
+            voice_flows: None,
+            object_store_bucket: bucket.map(str::to_string),
+            object_store_prefixes: bucket
+                .map(|_| vec!["applications/".to_string(), "releases/".to_string()]),
+        };
+        // A worker project is two components; each gets the declaration.
+        let mut resources = Vec::new();
+        add_resources_from_inventory(
+            "jobs-service",
+            &inventory(Some("shared")),
+            &mut resources,
+            false,
+        );
+        add_non_db_resources("jobs-worker", &inventory(Some("shared")), &mut resources);
+        let stores: Vec<&ResourceDefinition> = resources
+            .iter()
+            .filter(|resource| resource.resource_type == "objectstore")
+            .collect();
+        assert_eq!(stores.len(), 2);
+        for (store, component) in stores.iter().zip(["jobs-service", "jobs-worker"]) {
+            assert_eq!(store.name, format!("{component}-storage"));
+            assert_eq!(store.service_name.as_deref(), Some(component));
+            assert_eq!(
+                serde_json::to_value(store).unwrap()["config"],
+                serde_json::json!({
+                    "existingBucket": "shared",
+                    "prefixes": ["applications/", "releases/"]
+                })
+            );
+        }
+        // A platform bucket declares nothing extra.
+        let mut resources = Vec::new();
+        add_resources_from_inventory("api", &inventory(None), &mut resources, false);
+        let store = resources
+            .iter()
+            .find(|resource| resource.resource_type == "objectstore")
+            .unwrap();
+        assert!(store.config.is_none());
+        assert!(serde_json::to_value(store).unwrap().get("config").is_none());
     }
 
     #[test]
@@ -1666,6 +1918,116 @@ mod tests {
             panic!("email worker should have worker config");
         };
         assert_eq!(worker_config.worker_type, WorkerType::PostgreSQL);
+    }
+
+    fn typescript_release_test_manifest() -> ApplicationManifestData {
+        let mut manifest = rust_release_test_manifest();
+        manifest.modules_path = "src/modules".to_string();
+        manifest.runtime = "node".to_string();
+        manifest.language = Some("typescript".to_string());
+        manifest.application_language = Some("typescript".to_string());
+        manifest.cargo_workspace = None;
+        for project in &mut manifest.projects {
+            if let Some(metadata) = project.metadata.as_mut() {
+                metadata.language = Some("typescript".to_string());
+            }
+        }
+        manifest
+    }
+
+    fn write_files(root: &Path, files: &[&str]) {
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn release_build_files_finds_the_scaffolds_root_dockerfile() {
+        // The TypeScript scaffold: Dockerfile at the app root, built with the
+        // app root as context; the pnpm workspace lives in src/modules.
+        let root = TempDir::new().unwrap();
+        let manifest = typescript_release_test_manifest();
+        write_files(
+            root.path(),
+            &[
+                "Dockerfile",
+                "Dockerfile.dockerignore",
+                "src/modules/package.json",
+            ],
+        );
+        let services: String = manifest
+            .projects
+            .iter()
+            .map(|p| {
+                format!(
+                    "  {}:\n    build: {{context: ., dockerfile: Dockerfile}}\n",
+                    p.name
+                )
+            })
+            .collect();
+        std::fs::write(
+            root.path().join("docker-compose.yaml"),
+            format!("services:\n{services}"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            release_build_files(root.path(), &manifest),
+            vec![
+                root.path().join("Dockerfile"),
+                root.path().join("Dockerfile.dockerignore"),
+            ]
+        );
+    }
+
+    #[test]
+    fn release_build_files_follows_a_compose_context_inside_modules() {
+        let root = TempDir::new().unwrap();
+        let manifest = typescript_release_test_manifest();
+        write_files(
+            root.path(),
+            &[
+                "Dockerfile",
+                "src/modules/Dockerfile",
+                "src/modules/.dockerignore",
+                "src/modules/package.json",
+            ],
+        );
+        let services: String = manifest
+            .projects
+            .iter()
+            .map(|p| {
+                format!(
+                    "  {}:\n    build: {{context: src/modules, dockerfile: Dockerfile}}\n",
+                    p.name
+                )
+            })
+            .collect();
+        std::fs::write(
+            root.path().join("docker-compose.yaml"),
+            format!("services:\n{services}"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            release_build_files(root.path(), &manifest),
+            vec![
+                root.path().join("src/modules/Dockerfile"),
+                root.path().join("src/modules/.dockerignore"),
+            ]
+        );
+    }
+
+    #[test]
+    fn release_build_files_skips_missing_files_and_paths_above_the_root() {
+        let root = TempDir::new().unwrap();
+        let mut manifest = typescript_release_test_manifest();
+        manifest.dockerfile = Some("../../../../../../../../../../Elsewhere.Dockerfile".into());
+        assert!(release_build_files(root.path(), &manifest).is_empty());
+        manifest.dockerfile = None;
+        assert!(release_build_files(root.path(), &manifest).is_empty());
     }
 
     #[test]
@@ -2132,9 +2494,52 @@ mod tests {
             is_worker_service: None,
             privileged: None,
             serves: None,
+            stop_timeout: None,
+            task_protection: None,
         };
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["hostingType"], "ecs-ec2");
+    }
+
+    #[test]
+    fn test_service_config_carries_stop_timeout_and_task_protection() {
+        let metadata: ProjectMetadata =
+            toml::from_str("type = \"database\"\nstopTimeout = 120\ntaskProtection = true\n")
+                .unwrap();
+        assert_eq!(metadata.stop_timeout, Some(120));
+        assert_eq!(metadata.task_protection, Some(true));
+        let config = ServiceConfig {
+            service_type: ConfigType::Service,
+            controllers: None,
+            integrations: None,
+            open_api_spec: None,
+            dependencies: None,
+            runtime_dependencies: None,
+            instance_size: None,
+            hosting_type: None,
+            health_check: None,
+            is_worker_service: Some(true),
+            privileged: None,
+            serves: None,
+            stop_timeout: metadata.stop_timeout,
+            task_protection: metadata.task_protection,
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["stopTimeout"], 120);
+        assert_eq!(json["taskProtection"], true);
+        // Kept when the manifest is written back.
+        let written = toml::to_string(&metadata).unwrap();
+        assert!(written.contains("stopTimeout = 120"), "{written}");
+        assert!(written.contains("taskProtection = true"), "{written}");
+
+        let absent = ServiceConfig {
+            stop_timeout: None,
+            task_protection: None,
+            ..config
+        };
+        let json = serde_json::to_value(&absent).unwrap();
+        assert!(json.get("stopTimeout").is_none());
+        assert!(json.get("taskProtection").is_none());
     }
 
     #[test]
@@ -2152,6 +2557,8 @@ mod tests {
             is_worker_service: None,
             privileged: None,
             serves: None,
+            stop_timeout: None,
+            task_protection: None,
         };
         let json = serde_json::to_value(&config).unwrap();
         assert!(

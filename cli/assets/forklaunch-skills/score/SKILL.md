@@ -38,11 +38,16 @@ report-card contract.
 | *(none)* | a readable terminal summary, followed by the remediation prompt — the default |
 | `--offline` | deterministic checks only: no upload, no auth, no cost (newer CLIs) |
 | `--no-share` | score online but skip minting the share link (newer CLIs) |
+| `--share scores\|full` | what the link shows: scores (default; no findings or code) or the full report |
+| `--share-expires never\|DAYS` | how long the link works; `never` is for scores links only (works until revoked); full links always expire, at most 30 days |
+| `--reshare <link>` | a new link to the card behind one of your own share links, without scoring again (takes `--share`, `--share-expires`) |
 | `--json` | the raw report card, for tooling (includes `remediationPrompt`) |
 | `--prompt` | print only the remediation prompt (no summary) |
 | `--prompt-scope not-met\|undecided\|both` | what the prompt covers: open findings and failed requirements, the requirements the reviewers could not decide (the agent first checks whether each is already met, makes it demonstrable if so, implements it if not), or both (default) |
 | `--pretty` | pretty-print the JSON |
 | `--min-score N` | exit non-zero if `overall` is below N — for CI |
+| `--job <id>` | pick up an analysis that is already running or finished, by its job id, instead of uploading again |
+| `--cancel <id>` | stop a queued or running analysis: nothing is recorded and its uploaded source is deleted (the person who started it, or an org admin) |
 | `-p, --path <dir>` | app root (defaults to the manifest in the current directory) |
 
 **In a build loop, use `--offline`.** The per-pass check is supposed to be free

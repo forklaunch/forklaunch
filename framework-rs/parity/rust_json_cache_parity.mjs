@@ -18,7 +18,8 @@ const url=process.env.FORKLAUNCH_TEST_REDIS_URL??'redis://127.0.0.1:32770/12';
 const transport=redisTransport(url),keys=[];
 const client={
  exists:key=>transport.command('EXISTS',key),
- keys:pattern=>transport.command('KEYS',pattern),
+ // listKeys walks the keyspace with SCAN (node-redis scanIterator yields one batch of keys per page).
+ async *scanIterator({MATCH,COUNT}){let cursor='0';do{const [next,batch]=await transport.command('SCAN',cursor,'MATCH',MATCH,'COUNT',COUNT);cursor=next;yield batch;}while(cursor!=='0');},
  del:key=>transport.command('DEL',key),
  set:(key,value,options)=>transport.command('SET',key,value,'PX',options.PX),
  lPush:(key,value)=>transport.command('LPUSH',key,value),
@@ -29,7 +30,8 @@ const client={
 const common={};
 for(const helper of ['safeParse','safeStringify']){const file=path.join(root,`framework/common/src/${helper}.ts`);const module=new Module(file);module.filename=file;module._compile(compile(await readFile(file,'utf8')),file);Object.assign(common,module.exports);}
 const exports={};
-vm.runInNewContext(compile(await readFile(path.join(root,'framework/infrastructure/redis/index.ts'),'utf8')),{exports,Buffer,require(name){
+// The source reads its default key prefix from process.env (REDIS_KEY_PREFIX); give it the real one.
+vm.runInNewContext(compile(await readFile(path.join(root,'framework/infrastructure/redis/index.ts'),'utf8')),{exports,Buffer,process:{env:process.env},require(name){
  if(name==='@forklaunch/common')return common;
  if(name==='@forklaunch/core/http')return {evaluateTelemetryOptions:()=>({enabled:{logging:false}})};
  if(name==='redis')return {createClient:()=>client};
@@ -154,7 +156,7 @@ try{
   assert.equal((await native([{op:'deleteBatch',keys:[raw,' ']}]))[0].error,'redis_cache_invalid_key');
   assert.equal(await actual.peekRecord(raw),true);
   const [listed,prefixPeeks]=await native([{op:'keys',key:raw},{op:'peekPrefix',key:raw}],{tenant:null});
-  assert.deepEqual(listed,await actual.listKeys(raw));
+  assert.deepEqual(listed,Array.from(await actual.listKeys(raw)));
   assert.deepEqual(prefixPeeks,[[raw,true]]);
   assert.deepEqual(Array.from(await actual.peekBatchRecords(raw)),[true]);
   assert.deepEqual(await native([{op:'peekPrefix',key:literal}],{tenant:null}),[[[literal,true]]]);
@@ -162,7 +164,7 @@ try{
   for(const suffix of ['a','b','ab','x','?','[a]']){const globKey=globPrefix+suffix;keys.push(globKey);await transport.command('SET',globKey,'opaque');}
   for(const suffix of ['','[ab]','?','a','[!x]','\\?','\\[a\\]']) {
    const pattern=globPrefix+suffix;
-   assert.deepEqual((await native([{op:'matchingKeys',key:pattern+'*'}],{tenant:null}))[0],(await actual.listKeys(pattern)).sort());
+   assert.deepEqual((await native([{op:'matchingKeys',key:pattern+'*'}],{tenant:null}))[0],Array.from(await actual.listKeys(pattern)).sort());
   }
 
   assert.deepEqual(await native([{op:'deleteBatch',keys:[raw,list,corrupt,raw,absentPeek]},{op:'peekBatch',keys:[raw,list,corrupt]}],{tenant:null}),[3,[false,false,false]]);

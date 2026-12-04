@@ -12,7 +12,10 @@ export const Order = defineComplianceEntity({
   name: 'Order',
   properties: {
     ...sqlBaseProperties,
-    customerId: fp.string().nullable().compliance('none'),
+    // Identifies the person who placed the order: personal data, encrypted
+    // at rest and queryable, so data-subject export/erasure can select a
+    // customer's orders (see cart.entity.ts).
+    customerId: fp.string().nullable().compliance('pii', { queryable: true }),
     // Set only for orders created via the checkout endpoint (see
     // checkout.controller.ts) — null for orders created directly through
     // order.controller.ts's own createOrder. It's how checkout recognizes

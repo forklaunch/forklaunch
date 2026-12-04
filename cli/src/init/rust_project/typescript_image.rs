@@ -16,6 +16,24 @@ const BUILD_TOOL: &str = "/forklaunch/production-build.mjs";
 const BUILD_PLAN: &str = "/forklaunch/production.json";
 const PRODUCTION_BUILD_SOURCE: &str = include_str!("typescript_image/production_build.mjs");
 
+/// The daily retention script, relative to a service package.
+const RETENTION_SOURCE: &str = "scripts/enforce-retention.ts";
+
+/// Points the image's `retention:enforce` script at the bundled retention run.
+///
+/// The platform's schedule starts the daily data-retention job by overriding
+/// the container command with `cd <service> && <pm> run retention:enforce`.
+/// In the source tree that script is `pnpm tsx scripts/enforce-retention.ts`
+/// (or `bun run …`), which cannot run in the production image: it has no tsx
+/// and no TypeScript sources. Only the copy inside the image changes; the
+/// repository keeps the development script.
+fn retention_script_rewrite(runtime: &str, relative: &str) -> String {
+    let script = format!("{runtime} --enable-source-maps production/retention.mjs");
+    format!(
+        "{runtime} -e \"const fs=require('fs');const f='/out/{relative}/package.json';const p=JSON.parse(fs.readFileSync(f,'utf8'));p.scripts={{...p.scripts,'retention:enforce':'{script}'}};fs.writeFileSync(f,JSON.stringify(p,null,2)+'\\\\n')\""
+    )
+}
+
 /// `build:production` scripts earlier CLI builds wrote before the bundler moved
 /// into the generated Dockerfile; they are removed when the image regenerates.
 fn retired_production_script(script: &str) -> bool {
@@ -668,6 +686,12 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
         if !entries.contains(&json!(entry)) {
             entries.push(json!(entry));
         }
+        // The daily retention run is a process of its own: the platform's
+        // schedule starts it as `<pm> run retention:enforce`, which the image
+        // points at this bundle (see RETENTION_SCRIPT below).
+        if path.join(RETENTION_SOURCE).is_file() && !entries.contains(&json!("retention")) {
+            entries.push(json!("retention"));
+        }
         // A fresh service may not have created its first migration directory yet.
         // Its database contract still owns a migration process (initially a no-op).
         if let Some(database) = manifest
@@ -1014,7 +1038,13 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
             "COPY <<\"FORKLAUNCH_EOF\" {path}\n{content}FORKLAUNCH_EOF\n"
         ));
     }
-    docker.push_str(&format!("WORKDIR /app/{modules}\nRUN {package_manager} install --frozen-lockfile{}\nRUN {package_manager} run build\nRUN {runtime} {BUILD_TOOL} {BUILD_PLAN}\nRUN mkdir -p /out\n", if bun { " --ignore-scripts" } else { "" }));
+    docker.push_str(&format!("WORKDIR /app/{modules}\nRUN {package_manager} install --frozen-lockfile{}\nRUN {package_manager} run build\nRUN {runtime} {BUILD_TOOL} {BUILD_PLAN}\n", if bun { " --ignore-scripts" } else { "" }));
+    // Every step that writes the production tree runs in one RUN: BuildKit
+    // snapshots the layer after each instruction, and with a growing /out that
+    // costs tens of seconds per step even for a bare mkdir. The steps are
+    // chained with `&&` so the first failure fails the build, as separate RUNs
+    // did (`set -e` alone ignores failures on the left of an `&&`).
+    let mut assembly = vec!["mkdir -p /out".to_owned()];
     for project in projects.values() {
         let directory = project["directory"].as_str().unwrap();
         let name = project["package"].as_str().unwrap();
@@ -1033,34 +1063,60 @@ pub(super) fn reconcile(root: &Path) -> Result<()> {
             // time from the full metadata, which the frozen install does not
             // leave in the offline mirror (ERR_PNPM_NO_OFFLINE_META). The
             // frozen lockfile still forbids any re-resolution.
-            docker.push_str(&format!("RUN pnpm --filter {name} --prod deploy --frozen-lockfile /out/{directory}\nRUN mkdir -p /out/{directory}/production && cp -R {directory}/production/. /out/{directory}/production/\n"));
+            assembly.push(format!(
+                "pnpm --filter {name} --prod deploy --frozen-lockfile /out/{directory}"
+            ));
+            assembly.push(format!("mkdir -p /out/{directory}/production && cp -R {directory}/production/. /out/{directory}/production/"));
         }
     }
     if bun {
         // Keep the original lock and workspace graph, install only production
         // dependencies, and copy compiled code rather than TypeScript sources.
-        docker.push_str("RUN cp package.json bun.lock /out/\n");
+        assembly.push("cp package.json bun.lock /out/".to_owned());
         for (directory, _) in packages.values() {
             let relative = directory.strip_prefix(&workspace)?.to_string_lossy();
             anyhow::ensure!(
                 safe_bun_workspace_path(&relative),
                 "Unsupported Bun workspace path"
             );
-            docker.push_str(&format!("RUN mkdir -p /out/{relative} && cp {relative}/package.json /out/{relative}/ && if [ -d {relative}/dist ]; then cp -R {relative}/dist /out/{relative}/; fi && if [ -d {relative}/lib ]; then cp -R {relative}/lib /out/{relative}/; fi && if [ -d {relative}/production ]; then cp -R {relative}/production /out/{relative}/; fi\n"));
+            assembly.push(format!("mkdir -p /out/{relative} && cp {relative}/package.json /out/{relative}/ && if [ -d {relative}/dist ]; then cp -R {relative}/dist /out/{relative}/; fi && if [ -d {relative}/lib ]; then cp -R {relative}/lib /out/{relative}/; fi && if [ -d {relative}/production ]; then cp -R {relative}/production /out/{relative}/; fi"));
         }
         if let Some(relative) = sdk_workspace {
-            docker.push_str(&format!("RUN {}\n", bun_sdk_runtime_copy(&relative)?));
+            assembly.push(bun_sdk_runtime_copy(&relative)?);
         }
-        docker.push_str(
-            "RUN cd /out && bun install --production --frozen-lockfile --ignore-scripts\n",
+        // A subshell, so the later steps still run from the workspace.
+        assembly.push(
+            "(cd /out && bun install --production --frozen-lockfile --ignore-scripts)".to_owned(),
         );
+    }
+    for project in projects.values() {
+        if project["entries"]
+            .as_array()
+            .is_some_and(|entries| entries.contains(&json!("retention")))
+        {
+            let directory = project["directory"].as_str().unwrap();
+            let relative = if bun {
+                packages[project["package"].as_str().unwrap()]
+                    .0
+                    .strip_prefix(&workspace)?
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                directory.to_owned()
+            };
+            assembly.push(retention_script_rewrite(runtime, &relative));
+        }
     }
     let has_ca_bundle = workspace
         .join("core/certs/aws-rds-global-bundle.pem")
         .is_file();
     if has_ca_bundle {
-        docker.push_str("RUN mkdir -p /out/.certs && cp core/certs/aws-rds-global-bundle.pem /out/.certs/aws-rds-global-bundle.pem\n");
+        assembly.push("mkdir -p /out/.certs && cp core/certs/aws-rds-global-bundle.pem /out/.certs/aws-rds-global-bundle.pem".to_owned());
     }
+    docker.push_str(&format!(
+        "RUN set -eu; \\\n    {}\n",
+        assembly.join(" && \\\n    ")
+    ));
     if bun {
         docker.push_str(&crate::core::runtime_image::bun_runtime_stage());
     } else {
@@ -1512,6 +1568,13 @@ mod tests {
         let docker = read_to_string(path.join("Dockerfile.typescript")).unwrap();
         assert!(docker.contains(&crate::core::runtime_image::bun_builder_stage()));
         assert!(docker.contains("bun install --production --frozen-lockfile --ignore-scripts"));
+        assert_eq!(docker.matches("RUN set -eu;").count(), 1);
+        assert!(
+            docker.contains(
+                "(cd /out && bun install --production --frozen-lockfile --ignore-scripts)"
+            )
+        );
+        assert_shell_syntax(&production_assembly(&docker));
         // The runtime is the pinned ForkLaunch Bun image of the same release.
         assert!(docker.contains(&crate::core::runtime_image::bun_runtime_stage()));
         assert!(!docker.contains("apt-get") && !docker.contains("oven/bun"));
@@ -1545,6 +1608,31 @@ mod tests {
             docker,
             read_to_string(path.join("Dockerfile.typescript")).unwrap()
         );
+    }
+
+    /// The single production-assembly RUN as the shell receives it: Docker
+    /// removes each backslash-newline continuation.
+    fn production_assembly(docker: &str) -> String {
+        let start = docker.find("RUN set -eu; \\\n").unwrap() + "RUN ".len();
+        let mut body = String::new();
+        for line in docker[start..].lines() {
+            match line.strip_suffix('\\') {
+                Some(continued) => body.push_str(continued),
+                None => {
+                    body.push_str(line);
+                    break;
+                }
+            }
+        }
+        body
+    }
+
+    fn assert_shell_syntax(script: &str) {
+        let status = std::process::Command::new("sh")
+            .args(["-n", "-c", script])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{script}");
     }
 
     #[test]
@@ -1770,6 +1858,15 @@ mod tests {
         reconcile(root.path()).unwrap();
         let docker = read_to_string(root.path().join("Dockerfile.typescript")).unwrap();
         assert!(!docker.contains("COPY . .") && !docker.contains("src/native"));
+        // The production tree is assembled in one RUN, not one per step.
+        let assembly = docker
+            .lines()
+            .position(|line| line == "RUN set -eu; \\")
+            .unwrap();
+        assert_eq!(docker.matches("RUN set -eu;").count(), 1);
+        let lines: Vec<&str> = docker.lines().collect();
+        assert_eq!(lines[assembly + 1], "    mkdir -p /out && \\");
+        assert_shell_syntax(&production_assembly(&docker));
         assert!(
             docker.contains("--frozen-lockfile")
                 && docker.contains("--prod deploy --frozen-lockfile")
@@ -1828,6 +1925,119 @@ mod tests {
         )
         .unwrap();
         assert!(preflight(root.path()).is_err());
+    }
+
+    #[test]
+    fn retention_script_runs_from_the_image_under_the_platform_schedule() {
+        let root = fixture();
+        let api = root.path().join("modules/api");
+        create_dir_all(api.join("scripts")).unwrap();
+        write(api.join("scripts/enforce-retention.ts"), "export {};\n").unwrap();
+        reconcile(root.path()).unwrap();
+        let docker = read_to_string(root.path().join("Dockerfile.typescript")).unwrap();
+
+        // The bundler builds production/retention.mjs for api (and only api).
+        let plan_start = docker
+            .find(&format!("COPY <<\"FORKLAUNCH_EOF\" {BUILD_PLAN}\n"))
+            .unwrap();
+        let plan_text = &docker[plan_start..];
+        let plan_text = &plan_text
+            [plan_text.find('\n').unwrap() + 1..plan_text.find("FORKLAUNCH_EOF\n").unwrap()];
+        let plan: JsonValue = serde_json::from_str(plan_text).unwrap();
+        let processes = plan["processes"].as_array().unwrap();
+        let entries = |directory: &str| {
+            processes
+                .iter()
+                .find(|process| process["directory"] == directory)
+                .unwrap()["entries"]
+                .clone()
+        };
+        assert!(
+            entries("api")
+                .as_array()
+                .unwrap()
+                .contains(&json!("retention"))
+        );
+        assert!(
+            !entries("jobs")
+                .as_array()
+                .unwrap()
+                .contains(&json!("retention"))
+        );
+        assert!(PRODUCTION_BUILD_SOURCE.contains("retention: 'scripts/enforce-retention.js'"));
+        // Every component migrates at start; concurrent starters on a fresh
+        // database must serialise on the framework's advisory lock.
+        assert!(PRODUCTION_BUILD_SOURCE.contains("persistence.runMigrationsWithLock"));
+        // A service with no migrations yet creates its schema from the
+        // entities instead of starting against an empty database.
+        assert!(PRODUCTION_BUILD_SOURCE.contains("persistence.migrateOrCreateSchema"));
+
+        // The schedule runs `cd api && pnpm run retention:enforce`: inside the
+        // image that script must start the bundle, not `pnpm tsx`.
+        let rewrite = retention_script_rewrite("node", "api");
+        assert!(docker.contains(&rewrite), "{docker}");
+        assert!(docker.find(&rewrite).unwrap() > docker.find("--prod deploy").unwrap());
+        assert_shell_syntax(&production_assembly(&docker));
+        assert!(
+            rewrite.contains(
+                "'retention:enforce':'node --enable-source-maps production/retention.mjs'"
+            )
+        );
+        assert!(rewrite.contains("/out/api/package.json"));
+        assert_eq!(docker.matches("'retention:enforce'").count(), 1);
+
+        // The repository keeps its development script; the package gains the
+        // production entry the other processes have.
+        let package: JsonValue =
+            serde_json::from_str(&read_to_string(api.join("package.json")).unwrap()).unwrap();
+        assert_eq!(
+            package["scripts"]["start:production:retention"],
+            "node --enable-source-maps production/retention.mjs"
+        );
+
+        // Regenerating is stable.
+        reconcile(root.path()).unwrap();
+        assert_eq!(
+            read_to_string(root.path().join("Dockerfile.typescript")).unwrap(),
+            docker
+        );
+    }
+
+    #[test]
+    fn retention_rewrite_writes_valid_javascript_for_the_image() {
+        let rewrite = retention_script_rewrite("node", "api");
+        let body = rewrite
+            .strip_prefix("node -e \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap();
+        // The shell turns `\\n` inside double quotes into `\n` for JavaScript.
+        let js = body.replace("\\\\", "\\");
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out/api");
+        create_dir_all(&out).unwrap();
+        write(
+            out.join("package.json"),
+            r#"{"name":"api","scripts":{"start":"x","retention:enforce":"pnpm tsx scripts/enforce-retention.ts"}}"#,
+        )
+        .unwrap();
+        let js = js.replace(
+            "/out/api/package.json",
+            &out.join("package.json").to_string_lossy(),
+        );
+        let status = std::process::Command::new("node")
+            .args(["-e", &js])
+            .status();
+        let Ok(status) = status else {
+            return; // node is not installed on this machine
+        };
+        assert!(status.success());
+        let package: JsonValue =
+            serde_json::from_str(&read_to_string(out.join("package.json")).unwrap()).unwrap();
+        assert_eq!(
+            package["scripts"]["retention:enforce"],
+            "node --enable-source-maps production/retention.mjs"
+        );
+        assert_eq!(package["scripts"]["start"], "x");
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub(crate) const ESLINT_VERSION: &str = "^10.0.1";
 // @types/jest
 pub(crate) const JEST_TYPES_VERSION: &str = "^30.0.0";
 // @types/node
-pub(crate) const TYPES_NODE_VERSION: &str = "^26.6.7";
+pub(crate) const TYPES_NODE_VERSION: &str = "^26.6.11";
 // jest
 pub(crate) const JEST_VERSION: &str = "^30.5.2";
 // oxlint
@@ -27,13 +27,13 @@ pub(crate) const TS_JEST_VERSION: &str = "^29.4.15";
 // ts-node
 pub(crate) const TS_NODE_VERSION: &str = "^10.9.2";
 // typescript-eslint
-pub(crate) const TYPESCRIPT_ESLINT_VERSION: &str = "^8.73.0";
+pub(crate) const TYPESCRIPT_ESLINT_VERSION: &str = "^8.74.0";
 // vitest
-pub(crate) const VITEST_VERSION: &str = "^5.1.1";
+pub(crate) const VITEST_VERSION: &str = "^5.1.2";
 
 // Application package.json dependencies constants
 // globals
-pub(crate) const GLOBALS_VERSION: &str = "^17.14.0";
+pub(crate) const GLOBALS_VERSION: &str = "^17.15.0";
 // husky
 pub(crate) const HUSKY_VERSION: &str = "^9.1.7";
 // lint-staged
@@ -310,80 +310,80 @@ pub(crate) const APP_MONITORING_VERSION: &str = "workspace:*";
 // @forklaunch/bunrun
 pub(crate) const BUNRUN_VERSION: &str = "~1.2.25";
 // @forklaunch/common
-pub(crate) const COMMON_VERSION: &str = "~1.2.32";
+pub(crate) const COMMON_VERSION: &str = "~2.0.0";
 // @forklaunch/core
-pub(crate) const CORE_VERSION: &str = "~4.1.0";
+pub(crate) const CORE_VERSION: &str = "~4.7.0";
 // @forklaunch/express
-pub(crate) const EXPRESS_VERSION: &str = "~2.2.0";
+pub(crate) const EXPRESS_VERSION: &str = "~2.2.3";
 // @forklaunch/hyper-express
-pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.0";
+pub(crate) const HYPER_EXPRESS_VERSION: &str = "~2.2.3";
 // uWebSockets.js — a peer of @forklaunch/hyper-express rather than one of its
 // dependencies, so generated projects must declare it themselves. pnpm 11
 // blocks git-resolved SUBdependencies (ERR_PNPM_EXOTIC_SUBDEP); a direct one is
 // fine, and uWebSockets.js ships only from GitHub.
 pub(crate) const UWEBSOCKETS_VERSION: &str = "github:uNetworking/uWebSockets.js#v20.52.0";
 // @forklaunch/implementation-billing-base
-pub(crate) const BILLING_BASE_VERSION: &str = "~2.0.0";
+pub(crate) const BILLING_BASE_VERSION: &str = "~2.1.2";
 // @forklaunch/implementation-billing-stripe
-pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.0.0";
+pub(crate) const BILLING_STRIPE_VERSION: &str = "~2.1.3";
 // @forklaunch/implementation-ecommerce-base
-pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.0.0";
+pub(crate) const ECOMMERCE_BASE_VERSION: &str = "~2.1.2";
 // @forklaunch/implementation-ecommerce-paypal
-pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~2.0.0";
+pub(crate) const ECOMMERCE_PAYPAL_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-ecommerce-stripe
-pub(crate) const ECOMMERCE_STRIPE_VERSION: &str = "~2.0.0";
+pub(crate) const ECOMMERCE_STRIPE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-iam-base
-pub(crate) const IAM_BASE_VERSION: &str = "~2.0.0";
+pub(crate) const IAM_BASE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-messaging-base
-pub(crate) const MESSAGING_BASE_VERSION: &str = "~2.0.0";
+pub(crate) const MESSAGING_BASE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-messaging-twilio
-pub(crate) const MESSAGING_TWILIO_VERSION: &str = "~2.0.0";
+pub(crate) const MESSAGING_TWILIO_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-cac-base
-pub(crate) const CAC_BASE_VERSION: &str = "~0.3.1";
+pub(crate) const CAC_BASE_VERSION: &str = "~0.3.4";
 // @forklaunch/implementation-mlse-base
-pub(crate) const MLSE_BASE_VERSION: &str = "~0.1.0";
+pub(crate) const MLSE_BASE_VERSION: &str = "~0.1.3";
 // @forklaunch/implementation-worker-bullmq
-pub(crate) const WORKER_BULLMQ_VERSION: &str = "~2.0.0";
+pub(crate) const WORKER_BULLMQ_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-worker-redis
-pub(crate) const WORKER_REDIS_VERSION: &str = "~2.0.0";
+pub(crate) const WORKER_REDIS_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-worker-database
-pub(crate) const WORKER_DATABASE_VERSION: &str = "~2.0.0";
+pub(crate) const WORKER_DATABASE_VERSION: &str = "~2.0.3";
 // @forklaunch/implementation-worker-kafka
-pub(crate) const WORKER_KAFKA_VERSION: &str = "~2.0.0";
+pub(crate) const WORKER_KAFKA_VERSION: &str = "~2.0.3";
 // @forklaunch/infrastructure-redis
-pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.5.0";
+pub(crate) const INFRASTRUCTURE_REDIS_VERSION: &str = "~1.6.0";
 // @forklaunch/infrastructure-s3
-pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.5.5";
+pub(crate) const INFRASTRUCTURE_S3_VERSION: &str = "~1.6.0";
 // @forklaunch/interfaces-billing
-pub(crate) const BILLING_INTERFACES_VERSION: &str = "~2.0.0";
+pub(crate) const BILLING_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-ecommerce
-pub(crate) const ECOMMERCE_INTERFACES_VERSION: &str = "~2.0.0";
+pub(crate) const ECOMMERCE_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-iam
-pub(crate) const IAM_INTERFACES_VERSION: &str = "~2.0.0";
+pub(crate) const IAM_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-messaging
-pub(crate) const MESSAGING_INTERFACES_VERSION: &str = "~2.0.0";
+pub(crate) const MESSAGING_INTERFACES_VERSION: &str = "~2.0.3";
 // @forklaunch/interfaces-cac
-pub(crate) const CAC_INTERFACES_VERSION: &str = "~0.3.0";
+pub(crate) const CAC_INTERFACES_VERSION: &str = "~0.3.3";
 // @forklaunch/interfaces-mlse
-pub(crate) const MLSE_INTERFACES_VERSION: &str = "~0.1.0";
+pub(crate) const MLSE_INTERFACES_VERSION: &str = "~0.1.3";
 // @forklaunch/interfaces-worker
-pub(crate) const WORKER_INTERFACES_VERSION: &str = "~1.0.37";
+pub(crate) const WORKER_INTERFACES_VERSION: &str = "~1.0.40";
 // @forklaunch/internal
-pub(crate) const INTERNAL_VERSION: &str = "~1.2.37";
+pub(crate) const INTERNAL_VERSION: &str = "~1.2.38";
 // @forklaunch/testing
 pub(crate) const TESTING_VERSION: &str = "~1.3.2";
 // @forklaunch/universal-sdk
-pub(crate) const UNIVERSAL_SDK_VERSION: &str = "~1.4.1";
+pub(crate) const UNIVERSAL_SDK_VERSION: &str = "~1.4.2";
 // @forklaunch/validator
-pub(crate) const VALIDATOR_VERSION: &str = "~1.3.0";
+pub(crate) const VALIDATOR_VERSION: &str = "~1.3.1";
 // @mikro-orm/core
-pub(crate) const MIKRO_ORM_CORE_VERSION: &str = "7.2.10";
+pub(crate) const MIKRO_ORM_CORE_VERSION: &str = "7.2.13";
 // @mikro-orm/migrations
-pub(crate) const MIKRO_ORM_MIGRATIONS_VERSION: &str = "7.2.10";
+pub(crate) const MIKRO_ORM_MIGRATIONS_VERSION: &str = "7.2.13";
 // @mikro-orm/postgresql,@mikro-orm/mongodb,@mikro-orm/mysql,@mikro-orm/sqlite,@mikro-orm/mariadb,@mikro-orm/libsql,@mikro-orm/mssql
-pub(crate) const MIKRO_ORM_DATABASE_VERSION: &str = "7.2.10";
+pub(crate) const MIKRO_ORM_DATABASE_VERSION: &str = "7.2.13";
 // @mikro-orm/seeder
-pub(crate) const MIKRO_ORM_SEEDER_VERSION: &str = "7.2.10";
+pub(crate) const MIKRO_ORM_SEEDER_VERSION: &str = "7.2.13";
 // @opentelemetry/api
 pub(crate) const OPENTELEMETRY_API_VERSION: &str = "^1.10.0";
 // @sinclair/typebox
@@ -391,15 +391,15 @@ pub(crate) const TYPEBOX_VERSION: &str = "^0.34.52";
 // ajv
 pub(crate) const AJV_VERSION: &str = "^8.20.0";
 // better-auth
-pub(crate) const BETTER_AUTH_VERSION: &str = "^1.7.26";
+pub(crate) const BETTER_AUTH_VERSION: &str = "^1.7.29";
 // bullmq
-pub(crate) const BULLMQ_VERSION: &str = "^6.7.8";
+pub(crate) const BULLMQ_VERSION: &str = "^6.7.11";
 // better-sqlite3
 pub(crate) const BETTER_SQLITE3_VERSION: &str = "^13.2.0";
 // dotenv
 pub(crate) const DOTENV_VERSION: &str = "^18.0.10";
 // jose
-pub(crate) const JOSE_VERSION: &str = "^6.2.18";
+pub(crate) const JOSE_VERSION: &str = "^6.2.19";
 // sqlite3
 pub(crate) const SQLITE3_VERSION: &str = "^6.0.1";
 // @anthropic-ai/sdk
@@ -413,7 +413,7 @@ pub(crate) const ZOD_VERSION: &str = "^4.6.7";
 
 // Project package.json devDependencies constants
 // @mikro-orm/cli
-pub(crate) const MIKRO_ORM_CLI_VERSION: &str = "7.2.10";
+pub(crate) const MIKRO_ORM_CLI_VERSION: &str = "7.2.13";
 // @types/express
 pub(crate) const TYPES_EXPRESS_VERSION: &str = "^5.0.6";
 // @types/express-serve-static-core
@@ -427,7 +427,7 @@ pub(crate) const TYPES_QS_VERSION: &str = "^6.15.1";
 // pino
 pub(crate) const PINO_VERSION: &str = "^10.4.0";
 // ioredis
-pub(crate) const IOREDIS_VERSION: &str = "^6.0.0";
+pub(crate) const IOREDIS_VERSION: &str = "^6.1.1";
 // typedoc
 pub(crate) const TYPEDOC_VERSION: &str = "^0.28.20";
 

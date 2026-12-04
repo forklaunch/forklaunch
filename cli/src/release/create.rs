@@ -121,7 +121,7 @@ use std::{thread::sleep, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgMatches, Command};
-use dialoguer::{Confirm, Select, theme::ColorfulTheme};
+use dialoguer::{Select, theme::ColorfulTheme};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use termcolor::{Color, ColorChoice, StandardStream, WriteColor};
@@ -132,7 +132,7 @@ use super::{
     manifest_generator::{
         EnvironmentVariableComponent, EnvironmentVariableComponentProperty,
         EnvironmentVariableComponentType, EnvironmentVariableRequirement, EnvironmentVariableScope,
-        ReleaseManifest, generate_release_manifest,
+        ReleaseManifest, generate_release_manifest, release_build_files,
     },
 };
 use crate::{
@@ -424,6 +424,14 @@ impl CliCommand for CreateCommand {
         // Determine release mode: local (default) or git
         let local_mode = match resolve_release_mode(flag_local, flag_git, auto_yes) {
             Some(mode) => mode,
+            // Nobody to ask: local is the documented default.
+            None if !crate::core::interactive::is_interactive() => {
+                log_info!(
+                    stdout,
+                    "No terminal to ask: packaging locally (pass --git to release from git)"
+                );
+                true
+            }
             None => {
                 let options = [
                     "Package locally (upload code directly)",
@@ -490,10 +498,9 @@ impl CliCommand for CreateCommand {
             );
 
             if !auto_yes {
-                let confirmed = Confirm::with_theme(&ColorfulTheme::default())
-                    .with_prompt("Continue?")
-                    .default(true)
-                    .interact()?;
+                // Releasing the checked-out commit changes nothing locally;
+                // without a person it goes ahead, as `--yes` would.
+                let confirmed = crate::core::interactive::confirm("Continue?", true)?;
 
                 if !confirmed {
                     bail!("Release cancelled by user");
@@ -1153,7 +1160,15 @@ impl CliCommand for CreateCommand {
 
             let tarball_path = app_root.join(".forklaunch").join("release-code.tar.gz");
             let release_source_path = release_code_source_path(&app_root, &modules_path, &manifest);
-            super::s3_upload::create_app_tarball(&app_root, &release_source_path, &tarball_path)?;
+            // The Dockerfiles the image build uses, which for a scaffolded
+            // TypeScript app sit at the app root, outside release_source_path.
+            let build_files = release_build_files(&app_root, &manifest);
+            super::s3_upload::create_app_tarball(
+                &app_root,
+                &release_source_path,
+                &build_files,
+                &tarball_path,
+            )?;
 
             log_ok!(stdout, "Tarball created");
 
@@ -1483,6 +1498,102 @@ fn execute_release_build_steps(
     Ok(())
 }
 
+/// The one-line fix for a corepack too old to run the pinned pnpm.
+const COREPACK_FIX: &str = "npm i -g corepack@latest";
+
+/// The pnpm release a workspace pins in `packageManager` (`pnpm@12.23.0`,
+/// optionally followed by `+sha512.…`), or `None` when it pins none.
+fn pinned_pnpm(package_json: &str) -> Option<String> {
+    let package: Value = serde_json::from_str(package_json).ok()?;
+    let pin = package
+        .get("packageManager")?
+        .as_str()?
+        .strip_prefix("pnpm@")?;
+    let version = pin.split('+').next()?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// Whether `pnpm`'s output is corepack failing to start the pinned release.
+/// Corepack 0.33 (bundled with Node 24.2) looks for `bin/pnpm.cjs`, which
+/// pnpm 12 no longer ships:
+/// `Error: Cannot find module '…/corepack/v1/pnpm/12.23.0/bin/pnpm.cjs'`.
+fn corepack_cannot_run_pnpm(output: &str) -> bool {
+    output.contains("Cannot find module")
+        && output.contains("pnpm")
+        && (output.contains("corepack") || output.contains("pnpm.cjs"))
+}
+
+/// How to run pnpm for this release: the `pnpm` on PATH, or, when that is a
+/// corepack shim too old for the pinned release, `npx -y pnpm@<pin>`.
+#[derive(Debug, PartialEq)]
+enum PnpmLauncher {
+    Path,
+    Npx(String),
+}
+
+impl PnpmLauncher {
+    fn command(&self, args: &[&str]) -> (String, Vec<String>) {
+        match self {
+            PnpmLauncher::Path => (
+                resolve_command("pnpm"),
+                args.iter().map(|a| a.to_string()).collect(),
+            ),
+            PnpmLauncher::Npx(version) => {
+                let mut full = vec!["-y".to_string(), format!("pnpm@{version}")];
+                full.extend(args.iter().map(|a| a.to_string()));
+                (resolve_command("npx"), full)
+            }
+        }
+    }
+}
+
+/// Decide how to run pnpm from what `pnpm --version` printed when it failed
+/// (`None` when it succeeded) and the workspace's pin.
+fn choose_pnpm_launcher(probe_failure: Option<&str>, pin: Option<&str>) -> Result<PnpmLauncher> {
+    match (probe_failure, pin) {
+        (Some(output), Some(version)) if corepack_cannot_run_pnpm(output) => {
+            Ok(PnpmLauncher::Npx(version.to_string()))
+        }
+        (Some(output), None) if corepack_cannot_run_pnpm(output) => bail!(
+            "Corepack cannot start pnpm here. Update it with `{}` and run this again.",
+            COREPACK_FIX
+        ),
+        _ => Ok(PnpmLauncher::Path),
+    }
+}
+
+fn pnpm_launcher(directory: &Path, stdout: &mut StandardStream) -> Result<PnpmLauncher> {
+    let pin = read_to_string(directory.join("package.json"))
+        .ok()
+        .and_then(|package| pinned_pnpm(&package));
+    let probe = ProcessCommand::new(resolve_command("pnpm"))
+        .arg("--version")
+        .current_dir(directory)
+        .output();
+    let failure = match &probe {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )),
+        // No pnpm at all: let the install step report it as before.
+        Err(_) => None,
+    };
+    let launcher = choose_pnpm_launcher(failure.as_deref(), pin.as_deref())?;
+    if let PnpmLauncher::Npx(version) = &launcher {
+        log_warn!(
+            stdout,
+            "Corepack on this machine is too old to run pnpm {} (the version this workspace pins). Running it through `npx -y pnpm@{}` for this release; `{}` fixes it for good.",
+            version,
+            version,
+            COREPACK_FIX
+        );
+        writeln!(stdout)?;
+    }
+    Ok(launcher)
+}
+
 fn install_and_build_for_release(
     app_root: &Path,
     modules_path: &Path,
@@ -1490,14 +1601,33 @@ fn install_and_build_for_release(
     stdout: &mut StandardStream,
 ) -> Result<()> {
     let steps = release_build_steps(app_root, modules_path, manifest)?;
-    execute_release_build_steps(&steps, stdout, |step| {
-        Ok(ProcessCommand::new(resolve_command(step.program))
-            .args(&step.args)
+    let launcher = match steps.iter().find(|step| step.program == "pnpm") {
+        Some(step) => pnpm_launcher(&step.directory, stdout)?,
+        None => PnpmLauncher::Path,
+    };
+    let uses_pnpm = steps.iter().any(|step| step.program == "pnpm");
+    let result = execute_release_build_steps(&steps, stdout, |step| {
+        let (program, args) = if step.program == "pnpm" {
+            launcher.command(&step.args)
+        } else {
+            (
+                resolve_command(step.program),
+                step.args.iter().map(|a| a.to_string()).collect(),
+            )
+        };
+        let status = ProcessCommand::new(&program)
+            .args(&args)
             .current_dir(&step.directory)
             .status()
-            .with_context(|| format!("Failed to run {} {}", step.program, step.args.join(" ")))?
-            .success())
-    })
+            .with_context(|| format!("Failed to run {} {}", step.program, step.args.join(" ")))?;
+        Ok(status.success())
+    });
+    match result {
+        Err(error) if uses_pnpm && launcher == PnpmLauncher::Path => Err(anyhow::anyhow!(
+            "{error}\nIf pnpm stopped with \"Cannot find module …/pnpm.cjs\", corepack is too old for the pnpm this workspace pins: run `{COREPACK_FIX}` and try again."
+        )),
+        other => other,
+    }
 }
 
 fn upload_release(
@@ -2799,6 +2929,77 @@ fn is_platform_managed_var(var_name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod pnpm_launcher_tests {
+    use super::*;
+
+    /// What `pnpm --version` printed on 2026-12-02 through corepack 0.33
+    /// (Node 24.2) in a workspace pinning pnpm 12.
+    const OLD_COREPACK: &str = "node:internal/modules/cjs/loader:1408\n  throw err;\n  ^\n\nError: Cannot find module '/Users/x/.cache/node/corepack/v1/pnpm/12.23.0/bin/pnpm.cjs'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1405:15)\n";
+
+    #[test]
+    fn reads_the_pin_with_or_without_a_hash() {
+        assert_eq!(
+            pinned_pnpm(r#"{"packageManager":"pnpm@12.23.0"}"#).as_deref(),
+            Some("12.23.0")
+        );
+        assert_eq!(
+            pinned_pnpm(r#"{"packageManager":"pnpm@12.23.0+sha512.abc"}"#).as_deref(),
+            Some("12.23.0")
+        );
+        assert_eq!(pinned_pnpm(r#"{"packageManager":"bun@1.4.5"}"#), None);
+        assert_eq!(pinned_pnpm(r#"{"name":"x"}"#), None);
+    }
+
+    #[test]
+    fn recognises_the_old_corepack_failure_and_nothing_else() {
+        assert!(corepack_cannot_run_pnpm(OLD_COREPACK));
+        assert!(!corepack_cannot_run_pnpm("ERR_PNPM_OUTDATED_LOCKFILE"));
+        assert!(!corepack_cannot_run_pnpm(
+            "Error: Cannot find module 'express'"
+        ));
+    }
+
+    #[test]
+    fn old_corepack_runs_the_pinned_pnpm_through_npx() {
+        let launcher = choose_pnpm_launcher(Some(OLD_COREPACK), Some("12.23.0")).unwrap();
+        assert_eq!(launcher, PnpmLauncher::Npx("12.23.0".into()));
+        let (program, args) = launcher.command(&["install", "--frozen-lockfile"]);
+        assert!(program.ends_with("npx"), "{program}");
+        assert_eq!(args, ["-y", "pnpm@12.23.0", "install", "--frozen-lockfile"]);
+    }
+
+    #[test]
+    fn without_a_pin_it_names_the_fix() {
+        let error = choose_pnpm_launcher(Some(OLD_COREPACK), None).unwrap_err();
+        assert!(error.to_string().contains("npm i -g corepack@latest"));
+    }
+
+    #[test]
+    fn a_working_or_otherwise_failing_pnpm_is_left_alone() {
+        assert_eq!(
+            choose_pnpm_launcher(None, Some("12.23.0")).unwrap(),
+            PnpmLauncher::Path
+        );
+        assert_eq!(
+            choose_pnpm_launcher(Some("some other failure"), Some("12.23.0")).unwrap(),
+            PnpmLauncher::Path
+        );
+    }
+
+    #[test]
+    fn generated_workspaces_pin_the_pnpm_the_fallback_reads() {
+        let package = format!(
+            r#"{{"packageManager":"pnpm@{}"}}"#,
+            crate::constants::PNPM_VERSION
+        );
+        assert_eq!(
+            pinned_pnpm(&package).as_deref(),
+            Some(crate::constants::PNPM_VERSION)
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn bare_openapi_documents_are_keyed_unversioned() {
@@ -3013,6 +3214,9 @@ mod tests {
                         object_store: None,
                         redis_partition: None,
                         capabilities: None,
+                        voice_flows: None,
+                        object_store_bucket: None,
+                        object_store_prefixes: None,
                     }),
                     routers: None,
                     metadata: None,

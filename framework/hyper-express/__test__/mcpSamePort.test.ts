@@ -4,6 +4,7 @@ import {
   SessionObject
 } from '@forklaunch/core/http';
 import { SchemaValidator, string } from '@forklaunch/validator/zod';
+import { createHmac } from 'crypto';
 import http from 'http';
 import { forklaunchExpress, forklaunchRouter } from '../index';
 
@@ -169,7 +170,9 @@ class RawMcpClient {
     }
   }
 
-  async listTools(): Promise<{ tools: { name: string }[] }> {
+  async listTools(): Promise<{
+    tools: { name: string; inputSchema?: unknown }[];
+  }> {
     return this.request('tools/list');
   }
 
@@ -474,5 +477,139 @@ describe('MCP on the application port with authenticate (hyper-express)', () => 
       JSON.parse((result.content as { text: string }[])[0].text).authorization
     ).toBe('Bearer good-token');
     await client.close();
+  });
+});
+
+describe('MCP in front of authenticated routes (hyper-express)', () => {
+  const PORT = BASE_PORT + 18;
+  const SECRET = 'mcp-test-secret';
+  const signJwt = (sub: string, secret = SECRET) => {
+    const encode = (value: object) =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    const unsigned = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+      sub,
+      exp: Math.floor(Date.now() / 1000) + 300
+    })}`;
+    return `${unsigned}.${createHmac('sha256', secret)
+      .update(unsigned)
+      .digest('base64url')}`;
+  };
+  let stop: () => Promise<void>;
+
+  beforeAll(async () => {
+    const app = buildApp();
+    const router = forklaunchRouter(
+      '/secure',
+      zodSchemaValidator,
+      openTelemetryCollector
+    );
+    router.get(
+      '/whoami',
+      {
+        name: 'WhoAmI',
+        access: 'protected',
+        summary: 'Returns the caller',
+        requestHeaders: { authorization: string, 'x-tenant': string },
+        auth: {
+          jwt: { signatureKey: SECRET },
+          allowedRoles: new Set(['member']),
+          surfaceRoles: () => new Set(['member'])
+        },
+        responses: { 200: { json: { sub: string, tenant: string } } }
+      },
+      (req, res) => {
+        res.status(200).json({
+          sub: String(req.session?.sub ?? ''),
+          tenant: String(req.headers['x-tenant'] ?? '')
+        });
+      }
+    );
+    app.use(router);
+    stop = await start(app, PORT);
+  });
+
+  afterAll(async () => {
+    await stop();
+  });
+
+  it('requires a credential by default: 401 with a Bearer challenge', async () => {
+    const response = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: initializeBody
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+  });
+
+  it('keeps credentials out of tool inputs and calls routes as the MCP caller', async () => {
+    const { client } = await connect(PORT, {
+      Authorization: `Bearer ${signJwt('ada')}`
+    });
+    const { tools } = await client.listTools();
+    const schema = JSON.stringify(
+      tools.find((tool) => tool.name === 'WhoAmI')?.inputSchema
+    );
+    expect(schema).toContain('x-tenant');
+    expect(schema.toLowerCase()).not.toContain('authorization');
+
+    const result = await client.callTool({
+      name: 'WhoAmI',
+      arguments: {
+        headers: {
+          'x-tenant': 'acme',
+          authorization: `Bearer ${signJwt('mallory')}`
+        }
+      }
+    });
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual({
+      sub: 'ada',
+      tenant: 'acme'
+    });
+    await client.close();
+  });
+});
+
+describe('MCP authorization (OAuth protected resource, hyper-express)', () => {
+  const PORT = BASE_PORT + 20;
+  const RESOURCE = `http://127.0.0.1:${PORT}/mcp`;
+  const ISSUER = 'https://iam.example.test/api/auth';
+  let stop: () => Promise<void>;
+
+  beforeAll(async () => {
+    stop = await start(
+      buildApp({
+        oauth: {
+          authorizationServers: [ISSUER],
+          resource: RESOURCE,
+          jwksUrl: 'http://127.0.0.1:9/jwks'
+        }
+      }),
+      PORT
+    );
+  });
+
+  afterAll(async () => {
+    await stop();
+  });
+
+  it('serves the metadata and challenges with resource_metadata', async () => {
+    const metadata = await fetch(
+      `http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource/mcp`
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      resource: RESOURCE,
+      authorization_servers: [ISSUER]
+    });
+    const response = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: initializeBody
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource/mcp"`
+    );
   });
 });

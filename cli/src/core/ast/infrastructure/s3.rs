@@ -80,6 +80,11 @@ pub(crate) fn s3_url_environment_variable<'a>(
     type: optional(number),
     value: Number(getEnvVar('S3_PRESIGN_MAX_DOWNLOAD_SECONDS')) || undefined
   },
+  S3_PRESIGN_ROLE_ARN: {
+    lifetime: Lifetime.Singleton,
+    type: optional(string),
+    value: getEnvVar('S3_PRESIGN_ROLE_ARN')
+  },
     });";
 
     let mut s3_env_var_program = parse_ast_program(&allocator, &s3_env_var_text, SourceType::ts());
@@ -116,6 +121,7 @@ pub(crate) fn s3_object_store_runtime_dependency<'a>(
       S3_PREFIX,
       S3_PRESIGN_MAX_UPLOAD_SECONDS,
       S3_PRESIGN_MAX_DOWNLOAD_SECONDS,
+      S3_PRESIGN_ROLE_ARN,
       ENCRYPTION_KEY
     }}) =>
       new S3ObjectStore(
@@ -134,7 +140,11 @@ pub(crate) fn s3_object_store_runtime_dependency<'a>(
           presignLimits: {{
             maxUploadSeconds: S3_PRESIGN_MAX_UPLOAD_SECONDS,
             maxDownloadSeconds: S3_PRESIGN_MAX_DOWNLOAD_SECONDS
-          }}
+          }},
+          // Set by the platform: links are signed by a role that may only
+          // read and write this bucket. If that role cannot be assumed, the
+          // store signs with the service's own credentials instead.
+          presignRoleArn: S3_PRESIGN_ROLE_ARN
         }},
         {{
           enabled: true,
@@ -212,6 +222,7 @@ pub(crate) fn delete_s3_url_environment_variable<'a>(
         "S3_PREFIX",
         "S3_PRESIGN_MAX_UPLOAD_SECONDS",
         "S3_PRESIGN_MAX_DOWNLOAD_SECONDS",
+        "S3_PRESIGN_ROLE_ARN",
     ] {
         let _ = delete_from_registrations_ts_config_injector(
             &allocator,

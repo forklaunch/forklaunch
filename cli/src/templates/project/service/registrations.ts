@@ -150,6 +150,11 @@ const environmentConfig = configInjector.chain({
     lifetime: Lifetime.Singleton,
     type: optional(number),
     value: Number(getEnvVar('S3_PRESIGN_MAX_DOWNLOAD_SECONDS')) || undefined
+  },
+  S3_PRESIGN_ROLE_ARN: {
+    lifetime: Lifetime.Singleton,
+    type: optional(string),
+    value: getEnvVar('S3_PRESIGN_ROLE_ARN')
   },{{/is_s3_enabled}}{{#is_iam_configured}}
   JWKS_PUBLIC_KEY_URL: {
     lifetime: Lifetime.Singleton,
@@ -236,6 +241,7 @@ const runtimeDependencies = environmentConfig.chain({
       S3_PREFIX,
       S3_PRESIGN_MAX_UPLOAD_SECONDS,
       S3_PRESIGN_MAX_DOWNLOAD_SECONDS,
+      S3_PRESIGN_ROLE_ARN,
       ENCRYPTION_KEY,
       LEGACY_ENCRYPTION_KEYS
     }) =>
@@ -255,7 +261,11 @@ const runtimeDependencies = environmentConfig.chain({
           presignLimits: {
             maxUploadSeconds: S3_PRESIGN_MAX_UPLOAD_SECONDS,
             maxDownloadSeconds: S3_PRESIGN_MAX_DOWNLOAD_SECONDS
-          }
+          },
+          // Set by the platform: links are signed by a role that may only
+          // read and write this bucket. If that role cannot be assumed, the
+          // store signs with the service's own credentials instead.
+          presignRoleArn: S3_PRESIGN_ROLE_ARN
         },
         {
           enabled: true,

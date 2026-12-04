@@ -58,11 +58,15 @@ must implement atomic tenant-scoped batches, oldest-first selection and storage
 metadata validation; anonymization clears only classified nullable fields and
 records its timestamp even when no field qualifies. Batch sizes and pass lengths
 are bounded. Duplicate scopes, future cutoffs and counter overflow fail explicitly.
+`RetentionPolicy::counting_from::<T>(cutoff, action, "deleted_at")` applies the
+cutoff to a lifecycle column instead of creation (TS `retention.from`): rows
+where that column is NULL, such as accounts still open, are never due, and the
+column may not be a pii/phi/pci field.
 Calendar-duration parsing and timezone selection remain application responsibilities.
 The opt-in `retention::postgres` adapter provides bounded PostgreSQL enforcement
 for explicit service-owned column mappings. The [in-memory conformance adapter](crates/core/examples/retention_hooks.rs)
-illustrates the hook boundary; 24 cases compare it with the actual TypeScript
-retention service. This does not claim generic SQL/ORM retention parity.
+illustrates the hook boundary; 48 cases compare it with the actual TypeScript
+retention service, counting both from creation and from a lifecycle column. This does not claim generic SQL/ORM retention parity.
 
 See [protected persistence and subject lifecycle](crates/core/PERSISTENCE.md) for
 audited fields, explicit partial disclosures, durable exports with physical

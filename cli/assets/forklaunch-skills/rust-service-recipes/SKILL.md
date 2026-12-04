@@ -478,6 +478,10 @@ impl PostgresRepository {
 }
 ```
 
+- `forklaunch compliance audit-tenancy` (run by the generated CI) fails on a query of a tenant
+  table run on the pool or `pool.begin()`, SQL with no `tenant_id = $n`, an INSERT without a
+  real `tenant_id`, and a migration without the row-level-security block. A deliberate
+  crossing takes `// forklaunch-tenancy: allow <reason>` on the line above.
 - Every query: `begin_tenant_transaction`, then `WHERE tenant_id=$1` with `self.context.id()`,
   plus `AND owner_id=$2` for a person's own data, then `commit`.
 - sqlx 0.9 accepts only literal SQL strings. `format!` and string constants built at run time do

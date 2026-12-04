@@ -327,7 +327,9 @@ fn change_database(
         project_package_json,
         &manifest_data.runtime.parse()?,
         true, // changing database type means we have a database
-    );
+        base_path,
+        rendered_templates_cache,
+    )?;
 
     let removal_template = change_database_base_entity(
         base_path,
@@ -1236,7 +1238,9 @@ impl CliCommand for ServiceCommand {
             if let Some(name) = name
                 && !validate_name(name)
             {
-                anyhow::bail!("Service name cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Service name must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             let to_kind = match matches.get_one::<String>("to").map(String::as_str) {
                 Some("worker") => Some(RustProjectKind::Worker),
@@ -1433,6 +1437,10 @@ impl CliCommand for ServiceCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "database", "description", "infrastructure"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -1459,7 +1467,7 @@ impl CliCommand for ServiceCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Service name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Service name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

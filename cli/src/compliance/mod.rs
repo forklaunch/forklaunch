@@ -4,13 +4,16 @@ use clap::{ArgMatches, Command};
 use crate::{CliCommand, core::command::command};
 
 pub(crate) mod audit;
+mod better_auth_context;
 pub(crate) mod checks;
 mod config;
 pub(crate) mod deps;
 mod docs;
 pub(crate) mod rust_artifact;
 pub(crate) mod scan;
-mod tenancy;
+pub(crate) mod tenancy;
+mod tenancy_access;
+mod tenancy_rust;
 
 use audit::AuditCommand;
 use config::ConfigCommand;

@@ -1,5 +1,80 @@
 # @forklaunch/hyper-express
 
+## 2.2.3
+
+### Patch Changes
+
+- b0e9b4c: A broken network connection no longer exits the service. The framework's `uncaughtException` / `unhandledRejection` handlers (installed with the first router, and in cluster workers) now keep the process alive for an `Error` whose own `code` is a broken-connection code (`ERR_HTTP2_SESSION_ERROR`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `UND_ERR_SOCKET`, ...; see `TRANSIENT_NETWORK_ERROR_CODES`), logging it at error level with its stack. More than 20 of them within a minute is fatal. Everything else still exits 1, now logged with its stack. This is the crash where Node 26's fetch (undici 8) negotiated HTTP/2 and one peer GOAWAY surfaced as `ERR_HTTP2_SESSION_ERROR` with no listener. New exports from `@forklaunch/core/http`: `createProcessErrorHandlers`, `isTransientNetworkError`, `TRANSIENT_NETWORK_ERROR_CODES`, and the opt-in `useHttp1ForOutboundFetch()`, which pins outbound global fetch to HTTP/1.1 (call once at startup; nothing calls it by default).
+- Updated dependencies [b0e9b4c]
+  - @forklaunch/core@4.5.0
+
+## 2.2.2
+
+### Patch Changes
+
+- e55f5f8: Security: MCP tools never take credentials from the model, and the MCP endpoint is no longer open in front of authenticated routes.
+
+  - Tool input schemas no longer include the `authorization` header, or the route's own `auth.headerName`. A route called through a tool sees only the credential on the MCP request; a tool argument can neither supply nor override it. Other declared request headers stay tool inputs.
+  - When any exposed tool calls a route that needs a credential and `mcp.authenticate` is not set, the MCP endpoint now requires a credential and verifies it the way those routes do (same header, prefix, keys, issuer and audience). Requests without a valid one get `401` with `WWW-Authenticate: Bearer`. An app whose exposed routes are all public keeps an open endpoint. A startup log line says when this check is in effect; set `mcp.authenticate` to replace it.
+  - HMAC credentials cannot pass that default check (a signature covers one request, not the MCP request), so tools for HMAC routes need an `mcp.authenticate` hook to be reachable.
+  - New export `createRouteMcpAuthenticate(routeAuths)` builds that default check.
+
+- a0ac7d2: MCP authorization (MCP spec 2026-07-28), resource-server side: set `mcp.oauth` (or `MCP_AUTHORIZATION_SERVERS`, `MCP_RESOURCE_URL`, `MCP_JWKS_URL`, `MCP_SCOPES_SUPPORTED`, `MCP_REQUIRED_SCOPES`) and the MCP endpoint publishes OAuth 2.0 Protected Resource Metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and its path-inserted URL, answers 401 with `WWW-Authenticate: Bearer resource_metadata="…"` (plus `scope`, and `error="invalid_token"` when a token was sent), and accepts only JWTs issued for it: signed by the authorization server, from an accepted issuer, with `aud` containing the canonical resource (RFC 8707). A token missing a required scope gets 403 `insufficient_scope`. New exports: `resolveMcpOAuth`, `createMcpOAuthAuthenticate`, `mcpProtectedResourceMetadata`, `mcpBearerChallenge`, `canonicalMcpResource`, `McpInsufficientScopeError`.
+- Updated dependencies [e55f5f8]
+- Updated dependencies [a0ac7d2]
+- Updated dependencies [f29ee2e]
+- Updated dependencies [540f15b]
+  - @forklaunch/core@4.3.0
+
+## 2.2.1
+
+### Patch Changes
+
+- `safeStringify` now JSON-encodes strings (`safeStringify('123')` is `'"123"'`)
+  instead of returning them as-is, so `safeParse(safeStringify(s))` gives back the
+  same string. Before, a string that looked like a number, boolean or JSON came
+  back as that type; Redis cache values were affected.
+
+  New `toPlainString` for headers, form fields and query values, where a string
+  should stay unquoted. The express and hyper-express `setHeader` wrappers, the
+  universal SDK and the MCP generator use it, so header, form and query values
+  are unchanged on the wire. Mixed-type enum columns keep storing strings
+  unquoted, so existing rows still match queries.
+
+  Two outputs do change for strings:
+  - A string passed as `body.json` to the universal SDK is now sent as a JSON
+    string (quoted). If you were passing pre-serialized JSON text, pass the
+    object instead, or it is encoded twice.
+  - An MCP tool whose JSON response is a top-level string now shows it quoted,
+    as the Rust MCP server already did.
+
+  Cached string values written before this change were stored unquoted. They
+  still read back, but one that looks like JSON (`'123'`) reads as that type
+  until it is written again. The Rust `JsonRecordCodec` in TypeScript-compatible
+  mode now also writes strings as JSON, so both sides agree.
+
+  hyper-express `setHeader` changes for arrays and newlines, to match express:
+  - An array value is now sent as one header line per item instead of one value
+    joined with `\n`.
+  - A header value containing CR, LF or NUL now throws a `TypeError` instead of
+    being written to the response, where it could add headers of its own.
+
+  If you call `safeStringify` on a string and expect the raw string back, switch
+  to `toPlainString`.
+
+  This is a major version of `@forklaunch/common` so that already published
+  packages, which depend on `@forklaunch/common` `^1`, keep the old
+  `safeStringify`. Their code still passes header, query and enum values through
+  it and would send them quoted. Every package that depends on common is released
+  with this change and depends on `^2`.
+
+- Updated dependencies [8c17154]
+- Updated dependencies
+  - @forklaunch/core@4.1.1
+  - @forklaunch/common@2.0.0
+  - @forklaunch/validator@1.3.1
+  - @forklaunch/ws@1.3.2
+
 ## 2.2.0
 
 ### Minor Changes

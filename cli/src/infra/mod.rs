@@ -4,6 +4,7 @@ use clap::{ArgMatches, Command};
 use crate::{CliCommand, core::command::command};
 
 pub(crate) mod capabilities;
+mod compose_edit;
 mod config_set;
 mod delete;
 mod in_place;
@@ -83,4 +84,15 @@ impl CliCommand for InfraCommand {
             _ => unreachable!(),
         }
     }
+}
+
+/// The manifest edit `infra add <project> voice --flow` makes, for the voice
+/// module's tests.
+#[cfg(test)]
+pub(crate) fn set_manifest_voice_flows_for_tests(
+    text: &str,
+    service: &str,
+    flows: &[String],
+) -> Result<String> {
+    in_place::set_manifest_voice_flows(text, service, flows)
 }

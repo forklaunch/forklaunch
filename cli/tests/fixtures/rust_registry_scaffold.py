@@ -79,10 +79,16 @@ def dependency_manifests():
             manifests[str(path.relative_to(app))] = {field: package[field] for field in fields if field in package}
     return manifests
 
+PINNED_CLI_URL = 'https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64'
+
 def workflow_steps(workflow):
-    """Read the generated CI's run steps; the generator emits one shape only."""
+    """Read the generated CI's run steps; the generator emits these shapes only."""
     steps, job, name, directory = [], None, None, '.'
-    for line in workflow.splitlines():
+    lines = workflow.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
         if line.startswith('  ') and not line.startswith('   ') and line.rstrip().endswith(':'):
             job = line.strip()[:-1]
         elif line.startswith('      - name: '):
@@ -91,6 +97,13 @@ def workflow_steps(workflow):
             steps.append((job, line.removeprefix('      - run: '), '.', line.removeprefix('      - run: ')))
         elif line.startswith('        working-directory: '):
             directory = line.removeprefix('        working-directory: ')
+        elif line.rstrip() == '        run: |':
+            # A block script: every following line indented deeper than `run:`.
+            block = []
+            while index < len(lines) and (not lines[index].strip() or lines[index].startswith('          ')):
+                block.append(lines[index][10:])
+                index += 1
+            steps.append((job, name, directory, '\n'.join(block).strip() + '\n'))
         elif line.startswith('        run: '):
             steps.append((job, name, directory, line.removeprefix('        run: ')))
     return steps
@@ -107,12 +120,25 @@ def run_generated_ci():
     for git in [('init', '-q'), ('add', '-A'), ('-c', 'user.name=ForkLaunch CI', '-c', 'user.email=ci@forklaunch.invalid', 'commit', '-qm', 'Generated application')]:
         run('git', *git)
     results = []
+    ci_env = dict(env)
     for job, name, directory, script in workflow_steps((app / '.github/workflows/ci.yml').read_text()):
         if script.startswith(('rustup ', 'corepack ', 'npm install -g')) or (job == 'docker' and not args.docker):
             results.append({'job': job, 'step': name, 'command': script, 'status': 'skipped'})
             continue
         print(f'Running generated CI [{job}] {name}: {script}', flush=True)
-        result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=app / directory, env=env, timeout=3600)
+        if 'CLI_VERSION=' in script:
+            # The CLI under test stands in for the release the manifest pins;
+            # the download URL is checked, not fetched (as generated_ci.py does).
+            assert PINNED_CLI_URL in script, f'{name} no longer downloads the pinned release:\n{script}'
+            assert '.forklaunch/manifest.toml' in script
+            wrapper = root / 'cli-bin'
+            wrapper.mkdir(exist_ok=True)
+            (wrapper / 'forklaunch').write_text(f'#!/bin/sh\nexec {shlex.quote(str(cli))} "$@"\n')
+            (wrapper / 'forklaunch').chmod(0o755)
+            ci_env['PATH'] = os.pathsep.join([str(wrapper), env['PATH']])
+            results.append({'job': job, 'step': name, 'command': script, 'status': 'skipped'})
+            continue
+        result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=app / directory, env=ci_env, timeout=3600)
         results.append({'job': job, 'step': name, 'directory': directory, 'command': script,
                         'status': 'passed' if result.returncode == 0 else f'failed:{result.returncode}'})
     return results

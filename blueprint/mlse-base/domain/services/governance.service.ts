@@ -85,6 +85,7 @@ export class GovernanceService {
     if (!source?.requiresLicense) {
       return false;
     }
+    // forklaunch-tenancy: allow the literature corpus is shared, so a licensed source is ingested while any organization holds a license; this returns only a count, and each organization's search is gated on its own license in sourceAccess
     const rows: { active: number }[] = await this.em.getConnection().execute(
       `select count(*)::int as active from content_license
         where source_key = ? and status = 'active' and valid_from <= now()

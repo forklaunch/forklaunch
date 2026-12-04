@@ -185,6 +185,52 @@ mod remote_tests {
     }
 
     #[tokio::test]
+    async fn remote_sets_with_ml_dsa_keys_verify_both_families_only_when_allowed() {
+        let (url, state, _, server) = endpoint().await;
+        let pq = crate::auth::ml_dsa::MlDsa65SigningKey::generate("pq-1").unwrap();
+        state.lock().unwrap().1 = serde_json::json!({
+            "keys": [pq.public_jwk(), serde_json::to_value(rsa_jwk("key-1")).unwrap()]
+        })
+        .to_string();
+        let verifier = RemoteJwks::new(RemoteJwksConfig::new(url)).unwrap();
+        let mut validation = policy();
+        validation.algorithms = vec![Algorithm::RS256, Algorithm::EdDSA];
+        let pq_token = pq
+            .sign(
+                &json!({"sub":"user-1", "exp":4_102_444_800_u64, "iss":"issuer", "aud":"service"}),
+            )
+            .unwrap();
+        let rsa_token = token("key-1", &json!({}));
+        // An AKP key in the set no longer makes classical keys unusable.
+        assert!(
+            verifier
+                .verify::<Value>(&rsa_token, &validation)
+                .await
+                .is_ok()
+        );
+        // Classical-only verification refuses the ML-DSA token...
+        assert!(
+            verifier
+                .verify::<Value>(&pq_token, &validation)
+                .await
+                .is_err()
+        );
+        // ...and the explicit allow-list accepts it.
+        let claims: Value = verifier
+            .verify_with_post_quantum(&pq_token, &validation, &[PqAlgorithm::MlDsa65])
+            .await
+            .unwrap();
+        assert_eq!(claims["sub"], "user-1");
+        assert!(
+            verifier
+                .verify_with_post_quantum::<Value>(&rsa_token, &validation, &[PqAlgorithm::MlDsa65])
+                .await
+                .is_ok()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn remote_cache_deduplicates_concurrent_fetches_and_bounds_unknown_kids() {
         let (url, _, calls, server) = endpoint().await;
         let verifier = RemoteJwks::new(RemoteJwksConfig::new(url)).unwrap();

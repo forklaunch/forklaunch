@@ -1,4 +1,7 @@
-import { ClusterConfig } from '@forklaunch/core/http';
+import {
+  ClusterConfig,
+  createProcessErrorHandlers
+} from '@forklaunch/core/http';
 import { Server } from '@forklaunch/hyper-express-fork';
 import cluster, { Worker } from 'node:cluster';
 import * as os from 'node:os';
@@ -142,20 +145,12 @@ export function startHyperExpressCluster(config: ClusterConfig<Server>) {
       }
     }, 30000);
 
-    process.on('uncaughtException', (err) => {
-      openTelemetryCollector.error(
-        `Uncaught exception on worker ${process.pid}:`,
-        err
-      );
-      process.exit(1);
+    // Exit on every uncaught error except a broken network connection, which
+    // is logged with its stack and survives (capped at 20 a minute).
+    const processErrors = createProcessErrorHandlers(openTelemetryCollector, {
+      label: `on worker ${process.pid}`
     });
-
-    process.on('unhandledRejection', (reason) => {
-      openTelemetryCollector.error(
-        `Unhandled rejection on worker ${process.pid}:`,
-        reason
-      );
-      process.exit(1);
-    });
+    process.on('uncaughtException', processErrors.uncaughtException);
+    process.on('unhandledRejection', processErrors.unhandledRejection);
   }
 }

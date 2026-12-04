@@ -12,7 +12,7 @@ services accept it, in addition to the JOSE-issued token cases.
 ```sh
 mkdir -p /tmp/fl-canonical-http-dependencies
 cp framework-rs/parity/fixtures/canonical-iam/package.json /tmp/fl-canonical-http-dependencies/
-npm install --prefix /tmp/fl-canonical-http-dependencies --ignore-scripts
+npm install --prefix /tmp/fl-canonical-http-dependencies --legacy-peer-deps --ignore-scripts
 FORKLAUNCH_TEST_CANONICAL_DEPENDENCIES=/tmp/fl-canonical-http-dependencies \
   CARGO_INCREMENTAL=0 node framework-rs/parity/rust_canonical_http_parity.mjs
 ```

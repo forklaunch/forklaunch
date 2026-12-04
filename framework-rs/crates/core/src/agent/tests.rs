@@ -1,8 +1,10 @@
 use super::continuation::{
-    CONTINUATION_TTL_MS, Continuation, ContinuationError, MAX_CONTINUATION_BYTES, PendingToolCall,
-    now_ms, open_continuation, seal_continuation,
+    CONTINUATION_TTL_MS, CONTINUATION_VERSION, Continuation, ContinuationBinding,
+    ContinuationError, MAX_CONTINUATION_BYTES, PendingToolCall, now_ms, open_continuation,
+    seal_continuation,
 };
 use super::*;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,17 +76,24 @@ fn counter_tool(name: &str, calls: Arc<AtomicUsize>) -> Tool {
     )
 }
 
+fn builder(model: &Arc<FakeModel>, tools: Vec<Tool>) -> AgentBuilder {
+    tools.into_iter().fold(
+        Agent::builder("assistant")
+            .instructions("Be useful.")
+            .model("luna")
+            .continuation_secret(SECRET)
+            .streaming(false)
+            .model_backend(model.clone()),
+        AgentBuilder::tool,
+    )
+}
+
+/// One process, one test: the in-memory approval store is enough here.
 fn agent(model: &Arc<FakeModel>, tools: Vec<Tool>) -> Agent {
-    let mut builder = Agent::builder("assistant")
-        .instructions("Be useful.")
-        .model("luna")
-        .continuation_secret(SECRET)
-        .streaming(false)
-        .model_backend(model.clone());
-    for tool in tools {
-        builder = builder.tool(tool);
-    }
-    builder.build().unwrap()
+    builder(model, tools)
+        .approval_store(InMemoryApprovalStore::new())
+        .build()
+        .unwrap()
 }
 
 fn caller() -> AgentCaller {
@@ -249,8 +258,11 @@ async fn annotations_decide_approval_in_the_listing() {
 
 fn sample(user: &str, expires_at: i64) -> Continuation {
     Continuation {
-        v: 1,
+        v: CONTINUATION_VERSION,
+        id: "approval-1".into(),
+        agent: "assistant".into(),
         user_id: user.into(),
+        tenant_id: None,
         expires_at,
         steps: 1,
         messages: vec![json!({"role": "user", "content": "hi"})],
@@ -266,11 +278,12 @@ fn sample(user: &str, expires_at: i64) -> Continuation {
 #[test]
 fn continuations_are_sealed_bound_and_expire() {
     let now = now_ms();
+    let user = |user_id| ContinuationBinding::user(user_id);
     let value = sample("user-1", now + CONTINUATION_TTL_MS);
     let token = seal_continuation(&value, SECRET).unwrap();
     assert!(!token.contains("write"), "tool calls stay confidential");
     assert_eq!(
-        open_continuation(&token, SECRET, "user-1", now),
+        open_continuation(&token, SECRET, &user("user-1"), now),
         Some(value.clone())
     );
     // Tampering anywhere in the token is detected.
@@ -278,27 +291,104 @@ fn continuations_are_sealed_bound_and_expire() {
     let middle = bytes.len() / 2;
     bytes[middle] = if bytes[middle] == b'A' { b'B' } else { b'A' };
     let tampered = String::from_utf8(bytes).unwrap();
-    assert_eq!(open_continuation(&tampered, SECRET, "user-1", now), None);
     assert_eq!(
-        open_continuation(&token, "other-secret", "user-1", now),
-        None
-    );
-    assert_eq!(open_continuation(&token, SECRET, "user-2", now), None);
-    assert_eq!(
-        open_continuation(&token, SECRET, "user-1", now + CONTINUATION_TTL_MS + 1),
+        open_continuation(&tampered, SECRET, &user("user-1"), now),
         None
     );
     assert_eq!(
-        open_continuation("not a token", SECRET, "user-1", now),
+        open_continuation(&token, "other-secret", &user("user-1"), now),
+        None
+    );
+    assert_eq!(
+        open_continuation(&token, SECRET, &user("user-2"), now),
+        None
+    );
+    assert_eq!(
+        open_continuation(
+            &token,
+            SECRET,
+            &user("user-1"),
+            now + CONTINUATION_TTL_MS + 1
+        ),
+        None
+    );
+    assert_eq!(
+        open_continuation("not a token", SECRET, &user("user-1"), now),
         None
     );
     let oversized = "A".repeat(MAX_CONTINUATION_BYTES + 1);
-    assert_eq!(open_continuation(&oversized, SECRET, "user-1", now), None);
+    assert_eq!(
+        open_continuation(&oversized, SECRET, &user("user-1"), now),
+        None
+    );
     let mut huge = value;
     huge.messages = vec![json!({"role": "tool", "content": "x".repeat(MAX_CONTINUATION_BYTES)})];
     assert_eq!(
         seal_continuation(&huge, SECRET),
         Err(ContinuationError::TooLarge)
+    );
+}
+
+#[test]
+fn continuations_are_bound_to_tenant_and_agent_and_refuse_version_one() {
+    let now = now_ms();
+    let mut value = sample("user-1", now + CONTINUATION_TTL_MS);
+    value.tenant_id = Some("org-a".into());
+    let token = seal_continuation(&value, SECRET).unwrap();
+    let binding = |tenant_id, agent| ContinuationBinding {
+        user_id: "user-1",
+        tenant_id,
+        agent,
+    };
+    assert!(
+        open_continuation(
+            &token,
+            SECRET,
+            &binding(Some("org-a"), Some("assistant")),
+            now
+        )
+        .is_some()
+    );
+    assert!(open_continuation(&token, SECRET, &binding(Some("org-a"), None), now).is_some());
+    // The same user in another tenant, or in none.
+    assert_eq!(
+        open_continuation(
+            &token,
+            SECRET,
+            &binding(Some("org-b"), Some("assistant")),
+            now
+        ),
+        None
+    );
+    assert_eq!(
+        open_continuation(&token, SECRET, &binding(None, Some("assistant")), now),
+        None
+    );
+    // Another agent that shares the sealing key.
+    assert_eq!(
+        open_continuation(
+            &token,
+            SECRET,
+            &binding(Some("org-a"), Some("billing")),
+            now
+        ),
+        None
+    );
+    // Version 1 had no id to claim: the same fields under `v: 1`, and the
+    // original version 1 shape, are both refused.
+    let mut old = sample("user-1", now + CONTINUATION_TTL_MS);
+    old.v = 1;
+    let token = seal_continuation(&old, SECRET).unwrap();
+    assert_eq!(
+        open_continuation(&token, SECRET, &ContinuationBinding::user("user-1"), now),
+        None
+    );
+    let mut empty_id = sample("user-1", now + CONTINUATION_TTL_MS);
+    empty_id.id = String::new();
+    let token = seal_continuation(&empty_id, SECRET).unwrap();
+    assert_eq!(
+        open_continuation(&token, SECRET, &ContinuationBinding::user("user-1"), now),
+        None
     );
 }
 
@@ -956,4 +1046,393 @@ async fn service_tools_offer_read_only_and_allowlisted_operations() {
         .await,
         vec!["records__create_record"]
     );
+}
+
+fn resume(continuation: &str, decision: ApprovalDecision) -> AgentTaskRequest {
+    AgentTaskRequest::Resume {
+        continuation: continuation.to_owned(),
+        decision,
+    }
+}
+
+/// Starts a run that pauses on the `write` tool and returns its continuation.
+async fn paused(agent: &Agent, caller: &AgentCaller) -> String {
+    let result = agent.run(start("make one"), caller).await.unwrap();
+    let Some(PendingApproval::ApprovalRequired(approval)) = result.approval else {
+        panic!("approval expected");
+    };
+    approval.continuation
+}
+
+fn write_script() -> Arc<FakeModel> {
+    // The third response is left over on purpose: a replay that got as far as
+    // the model would use it.
+    FakeModel::new(vec![
+        tool_call("c1", "write", r#"{"title":"x"}"#),
+        answer("Created it."),
+        answer("A second run answered."),
+    ])
+}
+
+#[tokio::test]
+async fn an_approval_posted_twice_runs_the_tool_once() {
+    let model = write_script();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let agent = agent(&model, vec![counter_tool("write", calls.clone())]);
+    let token = paused(&agent, &caller()).await;
+    let approved = agent
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap();
+    assert_eq!(approved.answer.as_deref(), Some("Created it."));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let replay = agent
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap_err();
+    assert_eq!(replay.status, 409);
+    assert_eq!(replay.code, Some(AgentErrorCode::ApprovalAlreadyUsed));
+    assert_eq!(
+        replay.message,
+        "This approval was already used. Ask again if you still want it."
+    );
+    // The stream route reports the same thing as a typed error event.
+    let mut events = Vec::new();
+    agent
+        .stream(
+            resume(&token, ApprovalDecision::Approve),
+            &caller(),
+            &mut |event| events.push(event),
+        )
+        .await;
+    assert_eq!(
+        serde_json::to_value(&events).unwrap(),
+        json!([{"type": "error", "code": "approval_already_used",
+            "message": "This approval was already used. Ask again if you still want it."}])
+    );
+    // A padded copy of the token opens to the same approval.
+    let padded = agent
+        .run(
+            resume(&format!("{token}="), ApprovalDecision::Approve),
+            &caller(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(padded.code, Some(AgentErrorCode::ApprovalAlreadyUsed));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(model.requests().len(), 2);
+}
+
+/// A store shared by every copy of the app. The claim is one step under the
+/// lock; the yields around it let simultaneous callers interleave.
+#[derive(Default)]
+struct SharedStore {
+    keys: Mutex<Vec<(String, std::time::Duration)>>,
+    fail: std::sync::atomic::AtomicBool,
+}
+impl ApprovalStore for Arc<SharedStore> {
+    fn claim<'a>(
+        &'a self,
+        id: &'a str,
+        ttl: std::time::Duration,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("connection refused".into());
+            }
+            let first = {
+                let mut keys = self.keys.lock().unwrap();
+                let first = !keys.iter().any(|(key, _)| key == id);
+                if first {
+                    keys.push((id.to_owned(), ttl));
+                }
+                first
+            };
+            tokio::task::yield_now().await;
+            Ok(first)
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_posts_of_one_approval_run_the_tool_exactly_once() {
+    let store = Arc::new(SharedStore::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    // Two copies of the app behind a load balancer: separate agents, one store.
+    let copy = || {
+        builder(&write_script(), vec![counter_tool("write", calls.clone())])
+            .approval_store(store.clone())
+            .build()
+            .unwrap()
+    };
+    let copies = [copy(), copy()];
+    let token = paused(&copies[0], &caller()).await;
+    let posts = (0..12).map(|index| {
+        let agent = copies[index % 2].clone();
+        let token = token.clone();
+        tokio::spawn(async move {
+            agent
+                .run(resume(&token, ApprovalDecision::Approve), &caller())
+                .await
+        })
+    });
+    let results = join_all(posts).await;
+    let mut approved = 0;
+    for result in results {
+        match result.unwrap() {
+            Ok(_) => approved += 1,
+            Err(error) => {
+                assert_eq!(error.status, 409);
+                assert_eq!(error.code, Some(AgentErrorCode::ApprovalAlreadyUsed));
+            }
+        }
+    }
+    assert_eq!(approved, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // One key, namespaced by agent, kept until the token can no longer open.
+    let keys = store.keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0].0.starts_with("assistant:"));
+    assert!(keys[0].1 > std::time::Duration::from_mins(15));
+}
+
+#[tokio::test]
+async fn a_decision_uses_the_approval_up_whether_it_was_deny_or_approve() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let model = FakeModel::new(vec![
+        tool_call("c1", "write", "{}"),
+        answer("Okay, I did not change anything."),
+    ]);
+    let agent_a = agent(&model, vec![counter_tool("write", calls.clone())]);
+    let token = paused(&agent_a, &caller()).await;
+    agent_a
+        .run(resume(&token, ApprovalDecision::Deny), &caller())
+        .await
+        .unwrap();
+    let after_deny = agent_a
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap_err();
+    assert_eq!(after_deny.code, Some(AgentErrorCode::ApprovalAlreadyUsed));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let agent_b = agent(&write_script(), vec![counter_tool("write", calls.clone())]);
+    let token = paused(&agent_b, &caller()).await;
+    agent_b
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap();
+    let after_approve = agent_b
+        .run(resume(&token, ApprovalDecision::Deny), &caller())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        after_approve.code,
+        Some(AgentErrorCode::ApprovalAlreadyUsed)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn approvals_expire_after_the_configured_lifetime() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let tools = || vec![counter_tool("write", calls.clone())];
+    // Default: 15 minutes.
+    let agent_default = agent(&write_script(), tools());
+    let token = paused(&agent_default, &caller()).await;
+    let opened = open_continuation(
+        &token,
+        SECRET,
+        &ContinuationBinding::user("user-1"),
+        now_ms(),
+    )
+    .unwrap();
+    let lifetime = opened.expires_at - now_ms();
+    assert!((CONTINUATION_TTL_MS - 5000..=CONTINUATION_TTL_MS).contains(&lifetime));
+    // Configured: one second, then the decision is refused.
+    let short = builder(&write_script(), tools())
+        .approval_store(InMemoryApprovalStore::new())
+        .approval_ttl(std::time::Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let token = paused(&short, &caller()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let expired = short
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap_err();
+    assert_eq!(expired.status, 400);
+    assert_eq!(expired.code, Some(AgentErrorCode::ApprovalInvalid));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for ttl in [
+        std::time::Duration::ZERO,
+        std::time::Duration::from_millis(999),
+        std::time::Duration::from_secs(24 * 60 * 60 + 1),
+    ] {
+        let error = builder(&write_script(), tools())
+            .approval_ttl(ttl)
+            .build()
+            .unwrap_err();
+        assert!(error.message.contains("approval lifetime"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_user_tenant_and_agent_it_was_issued_to_can_redeem_an_approval() {
+    let store = Arc::new(SharedStore::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let agent = builder(&write_script(), vec![counter_tool("write", calls.clone())])
+        .approval_store(store.clone())
+        .build()
+        .unwrap();
+    // Same sealing key and store, different agent name.
+    let other = Agent::builder("billing")
+        .model("luna")
+        .continuation_secret(SECRET)
+        .streaming(false)
+        .model_backend(write_script())
+        .tool(counter_tool("write", calls.clone()))
+        .approval_store(store.clone())
+        .build()
+        .unwrap();
+    let member = |user: &str, tenant: Option<&str>| {
+        AgentCaller::new(user).with_tenant(tenant.map(str::to_owned))
+    };
+    let owner = member("user-1", Some("org-a"));
+    let token = paused(&agent, &owner).await;
+    for (agent, caller) in [
+        (&agent, member("user-2", Some("org-a"))),
+        (&agent, member("user-1", Some("org-b"))),
+        (&agent, member("user-1", None)),
+        (&other, member("user-1", Some("org-a"))),
+    ] {
+        let refused = agent
+            .run(resume(&token, ApprovalDecision::Approve), &caller)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.code, Some(AgentErrorCode::ApprovalInvalid));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // Refused attempts do not use the approval up for its owner.
+    assert!(store.keys.lock().unwrap().is_empty());
+    let approved = agent
+        .run(resume(&token, ApprovalDecision::Approve), &owner)
+        .await
+        .unwrap();
+    assert_eq!(approved.answer.as_deref(), Some("Created it."));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn nothing_runs_when_the_approval_store_fails() {
+    let store = Arc::new(SharedStore::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let agent = builder(&write_script(), vec![counter_tool("write", calls.clone())])
+        .approval_store(store.clone())
+        .build()
+        .unwrap();
+    let token = paused(&agent, &caller()).await;
+    store.fail.store(true, Ordering::SeqCst);
+    let refused = agent
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, 503);
+    assert_eq!(refused.code, Some(AgentErrorCode::ApprovalStoreUnavailable));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    store.fail.store(false, Ordering::SeqCst);
+    agent
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn without_an_approval_store_only_read_only_tools_work() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let model = FakeModel::new(vec![
+        tool_call("c1", "read", "{}"),
+        // A model that names the switched-off tool gets "Unknown tool", not a run.
+        tool_call("c2", "write", "{}"),
+        answer("I cannot change that."),
+    ]);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let tools = || {
+        vec![
+            counter_tool("read", calls.clone()).read_only(),
+            counter_tool("write", writes.clone()),
+        ]
+    };
+    let agent = builder(&model, tools()).build().unwrap();
+    let listing = serde_json::to_value(agent.list_tools(&caller()).await.unwrap()).unwrap();
+    let listed = |name: &str| {
+        listing["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(listed("read")["available"], true);
+    assert_eq!(listed("write")["available"], false);
+    assert_eq!(listed("write")["requiresApproval"], true);
+    assert!(
+        listed("write")["unavailableReason"]
+            .as_str()
+            .unwrap()
+            .contains("approval store")
+    );
+
+    let result = agent
+        .run(start("read then write"), &caller())
+        .await
+        .unwrap();
+    assert_eq!(result.approval, None);
+    assert_eq!(result.answer.as_deref(), Some("I cannot change that."));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    assert!(!result.tool_calls[1].ok);
+    let offered: Vec<Value> = model.requests()[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].clone())
+        .collect();
+    assert_eq!(offered, vec![json!("read")]);
+
+    // A validly sealed approval (from a copy that has a store) is refused too.
+    let with_store = self::agent(&write_script(), tools());
+    let token = paused(&with_store, &caller()).await;
+    let refused = agent
+        .run(resume(&token, ApprovalDecision::Approve), &caller())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, 503);
+    assert_eq!(refused.code, Some(AgentErrorCode::ApprovalStoreMissing));
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_in_memory_store_claims_once_and_refuses_new_claims_when_full() {
+    use std::time::{Duration, Instant};
+    let store = InMemoryApprovalStore::with_max_entries(2);
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    let second = Duration::from_secs(1);
+    assert_eq!(store.claim_at("a", second, at(0)), Ok(true));
+    assert_eq!(store.claim_at("a", second, at(999)), Ok(false));
+    assert_eq!(store.claim_at("b", 5 * second, at(0)), Ok(true));
+    // Full of unexpired approvals: fail closed rather than forget one.
+    assert!(store.claim_at("c", second, at(500)).is_err());
+    assert_eq!(store.claim_at("a", second, at(500)), Ok(false));
+    // Expired entries make room.
+    assert_eq!(store.claim_at("c", second, at(1000)), Ok(true));
+    assert_eq!(store.claim_at("a", second, at(6000)), Ok(true));
+    // Making room swept every expired entry, so only "a" is held now.
+    assert_eq!(store.len(), 1);
 }

@@ -1,5 +1,18 @@
 # @forklaunch/infrastructure-s3
 
+## 1.6.0
+
+### Minor Changes
+
+- 08ef8a8: Presigned upload and download links can be signed by a dedicated signing role (`presignRoleArn`, from `S3_PRESIGN_ROLE_ARN`) instead of the service's own credentials. The role may only read and write the bucket's objects, so a leaked link grants nothing else, and links used by a browser outside AWS no longer trip GuardDuty's credential-exfiltration finding. Sessions are cached and renewed before any link they signed could outlive them. When the role is unset, or cannot be assumed, links are signed as before (with a warning in the second case).
+
+### Patch Changes
+
+- Updated dependencies [8c17154]
+- Updated dependencies
+  - @forklaunch/core@4.1.1
+  - @forklaunch/common@2.0.0
+
 ## 1.5.5
 
 ### Patch Changes

@@ -39,7 +39,8 @@ describe('payments (e2e)', () => {
     expect(await payments.status()).toEqual({
       chargesEnabled: false,
       payoutsEnabled: false,
-      requirementsDue: ['onboarding']
+      requirementsDue: ['onboarding'],
+      testMode: false
     });
     await expect(
       stripe().customers.create({ email: 'a@example.com' })
@@ -53,7 +54,8 @@ describe('payments (e2e)', () => {
     expect(await payments.status()).toEqual({
       chargesEnabled: true,
       payoutsEnabled: true,
-      requirementsDue: []
+      requirementsDue: [],
+      testMode: false
     });
     const updated = await until(() =>
       h.received('payments').find((e) => e.type === 'account.updated')

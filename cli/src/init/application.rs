@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     fs::read_to_string,
-    io::{IsTerminal, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -330,7 +330,26 @@ fn display_path(path: &Path) -> String {
 /// Skills are opt-in; init only says how to add them for the user's coding agent.
 pub(crate) const CONTEXT_HINT: &str = "  forklaunch context      add ForkLaunch skills for your coding agent (Claude Code, Codex, Cursor, ...)";
 
+/// pnpm workspaces pin a pnpm that the corepack bundled with older Node
+/// (0.33, Node 24.2) cannot start: it fails with `Cannot find module
+/// …/pnpm/<version>/bin/pnpm.cjs`, which reads as a broken scaffold.
+fn corepack_hint() -> String {
+    format!(
+        "\nNeeds pnpm {}. If `pnpm install` fails with \"Cannot find module …/pnpm.cjs\", your corepack is too old: run `npm i -g corepack@latest`.\n",
+        crate::constants::PNPM_VERSION
+    )
+}
+
 fn next_steps(app_root: &Path, workspace_root: &Path, runtime: &str) -> String {
+    let steps = next_steps_without_pnpm_hint(app_root, workspace_root, runtime);
+    if runtime == "bun" {
+        steps
+    } else {
+        steps + &corepack_hint()
+    }
+}
+
+fn next_steps_without_pnpm_hint(app_root: &Path, workspace_root: &Path, runtime: &str) -> String {
     let package_manager = if runtime == "bun" { "bun" } else { "pnpm" };
     let app = display_path(app_root);
     let workspace = display_path(workspace_root);
@@ -507,7 +526,7 @@ impl CliCommand for ApplicationCommand {
             None,
             |input: &str| validate_name(input),
             |_| {
-                "Application name cannot be empty or include numbers or spaces. Please try again"
+                "Application name must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -518,6 +537,7 @@ impl CliCommand for ApplicationCommand {
             if prompt_for_confirmation(
                 &mut line_editor,
                 "Would you like to use the current directory for application files? (y/N) ",
+                "--path <dir>",
             )? {
                 std::env::current_dir()
                     .with_context(|| "Failed to get current working directory")?
@@ -667,50 +687,51 @@ impl CliCommand for ApplicationCommand {
             mlse: None,
             relay: None,
         };
-        let mut modules: Vec<Module> =
-            if matches.get_many::<String>("modules").is_none() && std::io::stdin().is_terminal() {
-                let mut modules_to_test;
-                loop {
-                    global_module_config = ModuleConfig {
-                        iam: None,
-                        billing: None,
-                        ecommerce: None,
-                        messaging: None,
-                        cac: None,
-                        mlse: None,
-                        relay: None,
-                    };
-                    modules_to_test = prompt_comma_separated_list(
-                        &mut line_editor,
-                        "modules",
-                        matches,
-                        &offered_modules(),
-                        None,
-                        "modules",
-                        false,
-                    )?
-                    .iter()
-                    .map(|module| module.parse().unwrap())
-                    .collect();
-
-                    if validate_modules(&modules_to_test, &mut global_module_config).is_ok() {
-                        break;
-                    } else {
-                        log_warn!(stdout, "Invalid modules combination. Please try again.");
-                    }
-                }
-                modules_to_test
-            } else if matches.get_many::<String>("modules").is_none() {
-                // Non-interactive mode with no --modules flag: default to empty
-                vec![]
-            } else {
-                let modules_to_test = match matches.get_many::<String>("modules") {
-                    Some(values) => values.map(|module| module.parse().unwrap()).collect(),
-                    None => vec![],
+        let mut modules: Vec<Module> = if matches.get_many::<String>("modules").is_none()
+            && crate::core::interactive::is_interactive()
+        {
+            let mut modules_to_test;
+            loop {
+                global_module_config = ModuleConfig {
+                    iam: None,
+                    billing: None,
+                    ecommerce: None,
+                    messaging: None,
+                    cac: None,
+                    mlse: None,
+                    relay: None,
                 };
-                validate_modules(&modules_to_test, &mut global_module_config)?;
-                modules_to_test
+                modules_to_test = prompt_comma_separated_list(
+                    &mut line_editor,
+                    "modules",
+                    matches,
+                    &offered_modules(),
+                    None,
+                    "modules",
+                    false,
+                )?
+                .iter()
+                .map(|module| module.parse().unwrap())
+                .collect();
+
+                if validate_modules(&modules_to_test, &mut global_module_config).is_ok() {
+                    break;
+                } else {
+                    log_warn!(stdout, "Invalid modules combination. Please try again.");
+                }
+            }
+            modules_to_test
+        } else if matches.get_many::<String>("modules").is_none() {
+            // Non-interactive mode with no --modules flag: default to empty
+            vec![]
+        } else {
+            let modules_to_test = match matches.get_many::<String>("modules") {
+                Some(values) => values.map(|module| module.parse().unwrap()).collect(),
+                None => vec![],
             };
+            validate_modules(&modules_to_test, &mut global_module_config)?;
+            modules_to_test
+        };
 
         for module in &modules {
             ensure_module_offered(module)?;
@@ -832,6 +853,9 @@ impl CliCommand for ApplicationCommand {
                 object_store: None,
                 redis_partition: None,
                 capabilities: None,
+                voice_flows: None,
+                object_store_bucket: None,
+                object_store_prefixes: None,
             }),
             routers: get_routers_from_standard_package(package),
             metadata: None,
@@ -918,7 +942,7 @@ impl CliCommand for ApplicationCommand {
             platform_application_id: None,
             platform_organization_id: None,
             framework: None,
-            compliance: None,
+            compliance: crate::compliance::tenancy::generated_manifest_compliance(),
         };
 
         let mut rendered_templates = Vec::new();
@@ -1651,6 +1675,15 @@ mod next_steps_tests {
         assert!(out.contains("forklaunch commands run here"), "{out}");
         assert!(out.contains("pnpm commands run here"), "{out}");
         assert!(out.contains("wrong directory"), "{out}");
+    }
+
+    #[test]
+    fn pnpm_apps_get_the_corepack_fix_and_bun_apps_do_not() {
+        let node = next_steps(Path::new("/tmp/a"), Path::new("/tmp/a"), "node");
+        assert!(node.contains("npm i -g corepack@latest"), "{node}");
+        assert!(node.contains(crate::constants::PNPM_VERSION), "{node}");
+        let bun = next_steps(Path::new("/tmp/a"), Path::new("/tmp/a"), "bun");
+        assert!(!bun.contains("corepack"), "{bun}");
     }
 
     #[test]

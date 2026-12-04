@@ -31,7 +31,23 @@ export type CompliantValue<V, L, O = Record<never, never>> = L extends
 // Registry
 // ---------------------------------------------------------------------------
 
-const complianceRegistry = new Map<string, Map<string, ComplianceLevel>>();
+/**
+ * Registries live on `globalThis` under `Symbol.for` keys, not in module
+ * scope. The package is built with `--no-splitting`, so this module is
+ * inlined separately into the `persistence` and `services` bundles. With
+ * module-scoped Maps, `defineComplianceEntity` (persistence) and
+ * `RetentionService` (services) held two different registries, and retention
+ * enforcement always saw zero policies (forklaunch#197).
+ */
+function sharedRegistry<K, V>(key: string): Map<K, V> {
+  return ((globalThis as Record<symbol, unknown>)[
+    Symbol.for(`forklaunch.persistence.${key}`)
+  ] ??= new Map<K, V>()) as Map<K, V>;
+}
+
+const complianceRegistry = sharedRegistry<string, Map<string, ComplianceLevel>>(
+  'complianceRegistry'
+);
 
 export function registerEntityCompliance(
   entityName: string,
@@ -73,9 +89,39 @@ export const RetentionAction = {
 export type RetentionAction =
   (typeof RetentionAction)[keyof typeof RetentionAction];
 
-export interface RetentionPolicy {
+/**
+ * How long a row is kept, and what happens to it after that.
+ *
+ * The duration counts from `createdAt` unless `from` names another date
+ * property. Counting from a lifecycle date expresses "keep while active":
+ *
+ * ```ts
+ * retention: {
+ *   duration: RetentionDuration.days(30),
+ *   action: 'delete',
+ *   from: 'deletedAt' // due 30 days after the account is closed
+ * }
+ * ```
+ *
+ * A row whose `from` property is null is never due, so an open account (one
+ * with no `deletedAt`) is never deleted or anonymized by retention.
+ */
+export interface RetentionPolicy<TField extends string = string> {
+  /** ISO 8601 duration, e.g. `P30D`, `P7Y` (see {@link RetentionDuration}). */
   duration: string;
   action: RetentionAction;
+  /**
+   * Date property the duration counts from. Defaults to `createdAt`.
+   * Rows where this property is null are never due.
+   */
+  from?: TField;
+}
+
+/** The property a retention policy counts from (`createdAt` by default). */
+export const DEFAULT_RETENTION_FROM = 'createdAt';
+
+export function retentionFrom(policy: RetentionPolicy): string {
+  return policy.from ?? DEFAULT_RETENTION_FROM;
 }
 
 export const RetentionDuration = {
@@ -130,14 +176,18 @@ export function subtractDuration(from: Date, duration: ParsedDuration): Date {
   return result;
 }
 
-const retentionRegistry = new Map<string, RetentionPolicy>();
+const retentionRegistry = sharedRegistry<string, RetentionPolicy>(
+  'retentionRegistry'
+);
 
 // ---------------------------------------------------------------------------
 // User ID field registry — maps entity name to the field linking records to a user
 // ---------------------------------------------------------------------------
 
 const DEFAULT_USER_ID_FIELD = 'userId';
-const userIdFieldRegistry = new Map<string, string>();
+const userIdFieldRegistry = sharedRegistry<string, string>(
+  'userIdFieldRegistry'
+);
 
 export function registerEntityUserIdField(
   entityName: string,

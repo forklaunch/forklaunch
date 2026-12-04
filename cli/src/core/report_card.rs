@@ -281,6 +281,9 @@ enum OnFinding {
     Fail,
     /// A human should look; the item is neither met nor failed.
     Review,
+    /// Shown on the item for the record; it neither fails the item nor holds
+    /// it for review (the platform's non-blocking reviews).
+    Note,
 }
 
 /// Local check id -> (criterion id, what a finding means). Mirrors the
@@ -358,6 +361,9 @@ fn criterion_for_check(check: &str) -> Option<(&'static str, OnFinding)> {
         }
         // The versions could not be looked up: not checked, so a person looks.
         "dependency-scan-incomplete" => ("sec-dependencies", OnFinding::Review),
+        // An informational advisory (RustSec `unmaintained` or `notice`) with no
+        // vulnerability, CVSS vector or CVE: listed, never a failure.
+        "dependency-informational" => ("sec-dependencies", OnFinding::Note),
         _ => return None,
     })
 }
@@ -564,6 +570,7 @@ fn item_label(check: &str) -> &'static str {
         "dependency-malicious" => "No pinned package release is malicious",
         "dependency-lockfile-missing" => "A lockfile pins every dependency version",
         "dependency-scan-incomplete" => "Every pinned version was checked for advisories",
+        "dependency-informational" => "No pinned package has an informational advisory",
         _ => "Deterministic check",
     }
 }
@@ -585,7 +592,9 @@ fn remedy(check: &str) -> Option<String> {
             "Classify the field with .compliance('pii'|'phi'|'pci') or confirm 'none' is correct."
         }
         "better-auth-encryption-context" => {
-            "Wrap Better Auth's EntityManager so its reads carry the tenant."
+            "Bind an encryption context around Better Auth's database work: pass the adapter \
+             operationContext: (fn) => withEncryptionContext(<context>, fn) (the iam blueprint's \
+             withAuthEncryptionPolicy), or hand it an ORM wrapper that calls withEncryptionContext."
         }
         "ai-provider-direct" => {
             "Run `forklaunch infra add <service> models` and call models through the injected \
@@ -690,6 +699,10 @@ fn remedy(check: &str) -> Option<String> {
             "Commit the package manager's lockfile (pnpm-lock.yaml, bun.lock, package-lock.json, \
              yarn.lock, poetry.lock, uv.lock or Cargo.lock) so every install gets the same, checkable versions."
         }
+        "dependency-informational" => {
+            "Plan a move off the package to a maintained alternative (the advisory names \
+             some). No vulnerability is reported against it, so this does not fail the item."
+        }
         "dependency-scan-incomplete" => {
             "Fix any lockfile the finding names, unset FORKLAUNCH_NO_ADVISORY_LOOKUP if it is \
              set, and run `forklaunch compliance audit` with network access so pinned versions \
@@ -731,7 +744,7 @@ pub(crate) fn build_local_report_card(
             let severity = severity_for(finding);
             // A review finding waits for a person and costs nothing.
             match criterion_for_check(&finding.check).map(|(_, on)| on) {
-                Some(OnFinding::Review) => {}
+                Some(OnFinding::Review | OnFinding::Note) => {}
                 _ if finding.check.starts_with("dependency-") => {
                     let worst = dependency_penalty
                         .entry(finding.check.as_str())
@@ -788,6 +801,7 @@ pub(crate) fn build_local_report_card(
                                 review = true;
                                 "review"
                             }
+                            Some(OnFinding::Note) => "review",
                             _ => {
                                 failed = true;
                                 "fail"
@@ -1425,6 +1439,7 @@ mod tests {
             ("dependency-malicious", "sec-dependencies"),
             ("dependency-lockfile-missing", "sec-dependencies"),
             ("dependency-scan-incomplete", "sec-dependencies"),
+            ("dependency-informational", "sec-dependencies"),
         ] {
             assert_eq!(
                 criterion_for_check(check).map(|(c, _)| c),
@@ -1523,6 +1538,46 @@ mod tests {
             .unwrap();
         assert_eq!(item.status, "pending");
         assert_eq!(card.dimensions["security"].score, 100);
+    }
+
+    #[test]
+    fn an_informational_advisory_is_listed_without_failing_or_holding_the_item() {
+        let mut unmaintained = finding("dependency-informational", Severity::Info);
+        unmaintained.message =
+            "UNMAINTAINED RUSTSEC-2026-0543: chrono is unmaintained.".to_string();
+        assert_eq!(severity_for(&unmaintained), "info");
+        let card = build_local_report_card("demo", 1, &[unmaintained], &read(), at());
+        let security = &card.dimensions["security"];
+        let item = security
+            .items
+            .iter()
+            .find(|i| i.criterion.as_deref() == Some("sec-dependencies"))
+            .unwrap();
+        assert_eq!(item.status, "met");
+        assert_eq!(
+            item.checks
+                .iter()
+                .find(|c| c.id == "dependency-informational")
+                .unwrap()
+                .status,
+            "review"
+        );
+        assert_eq!(security.score, 100);
+        assert_eq!(security.findings.len(), 1);
+        assert_eq!(security.findings[0].severity, "info");
+
+        // Beside a real vulnerability the item still fails.
+        let mut high = finding("dependency-vulnerable", Severity::Warning);
+        high.message = "HIGH GHSA-yyyy: ReDoS".to_string();
+        let mut unmaintained = finding("dependency-informational", Severity::Info);
+        unmaintained.message = "UNMAINTAINED RUSTSEC-2026-0543: x".to_string();
+        let card = build_local_report_card("demo", 1, &[high, unmaintained], &read(), at());
+        let item = card.dimensions["security"]
+            .items
+            .iter()
+            .find(|i| i.criterion.as_deref() == Some("sec-dependencies"))
+            .unwrap();
+        assert_eq!(item.status, "unmet");
     }
 
     #[test]

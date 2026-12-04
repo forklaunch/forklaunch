@@ -1,5 +1,13 @@
 # @forklaunch/internal
 
+## 1.2.38
+
+### Patch Changes
+
+- Updated dependencies
+  - @forklaunch/common@2.0.0
+  - @forklaunch/validator@1.3.1
+
 ## 1.2.37
 
 ### Patch Changes

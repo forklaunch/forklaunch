@@ -1,5 +1,37 @@
 # @forklaunch/implementation-worker-redis
 
+## 2.0.4
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+- Updated dependencies
+  - @forklaunch/interfaces-worker@1.0.41
+
+## 2.0.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+- Updated dependencies
+  - @forklaunch/interfaces-worker@1.0.40
+
+## 2.0.2
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.6.0, @forklaunch/express 2.2.3 and @forklaunch/hyper-express 2.2.3, so apps that install these packages get one copy of the framework. In core 4.6.0 a broken network connection (an HTTP/2 GOAWAY, ECONNRESET, ...) no longer exits the service, and a fresh service creates its schema on its first deploy.
+- Updated dependencies
+  - @forklaunch/interfaces-worker@1.0.39
+
+## 2.0.1
+
+### Patch Changes
+
+- d8df1e0: Republish on the current framework: `@forklaunch/common` 2.0.0, `@forklaunch/core` 4.1.1 and MikroORM 7.2.13. The previous versions on npm still pinned core 4.1.0 and MikroORM 7.2.10, so apps on core 4.1.1 got two MikroORM copies.
+- Updated dependencies [d8df1e0]
+  - @forklaunch/interfaces-worker@1.0.38
+
 ## 2.0.0
 
 ### Major Changes

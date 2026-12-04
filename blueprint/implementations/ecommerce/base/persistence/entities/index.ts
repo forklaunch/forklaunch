@@ -56,9 +56,11 @@ export const Cart = defineComplianceEntity({
   name: 'Cart',
   properties: {
     id: fp.string().primary().compliance('none'),
-    // Reference id only (no customer PII lives on this entity) — matches
-    // billing's CheckoutSession.customerId precedent (compliance('none')).
-    customerId: fp.string().nullable().compliance('none'),
+    // Identifies the person who owns the cart, so it is personal data: pii
+    // (encrypted at rest), queryable so a customer's rows can be found. The
+    // base service types accept an app entity that classifies it pii/phi
+    // (queryable or not) or, for apps generated before this, 'none'.
+    customerId: fp.string().nullable().compliance('pii', { queryable: true }),
     status: fp.string().compliance('none'),
     items: fp.json<CartItemDto[]>().compliance('none')
   }
@@ -77,7 +79,8 @@ export const Order = defineComplianceEntity({
   name: 'Order',
   properties: {
     id: fp.string().primary().compliance('none'),
-    customerId: fp.string().nullable().compliance('none'),
+    // Identifies the person who placed the order: personal data (see Cart).
+    customerId: fp.string().nullable().compliance('pii', { queryable: true }),
     status: fp.string().compliance('none'),
     items: fp.json<OrderItemDto[]>().compliance('none'),
     shippingAddress: fp.json<ShippingAddressDto>().compliance('pii'),

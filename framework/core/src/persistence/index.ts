@@ -10,6 +10,8 @@ export {
   type RetentionAction as RetentionActionType,
   type RetentionPolicy,
   RetentionDuration,
+  DEFAULT_RETENTION_FROM,
+  retentionFrom,
   parseDuration,
   subtractDuration,
   type ParsedDuration,
@@ -149,3 +151,17 @@ export type {
 // Tenant-scoped EM proxy (wraps every operation in withEncryptionContext to
 // survive AsyncLocalStorage propagation through pg connection pool callbacks)
 export { wrapEmWithTenantContext } from './tenantEm';
+export {
+  runMigrationsWithLock,
+  type MigrationLockOrm,
+  type RunMigrationsWithLockOptions
+} from './migrationLock';
+export {
+  captureMigrationSql,
+  migrateOrCreateSchema,
+  tablesCreatedByInitialMigration,
+  type MigrateOrCreateSchemaAction,
+  type MigrateOrCreateSchemaOptions,
+  type MigrateOrCreateSchemaOrm,
+  type MigrateOrCreateSchemaResult
+} from './migrateOrCreateSchema';

@@ -16,6 +16,7 @@ pub(super) struct DbCommand {
     schema: SchemaCommand,
     rows: RowsCommand,
     query: QueryCommand,
+    snapshot: super::snapshot::SnapshotCommand,
 }
 
 impl DbCommand {
@@ -25,6 +26,7 @@ impl DbCommand {
             schema: SchemaCommand::new(),
             rows: RowsCommand::new(),
             query: QueryCommand::new(),
+            snapshot: super::snapshot::SnapshotCommand::new(),
         }
     }
 }
@@ -37,6 +39,7 @@ impl CliCommand for DbCommand {
             .subcommand(self.schema.command())
             .subcommand(self.rows.command())
             .subcommand(self.query.command())
+            .subcommand(self.snapshot.command())
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
@@ -45,6 +48,7 @@ impl CliCommand for DbCommand {
             Some(("schema", m)) => self.schema.handler(m),
             Some(("rows", m)) => self.rows.handler(m),
             Some(("query", m)) => self.query.handler(m),
+            Some(("snapshot", m)) => self.snapshot.handler(m),
             _ => unreachable!(),
         }
     }

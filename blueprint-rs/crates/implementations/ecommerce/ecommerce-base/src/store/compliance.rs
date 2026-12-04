@@ -22,9 +22,11 @@ impl EcommerceComplianceStore for InMemoryEcommerceStore {
         records
             .values()
             .filter_map(|record| match record {
-                Record::Order(order) if selected(order, subject, field) => {
-                    Some(OrderExport::new(order.id.clone(), &order.shipping_address))
-                }
+                Record::Order(order) if selected(order, subject, field) => Some(OrderExport::new(
+                    order.id.clone(),
+                    order.customer_id.as_deref(),
+                    &order.shipping_address,
+                )),
                 _ => None,
             })
             .collect()

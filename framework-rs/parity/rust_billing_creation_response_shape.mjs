@@ -43,7 +43,10 @@ let cases=0;
   const Service=actual.load(path.join(root,`blueprint/implementations/billing/stripe/services/${profile.name}.service.ts`))['Stripe'+profile.kind+'Service'];
   const id=randomUUID(),calls=[];let provider;
   const em=new FixtureEntityManager();Object.assign(em,{create(_entity,fields){calls.push('orm:create');return {id,...fields};},async transactional(fn){calls.push('orm:transaction');return fn(em);},persist(){calls.push('orm:persist');return {async flush(){calls.push('orm:flush');}};}});
-  const cache={async putRecord(){calls.push('cache:put');},getTtlMilliseconds(){return 60000;}};
+  // Checkout sessions and payment links also write a Stripe-id alias to the
+  // local id (Stripe events name them by Stripe's id), outside the records' prefix.
+  const aliasKind={checkoutSession:'checkout_session',paymentLink:'payment_link'}[profile.name];
+  const cache={async putRecord(record){if(record.key.startsWith('stripe_id_alias:')){calls.push('cache:alias');assert.equal(record.key,`stripe_id_alias:${aliasKind}:${provider.id}`);assert.equal(record.value,id);return;}calls.push('cache:put');},getTtlMilliseconds(){return 60000;}};
   const create=async()=>{calls.push('provider:create');return provider;};
   const client={plans:{create,async retrieve(target){calls.push('provider:get');return {...profile.provider,id:target};}},subscriptions:{create},checkout:{sessions:{create}},billingPortal:{sessions:{create}},paymentLinks:{create}};
   const durable=['plan','subscription'].includes(profile.name);
@@ -52,7 +55,7 @@ let cases=0;
   for(const backup of durable?[false]:[false,true]){
    const service=build(configured,backup);
    for(const bad of invalid){provider=bad;const before=structuredClone(profile.valid);await assert.rejects(service[profile.method](profile.valid),error=>error.message==='Invalid Stripe billing response');assert.deepEqual(profile.valid,before);assert.deepEqual(calls,['provider:create'],'effect occurred but no follow-up GET, cache/ORM allocation, retry or compensation');calls.length=0;cases++;}
-   for(const validId of [profile.provider.id,'legacy-custom-id','x'.repeat(1024),'é'.repeat(512)]){provider={...profile.provider,id:validId};const before=structuredClone(profile.valid);const result=await service[profile.method](profile.valid);assert.equal(result.id,id);assert.deepEqual(profile.valid,before);assert.deepEqual(calls,['provider:create',...(profile.name==='plan'?['provider:get']:[]),'orm:create',...(durable?['orm:transaction','orm:persist']:backup?['orm:persist','orm:flush']:[]),...(!durable?['cache:put']:[])]);calls.length=0;cases++;}
+   for(const validId of [profile.provider.id,'legacy-custom-id','x'.repeat(1024),'é'.repeat(512)]){provider={...profile.provider,id:validId};const before=structuredClone(profile.valid);const result=await service[profile.method](profile.valid);assert.equal(result.id,id);assert.deepEqual(profile.valid,before);assert.deepEqual(calls,['provider:create',...(profile.name==='plan'?['provider:get']:[]),'orm:create',...(durable?['orm:transaction','orm:persist']:backup?['orm:persist','orm:flush']:[]),...(!durable?['cache:put']:[]),...(aliasKind?['cache:alias']:[])]);calls.length=0;cases++;}
    provider={...profile.provider,object:'custom'};const key='Create'+profile.kind+'Mapper';await build({...configured,[key]:{...configured[key],validateProviderCreate:undefined}},backup)[profile.method](profile.valid);assert.equal(calls[0],'provider:create');assert.ok(calls.includes('orm:create'));calls.length=0;cases++;
   }
  }

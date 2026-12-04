@@ -4,12 +4,30 @@ use reqwest::{
     blocking::{Client, Response},
 };
 use serde_json::Value;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
+use std::time::Duration;
 
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
 use super::hmac::{AuthMode, generate_hmac_auth_header};
 use super::token::{force_refresh_token, get_token, get_token_path};
+
+/// How long a request to the platform may take before the CLI gives up.
+///
+/// reqwest's blocking client stops at 30 seconds unless told otherwise. That
+/// is too short for the platform's slow answers: creating a release of a
+/// large application took 26 to 32 seconds, so `release create` sometimes
+/// reported "Failed to create release: error sending request" for a release
+/// the platform went on to create and deploy.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The HTTP client every platform request goes through.
+fn client() -> Client {
+    Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
 
 /// Makes an authenticated HTTP request with automatic token refresh and retry logic
 ///
@@ -53,7 +71,7 @@ fn try_authenticated_request(
         get_token()?
     };
 
-    let client = Client::new();
+    let client = client();
     let mut request = client
         .request(method, url)
         .header("Authorization", format!("Bearer {}", token))
@@ -96,7 +114,7 @@ fn handle_auth_failure_and_retry(
 
             // No terminal means nobody can complete the device flow; a
             // clear error beats a login prompt that hangs a CI job.
-            if !std::io::stdin().is_terminal() {
+            if !crate::core::interactive::is_interactive() {
                 anyhow::bail!(
                     "Authentication expired and no terminal is attached. Run `forklaunch login` (or `forklaunch login --token <token>`) and retry"
                 );
@@ -143,7 +161,7 @@ pub fn delete(url: &str) -> Result<Response> {
 /// Keeps the `Accept` and `User-Agent` headers so these requests are still identifiable
 /// as CLI-originated in platform logs.
 pub fn post_unauthenticated(url: &str, body: Value) -> Result<Response> {
-    let client = Client::new();
+    let client = client();
     Ok(client
         .post(url)
         .header("Accept", "application/json")
@@ -194,7 +212,7 @@ fn make_hmac_request_with_sign_path(
     let auth_header =
         generate_hmac_auth_header(secret_key, method.as_str(), sign_path, body.as_ref())?;
 
-    let client = Client::new();
+    let client = client();
     let mut request = client
         .request(method, url)
         .header("Authorization", auth_header)
@@ -255,6 +273,12 @@ pub fn put_with_auth(auth_mode: &AuthMode, url: &str, body: Value) -> Result<Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_wait_longer_than_a_slow_release_create() {
+        // The platform has taken over 30 seconds to answer `release create`.
+        assert!(REQUEST_TIMEOUT >= Duration::from_secs(120));
+    }
 
     #[test]
     fn test_extract_url_path_basic() {

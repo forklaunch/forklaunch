@@ -487,6 +487,15 @@ pub(crate) fn generate_rust_agent(matches: &ArgMatches) -> Result<()> {
         return Ok(());
     }
     agent::mark_variant(&app_root, &name)?;
+    // Approvals are single-use through a store every copy of the agent
+    // shares: the service's own Redis, the same one TypeScript agents use.
+    crate::infra::native_local::reconcile(
+        matches,
+        &app_root,
+        &name,
+        &[crate::constants::Infrastructure::Redis.to_string()],
+        false,
+    )?;
     agent::compose(&app_root, &name, &services, &servers)?;
     agent::sources(
         &app_root,
@@ -2892,7 +2901,7 @@ fn library_smoke_test_rs(crate_module: &str) -> String {
 fn required_name(matches: &ArgMatches, label: &str) -> Result<String> {
     let name = if let Some(name) = matches.get_one::<String>("name") {
         name.clone()
-    } else if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+    } else if crate::core::interactive::is_interactive() && std::io::stderr().is_terminal() {
         let description = if matches!(label, "service" | "worker" | "library") {
             format!("Rust {label} crate name")
         } else {
@@ -2905,7 +2914,7 @@ fn required_name(matches: &ArgMatches, label: &str) -> Result<String> {
                 if validate_name(name) {
                     Ok(())
                 } else {
-                    Err("Name cannot be empty or include numbers or spaces")
+                    Err("Name must start with a letter and use only letters, digits, '-' and '_'")
                 }
             })
             .interact_text()
@@ -2914,7 +2923,7 @@ fn required_name(matches: &ArgMatches, label: &str) -> Result<String> {
         bail!("Missing {label} name; pass it as a positional argument in non-interactive use");
     };
     if !validate_name(&name) {
-        bail!("{label} name cannot be empty or include numbers or spaces");
+        bail!("{label} name must start with a letter and use only letters, digits, '-' and '_'");
     }
     Ok(name)
 }
@@ -3082,7 +3091,7 @@ pub(crate) fn application_manifest(
             language: language.to_string(),
             sdk_targets: sdk_targets_toml_array(sdk_targets),
         },
-    )
+    ) + &crate::compliance::tenancy::generated_manifest_compliance_toml()
 }
 
 fn mixed_typescript_sdk_templates(

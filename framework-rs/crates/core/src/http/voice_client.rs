@@ -170,6 +170,11 @@ pub struct VoiceCallEndedEvent {
     pub call_id: String,
     pub duration_seconds: f64,
     pub disconnect_reason: String,
+    /// What a call flow written in the repo (`.forklaunch/voice/<name>.yaml`)
+    /// recorded with its `set` steps, e.g. `confirmed: "yes"`. Absent when
+    /// the flow set nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<BTreeMap<String, String>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

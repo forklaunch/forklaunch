@@ -84,15 +84,15 @@ pub(crate) const BASE_IMAGE_REGISTRY: &str = "public.ecr.aws/e6h0t2z8";
 // Node major of generated images, CI, `engines` and `.nvmrc`. It must match the
 // tags of NODE_RUNTIME_IMAGE and NODE_DEV_IMAGE (a unit test checks this).
 pub(crate) const NODE_MAJOR: &str = "26";
-pub(crate) const NODE_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/node:26@sha256:4ca1677772651587af3efdbf614142e11b56585043273179ecd82ce1943fc7df";
-pub(crate) const NODE_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/node:26-dev@sha256:c31798fa091a730089b0bd8d6b3995ba43d444a4f114f316e686fa36c47feb74";
+pub(crate) const NODE_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/node:26@sha256:69803ea193668fa35c0a175e5f380a67a2d9d5805d409f3e961fc2ca93cc6ddd";
+pub(crate) const NODE_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/node:26-dev@sha256:e2539e3f518fc813869b05b5eeef56d83bd3332eedc1f71882b0f03cdd18285f";
 // Builds of BUN_VERSION (a unit test checks the tags).
-pub(crate) const BUN_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/bun:1.4.5@sha256:4e74c07c0503a3c6e977693ce185827a75e3e72bb00642e179f8f235d4eb5a83";
-pub(crate) const BUN_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/bun:1.4.5-dev@sha256:c5b457e9678027b7073bb9f54a3e8a0c308959f50f213815349a0562bd15b4dd";
+pub(crate) const BUN_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/bun:1.4.5@sha256:c99ec3fd2c696dd00df1a875e55bf5724b06a936cbcd938222993ee3343d07ba";
+pub(crate) const BUN_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/bun:1.4.5-dev@sha256:85d6783a0f8ddd09b7149f61696aec57ad72e7f22f1615dffc89db9c29848d5a";
 // The Rust runtime image has only `latest` and date tags; the date tag names
 // the nightly run that published the pinned digest.
-pub(crate) const RUST_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/rust:20261127@sha256:48bb3838e539d3c4a8b0f60217e973dd0b7bf45d460e5dd61df8783ba457da71";
-pub(crate) const RUST_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/rust:1.100.0-dev@sha256:f45fab4155c4d66c3f084971dfb4e21a77d9814181dd5e27952062846035a567";
+pub(crate) const RUST_RUNTIME_IMAGE: &str = "public.ecr.aws/e6h0t2z8/rust:20261128@sha256:6763d82c758b3a85ad859099e84c9dfdd6ad0a3348dbfafdd37ca586ee48c8f1";
+pub(crate) const RUST_DEV_IMAGE: &str = "public.ecr.aws/e6h0t2z8/rust:1.100.1-dev@sha256:d5339dbaeb64b3417d7b90db527850978e5bc7eba25e668085029b324854c07f";
 
 // The pnpm new Node workspaces pin in `packageManager`: the newest release
 // older than pnpm's one-day minimumReleaseAge when it was chosen. Generated

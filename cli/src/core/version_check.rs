@@ -81,6 +81,27 @@ fn pinned_binary_path(required_version: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// The exact command that runs this invocation with the pinned CLI.
+fn pinned_command(required_version: &str) -> String {
+    pinned_command_for(required_version, args().skip(1))
+}
+
+fn pinned_command_for(required_version: &str, rest: impl Iterator<Item = String>) -> String {
+    let rest: Vec<String> = rest
+        .map(|arg| {
+            if arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+            {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            } else {
+                arg
+            }
+        })
+        .collect();
+    format!("npx -y forklaunch@{} {}", required_version, rest.join(" "))
+        .trim_end()
+        .to_string()
+}
+
 fn download_binary(required_version: &str) -> Result<PathBuf> {
     let platform = platform_triple()?;
     let artifact_name = if platform.starts_with("windows") {
@@ -200,6 +221,13 @@ pub(crate) fn precheck_version(
         return Ok(VersionCheckOutcome::SkipWhitelisted);
     }
 
+    // `mcp` speaks JSON-RPC on stdout, so it must never print the pin prompt there or re-exec a
+    // pinned binary that may predate the command. It serves its own embedded skills and tells
+    // the agent which `npx -y forklaunch@<pin> mcp` to run when the app is pinned elsewhere.
+    if subcommand == "mcp" {
+        return Ok(VersionCheckOutcome::SkipWhitelisted);
+    }
+
     // Changing the pin must run in the explicitly invoked CLI, not the old
     // pinned binary that the user is replacing. Other changes remain pinned.
     if subcommand == "change"
@@ -238,14 +266,28 @@ pub(crate) fn precheck_version(
             current
         );
 
-        let mut line_editor =
-            rustyline::Editor::<ArrayCompleter, rustyline::history::DefaultHistory>::new()?;
-        let confirm = prompt_for_confirmation(
-            &mut line_editor,
-            "Do you want to install the required version now? [y/n]: ",
-        )?;
-        if !confirm {
-            anyhow::bail!("Version mismatch. Aborting as per user choice.");
+        // Nobody to ask (an agent, CI): installing the version the project
+        // pins is what the person would have said yes to, so do it.
+        if crate::core::interactive::is_interactive() {
+            let mut line_editor =
+                rustyline::Editor::<ArrayCompleter, rustyline::history::DefaultHistory>::new()?;
+            let confirm = prompt_for_confirmation(
+                &mut line_editor,
+                "Do you want to install the required version now? [y/n]: ",
+                "--non-interactive",
+            )?;
+            if !confirm {
+                anyhow::bail!(
+                    "Version mismatch. Aborting as per user choice. Run it with the pinned CLI instead: {}",
+                    pinned_command(&required_version)
+                );
+            }
+        } else {
+            log_info!(
+                stdout,
+                "No terminal to ask: installing forklaunch CLI v{} automatically.",
+                required_version
+            );
         }
 
         let platform = platform_triple()?;
@@ -256,7 +298,14 @@ pub(crate) fn precheck_version(
             platform
         );
 
-        let binary_path = download_binary(&required_version)?;
+        let binary_path = download_binary(&required_version).map_err(|error| {
+            anyhow::anyhow!(
+                "Could not install forklaunch CLI v{}: {}. Run it with the pinned CLI instead: {}",
+                required_version,
+                error,
+                pinned_command(&required_version)
+            )
+        })?;
 
         log_ok!(
             stdout,
@@ -323,6 +372,15 @@ pub(crate) fn precheck_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fallback_names_the_exact_pinned_command() {
+        let args = ["depcheck", "-p", "my app"].iter().map(|s| s.to_string());
+        assert_eq!(
+            pinned_command_for("1.42.2", args),
+            "npx -y forklaunch@1.42.2 depcheck -p 'my app'"
+        );
+    }
 
     fn strip(list: &[&str]) -> Vec<String> {
         without_account_flag(list.iter().map(|s| s.to_string()))

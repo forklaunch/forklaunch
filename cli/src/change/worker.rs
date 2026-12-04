@@ -299,7 +299,9 @@ fn change_type(
                 project_package_json,
                 &manifest_data.runtime.parse()?,
                 true,
-            );
+                base_path,
+                rendered_templates_cache,
+            )?;
 
             rendered_templates_cache.insert(
                 base_path.join("mikro-orm.config.ts").to_string_lossy(),
@@ -694,7 +696,9 @@ impl CliCommand for WorkerCommand {
             if let Some(name) = name
                 && !validate_name(name)
             {
-                anyhow::bail!("Worker name cannot be empty or include numbers or spaces");
+                anyhow::bail!(
+                    "Worker name must start with a letter and use only letters, digits, '-' and '_'"
+                );
             }
             let to_kind = match matches.get_one::<String>("to").map(String::as_str) {
                 Some("service") => Some(RustProjectKind::Service),
@@ -863,6 +867,10 @@ impl CliCommand for WorkerCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "type", "description"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -889,7 +897,7 @@ impl CliCommand for WorkerCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Worker name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Worker name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;

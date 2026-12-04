@@ -107,6 +107,16 @@ pub(crate) struct ResourceInventory {
     pub(crate) cache: Option<String>,
     pub(crate) queue: Option<String>,
     pub(crate) object_store: Option<String>,
+    /// With `object_store`: the store is this bucket, which already exists
+    /// (`forklaunch infra add <project> object-store --existing-bucket`).
+    /// The platform creates no bucket for it; it grants the project's task
+    /// role access to `object_store_prefixes` of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) object_store_bucket: Option<String>,
+    /// The key prefixes of `object_store_bucket` the project may read and
+    /// write (`--prefix`, at least one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) object_store_prefixes: Option<Vec<String>>,
     pub(crate) redis_partition: Option<u32>,
     /// Platform-held capabilities this project uses through the managed
     /// gateway (payments, email, sms, whatsapp, voice, models), added with
@@ -114,6 +124,12 @@ pub(crate) struct ResourceInventory {
     /// matching platform type, bound to this service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) capabilities: Option<Vec<String>>,
+    /// Call flows this project starts with its `voice` capability
+    /// (`forklaunch infra add <project> voice --flow <name>`): names of files
+    /// in `.forklaunch/voice/`. The release carries each file's content in
+    /// the project's voice resource; the deploy publishes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) voice_flows: Option<Vec<String>>,
 }
 
 /// Top-level keys earlier CLIs wrote into `.forklaunch/manifest.toml` by
@@ -417,6 +433,27 @@ pub(crate) struct ProjectMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) privileged: Option<bool>,
+    /// Seconds ECS waits after SIGTERM before it kills the service's container
+    /// (its `stopTimeout`), for a service that drains long work on shutdown.
+    /// The platform keeps it within what ECS accepts (at most 120 s while the
+    /// task can run on Fargate). Optional — absent means the AWS default, 30 s.
+    #[serde(
+        rename = "stopTimeout",
+        alias = "stop_timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) stop_timeout: Option<u32>,
+    /// The service holds ECS task scale-in protection while it works, so a
+    /// rolling deploy waits for in-flight work; the platform grants its task
+    /// role `ecs:UpdateTaskProtection`. Optional — absent means false.
+    #[serde(
+        rename = "taskProtection",
+        alias = "task_protection",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) task_protection: Option<bool>,
 }
 
 /// A port a project serves beyond its main HTTP port, declared as
@@ -488,6 +525,46 @@ pub(crate) struct ComplianceManifestConfig {
     /// The framework's SecretsAccessor validates these at startup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) secrets: Vec<String>,
+
+    /// `[compliance.tenancy]`: how `compliance audit-tenancy` treats each of
+    /// its data-access rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenancy: Option<TenancyManifestConfig>,
+}
+
+/// `[compliance.tenancy]` in `manifest.toml`: one key per data-access rule of
+/// `compliance audit-tenancy`, each `"error"`, `"warn"` or `"off"`. A rule
+/// with no key takes the CLI's default.
+#[derive(Debug, Serialize, Deserialize, Content, Clone, Default, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) struct TenancyManifestConfig {
+    /// `block = false` turns every error of the check (every rule, including
+    /// the fixed-severity ones) into a warning: findings are still printed,
+    /// and the run (and so CI) fails only under `--strict`. Absent or `true`:
+    /// errors fail the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) block: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unbound_orm_access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unbound_orm_handoff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant_filter_off: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) raw_sql: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) blank_tenant_write: Option<String>,
+    /// Functions the application declares as the way to cross, or check, the
+    /// tenant line (`tenantSql`, `crossTenantSql`, `crossTenantEm`, ...).
+    /// Handing one an entity manager is not an `unbound-orm-handoff`, calls to
+    /// one that take a SQL statement are not read as raw SQL, and the body of
+    /// one is not scanned: the helper is where the tenant check lives.
+    #[serde(
+        default,
+        alias = "sanctioned_helpers",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) sanctioned_helpers: Option<Vec<String>>,
 }
 
 #[macro_export]

@@ -8,7 +8,8 @@ import {
   ModelGatewayRequestError,
   type GatewayChatCompletion,
   type GatewayChatRequest,
-  type ModelGatewayClientOptions
+  type ModelGatewayClientOptions,
+  type ModelGatewayRequestOptions
 } from './modelGatewayClient';
 
 /** A local preview's issued ceilings, not a managed product's monthly usage. */
@@ -39,10 +40,11 @@ export interface PreviewModelGatewayClient {
     completions: {
       stream(
         request: GatewayChatRequest,
-        options?: { signal?: AbortSignal }
+        options?: ModelGatewayRequestOptions
       ): AsyncGenerator<GatewayChatChunk>;
       create(
-        request: GatewayChatRequest
+        request: GatewayChatRequest,
+        options?: ModelGatewayRequestOptions
       ): Promise<GatewayPreviewChatCompletion>;
     };
   };
@@ -179,12 +181,13 @@ export function createPreviewModelGatewayClient(
           );
           yield* readModelStream(response);
         },
-        async create(request) {
+        async create(request, options = {}) {
           return (await (
             await send(
               'POST',
               '/models/chat/completions',
-              request as unknown as Record<string, unknown>
+              request as unknown as Record<string, unknown>,
+              options.signal
             )
           ).json()) as GatewayPreviewChatCompletion;
         }

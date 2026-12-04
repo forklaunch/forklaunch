@@ -285,6 +285,7 @@ forklaunch sync all
 - TypeScript configuration
 - ESLint and Prettier configs
 - Docker configurations
+- Production Dockerfiles the CLI generated: if you have not edited one, sync rewrites it to the current template. Since CLI 1.41.0 the TypeScript Dockerfile assembles its production files in one `RUN` step, which makes image builds faster. A Dockerfile you have edited is left as it is.
 
 ### Environment Variables
 

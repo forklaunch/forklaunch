@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/infrastructure-redis",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Redis infrastructure for ForkLaunch components.",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -44,16 +44,16 @@
   "dependencies": {
     "@forklaunch/common": "workspace:^",
     "@forklaunch/core": "workspace:^",
-    "redis": "^6.3.1"
+    "redis": "^6.4.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "globals": "^17.14.0",
-    "prettier": "^3.10.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
     "testcontainers": "^12.2.2",
     "ts-node": "^10.9.2",
     "tsup": "^9.0.0",
     "typescript": "^7.0.2",
-    "typescript-eslint": "^8.73.0"
+    "typescript-eslint": "^8.74.0"
   }
 }

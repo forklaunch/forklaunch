@@ -1,11 +1,16 @@
 import { isNever } from '@forklaunch/common';
-import { trace } from '@opentelemetry/api';
-import { AnyValueMap, logs } from '@opentelemetry/api-logs';
+// `logs` from `@opentelemetry/api`, not `@opentelemetry/api-logs`: NodeSDK
+// (sdk-node >= 0.301) registers its LoggerProvider on this package's global,
+// and api-logs keeps a separate one, so emitting through api-logs reached a
+// no-op logger and every record was silently dropped.
+import { Attributes, logs, trace } from '@opentelemetry/api';
 import pino, { LevelWithSilent, LevelWithSilentOrString, Logger } from 'pino';
 import { isLoggerMeta } from '../guards/isLoggerMeta';
 import { LogFn, LoggerMeta } from '../types/openTelemetryCollector.types';
 
 export type { LevelWithSilent, LevelWithSilentOrString, Logger };
+
+type AnyValueMap = Attributes;
 
 export function meta(meta: Record<string, unknown>) {
   return meta as LoggerMeta;

@@ -46,6 +46,15 @@ struct Shape {
     rust_toolchain: Option<String>,
     js: Option<JsWorkspace>,
     dockerfiles: Vec<String>,
+    /// The manifest sets `[compliance.tenancy]` (every application
+    /// `forklaunch init` creates, TypeScript or Rust, from this release on),
+    /// so CI runs `forklaunch compliance audit-tenancy` at the pinned CLI
+    /// version. Applications created earlier have no such section and no
+    /// step: adding it would fail their CI on rules they never ran.
+    tenancy_audit: bool,
+    /// docker-compose.yaml takes required settings from the git-ignored `.env`
+    /// (Rust and mixed applications), so the Docker job writes them first.
+    compose_requires_local_values: bool,
 }
 
 impl Shape {
@@ -83,6 +92,10 @@ fn detect(root: &Path) -> Result<Shape> {
         .unwrap_or("src")
         .trim_end_matches('/')
         .to_owned();
+    let tenancy_audit = manifest
+        .get("compliance")
+        .and_then(|compliance| compliance.get("tenancy"))
+        .is_some();
     let runtime = match manifest.get("runtime").and_then(toml::Value::as_str) {
         Some("bun") => Runtime::Bun,
         _ => Runtime::Node,
@@ -178,10 +191,23 @@ fn detect(root: &Path) -> Result<Shape> {
         .collect::<Vec<_>>();
     dockerfiles.sort();
 
+    let compose_path = manifest
+        .get("docker_compose_path")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("docker-compose.yaml");
+    let compose_requires_local_values =
+        fs::read_to_string(root.join(compose_path)).is_ok_and(|compose| {
+            regex::Regex::new(r"\$\{[A-Z0-9_]+:\?")
+                .expect("fixed pattern")
+                .is_match(&compose)
+        });
+
     Ok(Shape {
         rust_toolchain,
         js,
         dockerfiles,
+        tenancy_audit,
+        compose_requires_local_values,
     })
 }
 
@@ -190,6 +216,41 @@ fn rust_setup(toolchain: &str) -> String {
         "      - name: Install Rust {toolchain}\n        run: rustup toolchain install {toolchain} --profile minimal --component rustfmt,clippy && rustup default {toolchain}\n      - uses: Swatinem/rust-cache@v2\n"
     )
 }
+
+/// Installs the CLI release the manifest pins (`cli_version`).
+const INSTALL_PINNED_CLI: &str = r#"      - name: Install the forklaunch CLI this application pins
+        run: |
+          CLI_VERSION=$(sed -n 's/^cli_version = "\(.*\)"$/\1/p' .forklaunch/manifest.toml)
+          if [ -z "$CLI_VERSION" ]; then
+            echo "::error file=.forklaunch/manifest.toml::no cli_version pinned"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/forklaunch"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/forklaunch/forklaunch" \
+            "https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64"
+          chmod +x "$RUNNER_TEMP/forklaunch/forklaunch"
+          echo "$RUNNER_TEMP/forklaunch" >> "$GITHUB_PATH"
+"#;
+
+/// The tenancy audit over the application's TypeScript and Rust (after
+/// `INSTALL_PINNED_CLI`). It is static source analysis: no login, no network
+/// beyond the download, no `node_modules` or Rust toolchain, so it runs first
+/// in its job and a finding at error severity fails the job before anything
+/// else is spent. It runs once, in the Rust job when there is one, else in the
+/// TypeScript job.
+const TENANCY_AUDIT: &str = r#"      # Fails on findings at "error" severity: code that can reach another
+      # organization's rows. Set per rule in [compliance.tenancy] in
+      # .forklaunch/manifest.toml ("error", "warn" or "off"); `block = false`
+      # there reports everything as warnings without failing. A deliberate
+      # crossing takes `// forklaunch-tenancy: allow <reason>` on the line above.
+      - name: Tenant isolation
+        run: forklaunch compliance audit-tenancy
+"#;
+
+/// docker-compose.yaml requires settings (`${VAR:?...}`) that live in the
+/// git-ignored `.env`; the CLI writes the same generated local values `init`
+/// does, offline.
+const LOCAL_VALUES: &str = "      - name: Local development values for docker compose\n        run: forklaunch environment sync\n";
 
 const FRESHNESS: &str = "      - name: Generated sources are committed\n        run: git diff --exit-code && test -z \"$(git status --porcelain)\"\n";
 
@@ -208,6 +269,11 @@ fn render_ci(shape: &Shape) -> String {
     );
     if let Some(toolchain) = &shape.rust_toolchain {
         ci.push_str("  rust:\n    name: Rust\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n");
+        if shape.tenancy_audit {
+            // Reads every project, Rust and TypeScript, before the toolchain.
+            ci.push_str(INSTALL_PINNED_CLI);
+            ci.push_str(TENANCY_AUDIT);
+        }
         ci.push_str(&rust_setup(toolchain));
         // Not `--all`: that also formats path dependencies such as blueprint copies.
         ci.push_str(&run_step("Format", ".", "cargo fmt -- --check"));
@@ -222,6 +288,11 @@ fn render_ci(shape: &Shape) -> String {
     }
     if let Some(js) = &shape.js {
         ci.push_str("  typescript:\n    name: TypeScript\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n");
+        if shape.tenancy_audit && shape.rust_toolchain.is_none() {
+            // A mixed application already runs it in the Rust job.
+            ci.push_str(INSTALL_PINNED_CLI);
+            ci.push_str(TENANCY_AUDIT);
+        }
         if let Some(toolchain) = &shape.rust_toolchain {
             // Mixed builds compile Rust contracts before TypeScript packages.
             ci.push_str(&rust_setup(toolchain));
@@ -274,6 +345,10 @@ fn render_ci(shape: &Shape) -> String {
         ci.push_str(&format!(
             "  docker:\n    name: Docker\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: '{NODE_MAJOR}'\n"
         ));
+        if shape.compose_requires_local_values {
+            ci.push_str(INSTALL_PINNED_CLI);
+            ci.push_str(LOCAL_VALUES);
+        }
         for dockerfile in &shape.dockerfiles {
             ci.push_str(&run_step(
                 &format!("Build and start {dockerfile}"),
@@ -659,6 +734,145 @@ mod tests {
         assert!(ci.contains("rustup toolchain install 1.99.0"));
         assert!(ci.contains("run: pnpm run sdk:typecheck") && !ci.contains("pnpm run lint"));
         assert!(!ci.contains("docker:") && !root.path().join(SMOKE_SCRIPT).exists());
+    }
+
+    const TENANCY: &str = "\n[compliance.tenancy]\nraw-sql = \"error\"\n";
+    const AUDIT_STEP: &str =
+        "      - name: Tenant isolation\n        run: forklaunch compliance audit-tenancy\n";
+
+    fn ci_for(manifest: &str, extra: &[(&str, &str)]) -> String {
+        let mut files = vec![(".forklaunch/manifest.toml", manifest)];
+        files.extend_from_slice(extra);
+        let root = app(&files);
+        reconcile_github_configs(root.path()).unwrap();
+        fs::read_to_string(root.path().join(".github/workflows/ci.yml")).unwrap()
+    }
+
+    #[test]
+    fn a_manifest_with_tenancy_severities_runs_the_audit_at_the_pinned_cli_before_install() {
+        let manifest = format!("cli_version = \"1.41.0\"\n{MANIFEST}{TENANCY}");
+        let ci = ci_for(&manifest, &[("src/package.json", TS_SCRIPTS)]);
+        let typescript = &ci[ci.find("  typescript:").unwrap()..];
+        let install_cli = typescript
+            .find("      - name: Install the forklaunch CLI this application pins\n")
+            .unwrap();
+        let audit = typescript.find(AUDIT_STEP).unwrap();
+        let install = typescript.find("      - name: Install\n").unwrap();
+        // Static check: it needs no node_modules, so it fails before install.
+        assert!(install_cli < audit && audit < install, "{ci}");
+        assert!(ci.contains(
+            "CLI_VERSION=$(sed -n 's/^cli_version = \"\\(.*\\)\"$/\\1/p' .forklaunch/manifest.toml)"
+        ));
+        assert!(ci.contains("https://github.com/forklaunch/forklaunch/releases/download/cli-v${CLI_VERSION}/forklaunch-linux-x86_64"));
+        assert!(!ci.contains("--strict") && !ci.contains("forklaunch login"));
+        let parsed: serde_yml::Value = serde_yml::from_str(&ci).unwrap();
+        let steps = parsed["jobs"]["typescript"]["steps"].as_sequence().unwrap();
+        let script = steps
+            .iter()
+            .find_map(|step| {
+                step["run"]
+                    .as_str()
+                    .filter(|run| run.contains("CLI_VERSION="))
+            })
+            .unwrap();
+        // The sed expression reads the manifest `init` writes.
+        let checkout = app(&[(".forklaunch/manifest.toml", &manifest)]);
+        let pinned = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script.lines().next().unwrap().to_owned() + "; printf %s \"$CLI_VERSION\"")
+            .current_dir(checkout.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&pinned.stdout), "1.41.0");
+
+        // Bun applications get the same step.
+        let bun = manifest.replace("runtime = 'node'", "runtime = 'bun'");
+        assert!(ci_for(&bun, &[("src/package.json", TS_SCRIPTS)]).contains(AUDIT_STEP));
+    }
+
+    #[test]
+    fn applications_without_tenancy_severities_keep_their_ci_unchanged() {
+        // Created before new applications wrote [compliance.tenancy]: the
+        // rules there default to warn, and the step would be new to them.
+        let ci = ci_for(MANIFEST, &[("src/package.json", TS_SCRIPTS)]);
+        assert!(!ci.contains("audit-tenancy") && !ci.contains("CLI_VERSION"));
+    }
+
+    #[test]
+    fn the_audit_runs_once_first_in_the_rust_job_when_there_is_one() {
+        let projects = |extra: &str| {
+            format!(
+                "cli_version = \"1.41.0\"\n{MANIFEST}\n[[projects]]\nname = \"core\"\ntype = \"Library\"\n{extra}{TENANCY}"
+            )
+        };
+        let rust_service = "\n[[projects]]\nname = \"accounts\"\ntype = \"Service\"\n[projects.metadata]\nlanguage = \"rust\"\n";
+        let ts_service = "\n[[projects]]\nname = \"billing\"\ntype = \"Service\"\n";
+        let rust_files: &[(&str, &str)] = &[
+            ("Cargo.toml", "[workspace]\nmembers = []\n"),
+            (
+                "package.json",
+                r#"{"scripts":{"sdk:typecheck":"pnpm --filter x build"}}"#,
+            ),
+            ("pnpm-workspace.yaml", "packages: []\n"),
+        ];
+        // Rust-only and mixed alike: the audit reads both languages, so it
+        // runs once, first in the Rust job, before the toolchain is installed.
+        for manifest in [
+            projects(rust_service),
+            format!("{}{ts_service}", projects(rust_service)),
+        ] {
+            let ci = ci_for(&manifest, rust_files);
+            assert_eq!(ci.matches(AUDIT_STEP).count(), 1, "{ci}");
+            let rust = &ci[ci.find("  rust:").unwrap()..ci.find("  typescript:").unwrap()];
+            let audit = rust.find(AUDIT_STEP).unwrap();
+            assert!(rust.find("Install the forklaunch CLI").unwrap() < audit);
+            assert!(audit < rust.find("Install Rust").unwrap(), "{rust}");
+            serde_yml::from_str::<serde_yml::Value>(&ci).unwrap();
+        }
+        // A TypeScript application with no services yet runs it in its only job.
+        let fresh = ci_for(&projects(""), &[("src/package.json", TS_SCRIPTS)]);
+        assert!(fresh.contains(AUDIT_STEP) && !fresh.contains("  rust:"));
+        // No [compliance.tenancy]: no step in either job.
+        let old = ci_for(&format!("{MANIFEST}{rust_service}"), rust_files);
+        assert!(!old.contains("audit-tenancy"));
+    }
+
+    #[test]
+    fn compose_settings_from_the_ignored_env_are_written_before_the_docker_job_starts_processes() {
+        let required = "services:\n  orders:\n    environment:\n      TENANT_ID: ${ORDERS_TENANT_ID:?Configure a trusted tenant UUID}\n";
+        let rust = ci_for(
+            MANIFEST,
+            &[
+                ("Cargo.toml", "[workspace]\nmembers = []\n"),
+                ("Dockerfile", "FROM rust"),
+                ("docker-compose.yaml", required),
+            ],
+        );
+        let docker = &rust[rust.find("  docker:").unwrap()..];
+        let install = docker
+            .find("      - name: Install the forklaunch CLI this application pins\n")
+            .unwrap();
+        let sync = docker
+            .find("        run: forklaunch environment sync\n")
+            .unwrap();
+        let smoke = docker.find("container-smoke.mjs Dockerfile").unwrap();
+        assert!(install < sync && sync < smoke, "{rust}");
+        serde_yml::from_str::<serde_yml::Value>(&rust).unwrap();
+
+        // TypeScript compose files carry their local values inline.
+        let typescript = ci_for(
+            MANIFEST,
+            &[
+                ("src/package.json", TS_SCRIPTS),
+                ("Dockerfile", "FROM node"),
+                (
+                    "docker-compose.yaml",
+                    "services:\n  orders:\n    environment:\n      PORT: '8000'\n",
+                ),
+            ],
+        );
+        let docker = &typescript[typescript.find("  docker:").unwrap()..];
+        assert!(!docker.contains("environment sync") && !docker.contains("CLI_VERSION"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/interfaces-ecommerce",
-  "version": "2.0.0",
+  "version": "2.0.4",
   "description": "Ecommerce interfaces for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -49,12 +49,12 @@
     "test": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "@forklaunch/common": "^1.2.32",
-    "@mikro-orm/core": "7.2.10"
+    "@forklaunch/common": "^2.0.0",
+    "@mikro-orm/core": "7.2.13"
   },
   "devDependencies": {
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2"
   },

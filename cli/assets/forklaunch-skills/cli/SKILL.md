@@ -6,6 +6,18 @@ user-invokable: true
 
 # ForkLaunch CLI Skill
 
+## Static website releases
+
+For ForkLaunch-hosted static frontends, follow
+[frontend-patterns → Static website build and release layout](../frontend-patterns/SKILL.md#static-website-build-and-release-layout).
+New frontend source lives in `apps/web/`, with build output in `apps/web/dist/`.
+The canonical built artifact is `website/` at the application archive root,
+independent of IAM. Check deployed platform support when migrating from the
+legacy IAM archive path. Admission accepts an intact verified prepared
+archive or a release built from one exact GitHub commit (autodeploy, or
+`release create --git`); ordinary `release create --local` uploads alone
+do not satisfy website admission.
+
 ## Frontend domain controls
 
 With a CLI version supporting website domain actions, use the website command
@@ -67,11 +79,40 @@ Use this skill when the user asks to:
 
 ForkLaunch is a TypeScript-first backend framework with incremental adoption, optional static typing, and code-driven architecture. The CLI provides powerful commands for managing modular monolith applications with services, workers, and libraries.
 
-## CRITICAL: Supply ALL Arguments or the CLI Hangs
+## CRITICAL: Supply ALL Arguments
 
-**The ForkLaunch CLI will drop into interactive mode if ANY required argument is missing.** Interactive mode blocks indefinitely when run from scripts, CI, or AI assistants — the process will hang waiting for stdin input that never comes.
+**Run without a terminal, the CLI never prompts.** Any argument you leave out either takes its documented default or stops the command at once with one line naming the flag to pass, e.g. `missing --path <dir>; no terminal to ask (...)`. Read that line, add the flag, run again. Destructive commands never assume yes: pass `--yes`/`--confirm` deliberately.
 
-**YOU MUST supply every required flag on the command line. There is no way to skip interactive mode other than providing all arguments.**
+### Using the CLI from an agent
+
+Coding agents, CI and scripts run the CLI with no terminal. The CLI treats a run as
+non-interactive when stdin is not a terminal, or `CI` or `FORKLAUNCH_NONINTERACTIVE`
+is set (to anything but `0`/`false`). In that mode it never waits on a prompt:
+
+- A prompt with a safe, documented default uses it (`deploy create`: `NODE_ENV`
+  is `production`, `--compute` is `auto`; `release create`: local packaging;
+  a pinned CLI version is installed and the command re-runs with it).
+- Any other prompt fails at once with one line naming what to pass:
+  `missing --node-env <production|development>; no terminal to ask (...)`.
+- Destructive or irreversible prompts never default to yes. Pass `--yes`
+  (`delete`, `eject`, `infra delete|stop`, `environment delete`, `config unset`,
+  `org members remove`), `--confirm` (`sync`, `change` when it must purge
+  runtime files, `managed instance destroy`) or `--confirm-host`.
+- `sync` prompts are answered with `--prompts '{"<project>":{"<field>":"<value>"}}'`.
+- A deploy the platform refuses prints the platform's message and exits non-zero.
+
+A fresh app, start to finish, with no prompts:
+
+```bash
+forklaunch init application my-app --path ./my-app -o src/modules -d postgresql -v zod \
+  -f prettier -l oxlint -F express -r node -t vitest -D "My app" -A "Me" -L MIT
+cd my-app
+forklaunch init service records -d postgresql -D "Records" -p .
+forklaunch app create --name my-app --description "My app" --path .
+forklaunch release create --version 0.1.0 --local --yes
+forklaunch deploy create --release 0.1.0 -e staging --region us-east-1 \
+  --create-environment --node-env production --cluster-type platform-shared
+```
 
 **The `--path` flag** specifies where to scaffold. It defaults to the current working directory but should always be explicit when running from a script or AI assistant.
 
@@ -120,7 +161,7 @@ bun install
 # CORRECT — init a service with all flags
 forklaunch init service billing --path ./src/modules --database postgresql --description "Billing service"
 
-# WRONG — missing required flags, will hang in interactive mode
+# WRONG — missing required flags: fails at once naming the first missing flag
 forklaunch init application my-app  # missing --database, --runtime, --modules, --formatter, --linter, --test-framework, etc.
 ```
 
@@ -303,6 +344,67 @@ Adds a new controller + route + schema + service to an existing service or worke
 - Must NOT be empty or contain spaces
 - Must be unique within the service
 
+### Signing keys and post-quantum readiness of generated apps
+
+What a NEW app gets by default, and what is still classical. Existing apps are not
+changed by a CLI upgrade: their keys and dependencies stay as they are.
+
+**Post-quantum (PQ) by default:**
+- **TLS key exchange, TypeScript.** Generated TypeScript services run on the Node 26
+  image (OpenSSL 3.5), whose default TLS 1.3 key exchange is the hybrid
+  `X25519MLKEM768` (classical X25519 plus ML-KEM-768). Nothing is configured: the
+  express SSL options set no `ecdhCurve`, so the default applies, and a peer without
+  ML-KEM falls back to X25519.
+- **TLS key exchange, Rust.** rustls with the aws-lc-rs provider offers
+  `X25519MLKEM768` first. Generated Rust crates use sqlx `tls-rustls-aws-lc-rs`
+  (not `tls-rustls`, which is the ring provider and has no ML-KEM; when ring is in
+  the build, sqlx picks it). Reqwest and the AWS SDK already used aws-lc-rs; with ring out of the build,
+  Redis's rustls connection gets aws-lc-rs too.
+  This reaches a new app once it is generated against a crate release after 0.5.0.
+
+- **Token signatures the app signs and verifies itself.** New Rust IAM modules get an
+  **ML-DSA-65** (FIPS 204, post-quantum) development key once the pinned crates are
+  past 0.5.1 (Ed25519 for 0.5.1, RSA-3072 for 0.5.0 and earlier). JOSE form per
+  RFC 9964: `alg: "ML-DSA-65"`, JWKS keys `kty: "AKP"` with `pub`. Every generated
+  verifier accepts it explicitly: Rust module services through
+  `HmacJwksAuth::with_post_quantum_algorithms([PqAlgorithm::MlDsa65])`, custom Rust
+  services through `jwt_policy_from_env`, TypeScript through jose on Node 26. In
+  TypeScript, `createAppTokenSigner` / `createAppTokenVerifier` /
+  `generateAppTokenKey` (`@forklaunch/core/http`) sign and verify internal tokens
+  with ML-DSA-65 by default.
+- **Token size.** An ML-DSA-65 signature is 3309 bytes, so a token is about 4.5–5 KB.
+  Send it as `Authorization: Bearer` (framework limit 8 KB; Node and AWS ALB allow
+  16 KB per header; API Gateway REST caps all headers at 10 KB). **Never put one in a
+  cookie**: browsers cap a cookie at 4096 bytes and drop larger ones silently.
+
+**Classical, and why:**
+- **Tokens other software verifies.** TypeScript IAM (`iam-better-auth`) signs its
+  session JWTs **ES384** (P-384) for new apps. Its JWKS is read by third-party
+  OAuth/OIDC clients that cannot verify ML-DSA, and Better Auth can carry the JWT in a
+  cookie. (Better Auth's types list EdDSA/ES256/ES512/PS256/RS256; it signs through
+  jose, which does ES384. ES512 is not used because Rust `jsonwebtoken` cannot verify
+  it.) Use ES384 for any token an outside verifier must check.
+- **NSA 2026 advisory.** It flags elliptic curves other than P-384/P-521, and EdDSA,
+  for replacement (no attack details given). New apps therefore no longer default to
+  Ed25519 or P-256. Existing apps are not changed: every generated verifier keeps
+  accepting EdDSA, RS*/PS* and ES256/ES384, because existing keys and identity
+  providers use them. Migrate by rotating to an ML-DSA-65 key (internal) or ES384
+  (external) and leaving the old key in the JWKS until its tokens expire.
+- **No hybrid signatures.** A compact JWT carries one signature; an ES384 +
+  ML-DSA-65 dual signature needs JWS JSON serialization or nested tokens, which the
+  generated verifiers and most libraries do not support, so it is not offered.
+- **Production signing key.** Generate a separate one and keep it in your secret
+  store: `openssl genpkey -algorithm ML-DSA-65 | base64` (OpenSSL 3.5+; crate releases
+  after 0.5.1), `openssl genpkey -algorithm ed25519 | base64` (EdDSA), or
+  `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 | base64` (RS256;
+  3072 bits or more).
+- **Field encryption** stays AES-256-GCM (a 256-bit key is already considered safe
+  against quantum attacks). New compliant fields (`CompliantField`, `seal`) use a
+  random IV; legacy encrypted columns keep their deterministic IV so equality lookups
+  on existing rows keep working.
+- **HMAC** request signing (HMAC-SHA256) is symmetric and unaffected.
+- **External tokens** (GitHub App, Azure Foundry) stay RS256: the provider requires it.
+
 ## Workspace Architecture
 
 ```
@@ -353,6 +455,7 @@ The Forklaunch CLI provides these commands:
 | `sync`        | Sync local and remote state                                     |
 | `config`      | Pull/push environment configuration                             |
 | `depcheck`    | Check dependency alignment                                      |
+| `compliance`  | `audit` (point-in-time report) and `audit-tenancy` (static tenant-binding gate, see below) |
 | `eject`       | Eject from Forklaunch management                                |
 | `login`       | Authenticate with platform                                      |
 | `account`     | Keep several logins and choose which one a command uses         |
@@ -385,7 +488,7 @@ members and invitations, GitHub connection, resources (`infra`), alerts.
 | Billing: checkout, billing portal, plan changes, cancelling a subscription | Stripe redirect flows |
 | Your own profile, password, notification preferences | Account settings, not platform state |
 | Compliance templates (create/apply/set-default) | Dashboard-only today |
-| Component infrastructure detail: cpu/memory, autoscaling bounds, bridge networking | `app resize` covers instance size; the rest is dashboard-only |
+| Component infrastructure detail: cpu/memory, autoscaling bounds, bridge networking | `app resize` covers instance size and `app compute` covers scale to zero vs always on (see the deploy-mode skill); the rest is dashboard-only |
 | Platform admin (`/admin`): substrate force-unlock/teardown, migration retry, org plan changes | Staff console |
 
 **Neither surface reaches these** (the API has the route; nothing calls it):
@@ -574,16 +677,55 @@ forklaunch infra add <service> voice          # managed gateway: outbound calls 
 forklaunch infra add <service> payments       # managed gateway: Stripe Connect, no Stripe key
 forklaunch infra add <service> models         # managed gateway: AI models, no provider key
 forklaunch infra add <worker> sms             # any managed gateway capability may go on a worker
+forklaunch infra add <worker> object-store    # an object store may go on a worker too
+forklaunch infra add <service> object-store --existing-bucket <bucket> --prefix <prefix>   # a bucket that already exists
 forklaunch infra remove <service> object-store
 forklaunch infra add <service> object-store --dryrun
 forklaunch score --offline                    # afterwards: the wiring checks should pass
 ```
 
 Run it from the app root (or pass `-p <app-root>`). It refuses a type the
-project already has, a type it lacks on remove, and projects that aren't
-services — except the managed gateway capabilities, which a worker may also
-hold (its worker and server containers both get the gateway settings). A
-worker can send, call or charge; events (delivery receipts, replies, call and
+project already has (except an object store given `--existing-bucket`, which
+updates the declaration; see below), a type it lacks on remove, and a
+library. A worker may
+hold an object store and every managed gateway capability (its worker and
+server containers both get the settings); a TypeScript worker's cache is its
+queue backend, which `forklaunch change worker --type` sets, so `infra add
+<worker> cache` is for Rust workers only.
+
+The files the application shares keep everything the command does not set.
+`.forklaunch/manifest.toml` gains or loses only the resource keys: comments,
+key order and keys the CLI does not know stay. `docker-compose.yaml` that has
+been edited by hand (comments, anchors, `<<: *shared` merge keys, its own
+layout) is changed line by line: settings are added at the end of the
+service's own `environment:` block, MinIO or the gateway mock at the end of
+`services:`, and a setting the service already has (its own or merged in) is
+left alone. When a change cannot be placed that way, or would reach another
+service through a shared anchor, the file is not written; the command prints
+the YAML to add by hand. `infra remove` takes out only what `infra add` wrote:
+a value you changed in docker-compose or `.env.local`, and an environment
+entry in `registrations.ts` that other code still reads, stay.
+
+When the registration is new, the command lists the environment variables it
+introduced and which deployed scopes read them (a worker is two:
+`<name>-service` and `<name>-worker`). A production release is held on a
+variable nobody has decided, so set or explicitly unset each one per scope
+before releasing. A service that already registers its own `ObjectStore` is
+only declared in the manifest: its registration, variables, tests, env files
+and compose settings are not touched, and nothing new is introduced.
+
+`--existing-bucket <bucket> --prefix <prefix>` (repeat `--prefix`) declares
+the object store on a bucket that already exists. The manifest records
+`object_store_bucket` and `object_store_prefixes` beside `object_store =
+"s3"`; the release carries them as the resource's `existingBucket` and
+`prefixes`. A platform that supports existing buckets then creates no bucket
+and grants the project's task role those prefixes only. The command only
+records the declaration: keep the bucket settings and credentials the
+environment has (`S3_BUCKET`, any stored S3 keys) until a deploy shows the
+task-role grant in place. Run it again with other prefixes to change them. At
+least one prefix is required: the whole bucket is never granted.
+
+A worker can send, call or charge; events (delivery receipts, replies, call and
 payment events) are delivered over HTTP to `/platform-events/<capability>`,
 never to the worker process. When no HTTP service holds the capability, `infra
 add <worker>` prints a note saying so: add it to an HTTP service as well if the
@@ -792,6 +934,7 @@ forklaunch deploy create --release <version> --environment <name> --region <regi
 --full                 # Force a full deployment with Pulumi state refresh
 --no-wait              # Don't wait for deployment to complete
 --cluster-type <type>  # platform-shared | org-shared | dedicated (first deploy to an env/region only)
+--compute <mode>       # auto (default) | scale-to-zero | always-on, for services on their first deploy; change later with `app compute`
 
 # There is no --auto-approve; a missing required env var (e.g. ENCRYPTION_KEY) can still drop the
 # command into a blocking interactive prompt on a real TTY — see the ENCRYPTION_KEY notes below.
@@ -1330,6 +1473,52 @@ forklaunch depcheck --strict
 forklaunch depcheck --ignore "typescript,eslint"
 ```
 
+### 12b. Tenancy Audit (`compliance audit-tenancy`)
+
+Statically checks that every read and write of an encrypted column binds the
+row's tenant. Runs offline over the modules' production TypeScript (tests,
+`dist`, `node_modules` skipped) and exits 1 on errors, so it belongs in CI next
+to `depcheck`.
+
+```bash
+forklaunch compliance audit-tenancy --path .            # errors fail; warnings reported
+forklaunch compliance audit-tenancy --path . --strict   # warnings fail too
+forklaunch compliance audit-tenancy --path . --json     # machine-readable
+forklaunch compliance audit-tenancy --path . --write-baseline   # adopt: record today's findings
+```
+
+| rule | severity | what it catches |
+|---|---|---|
+| `empty-tenant` | error | `tenantId: ''`, `withEncryptionContext('', …)`, `wrapEmWithTenantContext(em, '')` — the empty tenant is what a forgotten binding looks like |
+| `unbound-resolve` | error | a `ci.scopedResolver(tokens.EntityMgr)` (or of any registration whose factory takes `EntityMgr`) called with no `tenantId` in its context |
+| `super-admin-read` | warning | `getSuperAdminContext(` — the raw manager; filter off, key ambient |
+| `unbound-fork` | warning | `.fork(` not wrapped by `wrapEmWithTenantContext` on the same line |
+
+- A line that is right for a reason the check cannot see: put
+  `// forklaunch-tenancy: allow <reason>` on the line above. The reason is
+  required and is printed with the run.
+- Legacy findings: `--write-baseline` once writes them to
+  `.forklaunch/tenancy-baseline.json` (keyed on file + rule + snippet, so line
+  shifts do not matter); they are reported as known and do not fail the run,
+  new findings do. Burn the file down; delete it when empty.
+- The fix is always the same shape: locate the row through plaintext columns
+  (`locatorEm(emFactory)` + `fields`), bind a manager to the tenant it names
+  (`emFactory({ context: { tenantId } })`, `PLATFORM_TENANT_ID` for
+  platform-owned rows), then hydrate. See `/compliance` → Tenant Isolation.
+
+Since CLI 1.41 it also checks data access, not only encryption binding:
+`unbound-orm-access`, `unbound-orm-handoff`, `tenant-filter-off`, `raw-sql` and
+`blank-tenant-write` find code that can read or write another organization's
+rows. Their severities (`"error"`, `"warn"`, `"off"`) and a `block` switch live
+under `[compliance.tenancy]` in `.forklaunch/manifest.toml`; a rule with no key
+is `warn`. Apps created with `init application` from 1.41 set all five to
+`"error"`, so their CI fails on them. Details: `/compliance` → Static Check.
+
+Rust projects (a crate under the modules directory) are scanned too, with the
+same five rule ids and the same manifest keys, allow comment and baseline.
+`init application --language rust` writes the same section, and the generated
+CI runs the audit first in the Rust job. See `/compliance` → Rust services.
+
 ### 13. Eject Command (`eject`)
 
 Eject from Forklaunch management (irreversible).
@@ -1356,12 +1545,32 @@ forklaunch login
 # Options:
 --email <email>        # Login email
 --token <token>        # API token for CI/CD
+--start                # No terminal (coding agent): print a link to approve, then exit
+--finish               # After the link is approved: save the login
+--wait <seconds>       # With --finish: how long to wait for approval (default 90)
 
 # Examples:
 forklaunch login
 forklaunch login --email user@example.com
 forklaunch login --token $FORKLAUNCH_TOKEN  # For CI
 ```
+
+**From an agent (CLI 1.41+).** An agent sees a command's output only after it
+exits, so plain `forklaunch login` cannot show it the code in time (without a
+terminal it now fails at once and prints the two commands below). Log in in
+two steps:
+
+```bash
+forklaunch login --start --account acme    # prints a link and a short code, exits
+# give the link to the person; they approve it in the browser
+forklaunch login --finish --account acme   # saves the login
+```
+
+`--finish` waits up to 90 seconds. If the login is not approved yet it exits
+non-zero and keeps the request: run `--finish` again after the person
+approves. If the link expired or was denied, start over with `--start`. The
+device code and tokens are never printed. `--start`/`--finish` cannot be
+combined with `--token`.
 
 #### Logout
 
@@ -1418,7 +1627,7 @@ Rules for agents:
 
 - **Never run `forklaunch login` without `--account`** on a machine that has a keyring: it replaces the default login.
 - **Prefer `--account` or `FORKLAUNCH_ACCOUNT` over `forklaunch account use`.** `use` changes the machine-wide default and can pull the login out from under another session.
-- If `account current --json` reports `"loggedIn": false`, stop and ask for `forklaunch login --account <name>`; a browser login needs a person.
+- If `account current --json` reports `"loggedIn": false`, run `forklaunch login --start --account <name>`, give the person the link it prints, and run `forklaunch login --finish --account <name>` once they have approved it. Never ask for a token to paste into the conversation.
 - **A project pinned (`cli_version`) to a CLI from before accounts still runs as the resolved account.** The CLI hands the older version the right login for the duration. Commands for *different* accounts in such projects run one at a time; if you see "Waiting: a project-pinned older forklaunch CLI is running as account …", another session is mid-command, so wait, do not kill it.
 - A pinned version is cached at `~/.forklaunch/bin/forklaunch-<version>`; the first use of a version asks to install it (answer `y`), later uses do not ask.
 
@@ -2239,6 +2448,7 @@ Still present in v1.3.3 — apply these workarounds:
       : await ci.resolve(tokens.ExpressApplicationOptions)
   );
   ```
+- **Use CLI 1.41.1, not 1.41.0.** 1.41.0 was cut before the framework it targets was published: `forklaunch init agent` apps it generates do not build (TypeScript: `'approvals' does not exist in type 'AgentDefinition'`; Rust: no `agent` feature on `forklaunch-infrastructure-redis` 0.3.0). 1.41.1 generates against `@forklaunch/core ~4.2.0` and Rust crates 0.4.0. An app made with 1.41.0 can move to those versions or be regenerated.
 - **`init` requires a platform login in v1.2.6** — even for purely local scaffolding, `init application` fails with "No token found" when logged out. Run `forklaunch login` first (CI needs a token).
 - **iam `.env.local` template omits `JWKS_PUBLIC_KEY_URL`** — the iam service refuses to boot until you add it (e.g. `JWKS_PUBLIC_KEY_URL=http://localhost:<iam-port>/api/auth/jwks`).
 - **Generated seeders are not idempotent** — re-running `pnpm seed` on an already-seeded DB fails with unique-constraint violations; seed only fresh databases (or clear first).

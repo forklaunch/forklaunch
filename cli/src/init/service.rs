@@ -355,7 +355,10 @@ pub(crate) fn service_manifest_data(
 
         // These will be properly generated when initialized
         generated_better_auth_secret: String::new(),
-        generated_hmac_secret: String::new(),
+        // Every service signs and verifies internal requests with the app's
+        // HMAC secret; share it with the projects that already have one.
+        generated_hmac_secret: crate::core::env_defaults::find_existing_hmac_secret(base_path)
+            .unwrap_or_else(|| crate::core::manifest::service::generate_random_secret(32)),
         generated_encryption_key: crate::core::env_defaults::find_existing_encryption_key(
             base_path,
         )
@@ -385,6 +388,9 @@ fn add_service_to_artifacts(
             object_store: None,
             redis_partition: None,
             capabilities: None,
+            voice_flows: None,
+            object_store_bucket: None,
+            object_store_prefixes: None,
         }),
         Some(vec![manifest_data.service_name.clone()]),
         None,
@@ -1009,7 +1015,7 @@ impl CliCommand for ServiceCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Service name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Service name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
