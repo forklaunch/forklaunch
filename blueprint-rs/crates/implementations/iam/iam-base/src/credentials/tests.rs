@@ -52,7 +52,11 @@ fn pbkdf2_matches_the_reference_vector_and_refuses_tampering() {
     ] {
         assert!(!verify_password("password", bad));
     }
-    let hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = expected.iter().fold(String::new(), |mut out, b| {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+        out
+    });
     assert_eq!(
         hex,
         "b13d6697e99cd6d1745da097ee03e4be501341e76fe9161a788de3d4cd0be219"
