@@ -13,6 +13,8 @@ import type { JWK } from 'jose';
  *   asymmetric algorithms that fit that key. HMAC algorithms are refused
  *   there whatever the configuration says, which is what stops a forged
  *   token "signed" with the public key as an HMAC secret;
+ * - an ML-DSA (`kty: "AKP"`) key verifies only the ML-DSA algorithm its
+ *   `alg` names, and no other key type verifies ML-DSA;
  * - `none` is refused everywhere.
  */
 
@@ -46,6 +48,16 @@ const EC_CURVE_JWT_ALGORITHMS: Readonly<Record<string, readonly string[]>> = {
 const OKP_CURVE_JWT_ALGORITHMS: Readonly<Record<string, readonly string[]>> = {
   Ed25519: ['EdDSA', 'Ed25519']
 };
+
+/**
+ * Post-quantum (FIPS 204) JWS algorithms, RFC 9964 (May 2026): keys are
+ * `kty: "AKP"` and must name exactly one of these in `alg`.
+ */
+export const POST_QUANTUM_JWT_ALGORITHMS: readonly string[] = [
+  'ML-DSA-44',
+  'ML-DSA-65',
+  'ML-DSA-87'
+];
 
 function isSymmetricOrUnsigned(algorithm: string): boolean {
   const normalized = algorithm.toUpperCase();
@@ -101,8 +113,11 @@ function algorithmsFittingPublicKey(key: JWK): readonly string[] {
       fitting = OKP_CURVE_JWT_ALGORITHMS[key.crv ?? ''] ?? [];
       break;
     case 'AKP':
-      // Post-quantum signature keys always name their one algorithm.
-      fitting = typeof key.alg === 'string' ? [key.alg] : [];
+      // Post-quantum signature keys must name their one algorithm (RFC 9964
+      // §3), and only an ML-DSA name is honoured: an AKP key can never be
+      // used for a classical algorithm.
+      fitting = POST_QUANTUM_JWT_ALGORITHMS;
+      if (typeof key.alg !== 'string') fitting = [];
       break;
     default:
       // `oct` (a symmetric secret) and unknown key types verify nothing here.

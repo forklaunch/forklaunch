@@ -380,6 +380,10 @@ fn contract(operation: &str) -> RouteContract {
         .unwrap_or_else(|| panic!("IAM operation {operation} has no contract"))
 }
 
+/// Largest session bearer token accepted: signed ML-DSA-65 sessions are about
+/// 5 KB, so this matches the framework's 8 KB bearer limit.
+const MAX_BEARER_LEN: usize = 8192;
+
 fn session_config<S: AsyncIamSessions + 'static>(service: &Arc<S>) -> RouterConfig {
     let verifier = Arc::clone(service);
     RouterConfig::default().with_authenticator(move |request, _| {
@@ -389,7 +393,7 @@ fn session_config<S: AsyncIamSessions + 'static>(service: &Arc<S>) -> RouterConf
                 .headers
                 .get("authorization")
                 .and_then(|header| parse_bearer(header))
-                .filter(|token| token.len() <= 4096)
+                .filter(|token| token.len() <= MAX_BEARER_LEN)
                 .ok_or(AuthError::MissingCredentials)?;
             authenticate_stored_session(service.as_ref(), token).await
         }
@@ -400,7 +404,7 @@ async fn authenticate_stored_session<S: AsyncIamSessions>(
     service: &S,
     token: &str,
 ) -> Result<AuthenticatedSession, AuthError> {
-    if token.is_empty() || token.len() > 4096 {
+    if token.is_empty() || token.len() > MAX_BEARER_LEN {
         return Err(AuthError::InvalidCredentials);
     }
     let session = service
