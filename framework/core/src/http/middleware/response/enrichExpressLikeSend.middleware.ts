@@ -245,7 +245,16 @@ export function enrichExpressLikeSend<
         errorSent = true;
       } else {
         if (typeof data === 'string') {
-          res.type('text/plain');
+          // A string body keeps the content type its contract declares
+          // (text/html, text/css, text/javascript, ...). Forcing text/plain here
+          // made browsers show a declared HTML page as source. A string sent from
+          // a JSON-declared response is not JSON, so it stays text/plain.
+          const declared = responseBodies?.[Number(res.statusCode)];
+          res.type(
+            declared != null && declared.parserType !== 'json'
+              ? declared.contentType
+              : 'text/plain'
+          );
           originalSend.call(instance, data);
         } else if (!(data instanceof File)) {
           res.sent = true;

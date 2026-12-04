@@ -270,7 +270,13 @@ fn main() -> Result<()> {
             // tell it from a real error; everything else stays exit 1.
             let code = crate::core::exit_code::exit_code_for(&error);
             if code == 1 {
-                return Err(error);
+                // A failure under another organization's login reads like a
+                // missing application or a permission problem; say which
+                // stored account fits.
+                return Err(match crate::core::accounts::current_wrong_account_hint() {
+                    Some(hint) => anyhow::anyhow!("{error:#}\n\n{hint}"),
+                    None => error,
+                });
             }
             eprintln!("{}", error);
             std::process::exit(code);

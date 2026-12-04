@@ -1,0 +1,69 @@
+volumes:
+  demo-postgresql-data:
+    driver: local
+networks:
+  demo-network:
+    name: demo-network
+    driver: bridge
+services:
+  postgresql:
+    hostname: postgresql
+    container_name: demo-postgresql
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgresql
+      POSTGRES_PASSWORD: postgresql
+    networks:
+    - demo-network
+    volumes:
+    - demo-postgresql-data:/var/lib/postgresql
+  notes:
+    hostname: notes
+    image: demo-typescript:local
+    environment:
+      NODE_ENV: development
+      OTEL_SERVICE_NAME: demo-notes
+      DB_NAME: demo-notes-dev
+      DB_HOST: postgresql
+      DB_USER: postgresql
+      DB_PASSWORD: postgresql
+      DB_PORT: '5432'
+    depends_on:
+      postgresql:
+        condition: service_started
+      notes-migrate:
+        condition: service_completed_successfully
+    networks:
+    - demo-network
+    command:
+    - node
+    - --enable-source-maps
+    - /app/notes/production/server.mjs
+  notes-migrate:
+    image: demo-typescript:local
+    environment:
+      DB_NAME: demo-notes-dev
+      DB_HOST: postgresql
+    depends_on:
+      postgresql:
+        condition: service_started
+    networks:
+    - demo-network
+    command:
+    - node
+    - --enable-source-maps
+    - /app/notes/production/migrate.mjs
+  ledger:
+    hostname: ledger
+    image: demo-typescript:local
+    environment:
+      DB_NAME: demo-ledger-dev
+      DB_HOST: postgresql
+      DB_USER: postgresql
+      DB_PASSWORD: postgresql
+      DB_PORT: '5432'
+    depends_on:
+      postgresql:
+        condition: service_started
+    networks:
+    - demo-network
