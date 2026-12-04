@@ -28,8 +28,8 @@ importers:
         specifier: ^17.6.3
         version: 17.6.3
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       sort-package-json:
         specifier: ^4.1.0
         version: 4.1.0
@@ -124,8 +124,8 @@ importers:
         specifier: ^0.302.0
         version: 0.302.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/instrumentation-express':
-        specifier: ^0.73.0
-        version: 0.73.0(@opentelemetry/api@1.10.0)(supports-color@8.1.1)
+        specifier: ^0.74.1
+        version: 0.74.1(@opentelemetry/api@1.10.0)(supports-color@8.1.1)
       '@opentelemetry/instrumentation-http':
         specifier: ^0.302.0
         version: 0.302.0(@opentelemetry/api@1.10.0)(supports-color@8.1.1)
@@ -154,8 +154,8 @@ importers:
         specifier: ^18.0.10
         version: 18.0.10
       fastmcp:
-        specifier: ^4.30.5
-        version: 4.30.5(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(supports-color@8.1.1)
+        specifier: ^4.30.8
+        version: 4.30.8(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(supports-color@8.1.1)
       jose:
         specifier: 6.2.19
         version: 6.2.19
@@ -197,8 +197,8 @@ importers:
         specifier: 7.2.13
         version: 7.2.13(@mikro-orm/core@7.2.13)
       '@scalar/express-api-reference':
-        specifier: ^0.10.45
-        version: 0.10.45
+        specifier: ^0.10.46
+        version: 0.10.46
       '@types/cors':
         specifier: ^2.8.19
         version: 2.8.19
@@ -212,8 +212,8 @@ importers:
         specifier: ^17.15.0
         version: 17.15.0
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       stripe:
         specifier: ^23.2.0
         version: 23.2.0(@types/node@26.6.11)
@@ -306,8 +306,8 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(supports-color@8.1.1)(zod@4.6.7)
       '@scalar/express-api-reference':
-        specifier: ^0.10.45
-        version: 0.10.45
+        specifier: ^0.10.46
+        version: 0.10.46
       '@types/multer':
         specifier: ^2.3.0
         version: 2.3.0
@@ -324,8 +324,8 @@ importers:
         specifier: ^5.3.0
         version: 5.3.0(supports-color@8.1.1)
       fastmcp:
-        specifier: ^4.30.5
-        version: 4.30.5(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(supports-color@8.1.1)
+        specifier: ^4.30.8
+        version: 4.30.8(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(supports-color@8.1.1)
       multer:
         specifier: 2.5.0
         version: 2.5.0
@@ -376,8 +376,8 @@ importers:
         specifier: ^5.0.0
         version: 5.0.0
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       ts-node:
         specifier: ^10.9.2
         version: 10.9.2(@types/node@26.6.11)(typescript@7.0.2)
@@ -409,8 +409,8 @@ importers:
         specifier: workspace:^
         version: link:../ws
       '@scalar/express-api-reference':
-        specifier: ^0.10.45
-        version: 0.10.45
+        specifier: ^0.10.46
+        version: 0.10.46
       cors:
         specifier: ^2.8.6
         version: 2.8.6
@@ -452,8 +452,8 @@ importers:
         specifier: ^5.0.0
         version: 5.0.0
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       ts-node:
         specifier: ^10.9.2
         version: 10.9.2(@types/node@26.6.11)(typescript@7.0.2)
@@ -504,8 +504,8 @@ importers:
         specifier: ^17.15.0
         version: 17.15.0
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       ts-node:
         specifier: ^10.9.2
         version: 10.9.2(@types/node@26.6.11)(typescript@7.0.2)
@@ -538,8 +538,8 @@ importers:
         specifier: ^17.15.0
         version: 17.15.0
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       testcontainers:
         specifier: ^12.2.2
         version: 12.2.2(bare-buffer@3.7.4)(supports-color@8.1.1)
@@ -615,8 +615,8 @@ importers:
         specifier: ^17.15.0
         version: 17.15.0
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       ts-node:
         specifier: ^10.9.2
         version: 10.9.2(@types/node@26.6.11)(typescript@7.0.2)
@@ -664,8 +664,8 @@ importers:
         specifier: ^4.6.2
         version: 4.6.2
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       tsup:
         specifier: ^9.0.0
         version: 9.0.0(postcss@8.5.32)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)
@@ -702,7 +702,7 @@ importers:
         version: 10.1.9(eslint@10.16.0(supports-color@8.1.1))
       eslint-plugin-prettier:
         specifier: ^5.5.7
-        version: 5.5.7(eslint-config-prettier@10.1.9(eslint@10.16.0(supports-color@8.1.1)))(eslint@10.16.0(supports-color@8.1.1))(prettier@3.10.1)
+        version: 5.5.7(eslint-config-prettier@10.1.9(eslint@10.16.0(supports-color@8.1.1)))(eslint@10.16.0(supports-color@8.1.1))(prettier@3.10.2)
       globals:
         specifier: ^17.15.0
         version: 17.15.0
@@ -747,8 +747,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.16.0(supports-color@8.1.1))
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       ts-node:
         specifier: ^10.9.2
         version: 10.9.2(@types/node@26.6.11)(typescript@7.0.2)
@@ -1546,8 +1546,8 @@ packages:
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
 
-  '@opentelemetry/instrumentation-express@0.73.0':
-    resolution: {integrity: sha512-pg5uFnr9T/CF47SylCSnszZwPOSko+zAzxjkSnrj+fIuQc1Vrvfq4dQ93qwfkGjMkLSw47o/8gnaF9ATna9sSw==}
+  '@opentelemetry/instrumentation-express@0.74.1':
+    resolution: {integrity: sha512-o9RLqu1tHeVMM2lNTg8qNTX7lE2LmsOb/JeZisnQ1pD3VuPf5mKnK0yllaW6l45eWSuDWY+04yINRLDKzuZtHA==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
@@ -1557,12 +1557,6 @@ packages:
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
-
-  '@opentelemetry/instrumentation@0.301.2':
-    resolution: {integrity: sha512-14ZUepvK+YiMfhy3Hugh4UuY5THEfVOcsY0+L+DertoVmdh4MTR5H0JvD1IT2jGLKPZiIg+apDCM2CTuGh6UzQ==}
-    engines: {node: '>=22.15.0'}
-    peerDependencies:
-      '@opentelemetry/api': '>=1.10.0 <1.11.0'
 
   '@opentelemetry/instrumentation@0.302.0':
     resolution: {integrity: sha512-O0pLYfhVeFakXHMOmaoATv1y6DYAh/mblWbhlJVx4F2rqmBgYJp/cmzi7jaWp3i+2WSLfEJmY4cN0OL9lmSCBw==}
@@ -1992,24 +1986,24 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@scalar/client-side-rendering@0.4.27':
-    resolution: {integrity: sha512-S7a3n/Vqh28wDca1tyh4M9K/iSX2RBMWe5BXsx5fbOiNxyw5oUOkwAc6ZxCd2ksXeupUrKUZ1l+5DBmABfeiEQ==}
+  '@scalar/client-side-rendering@0.4.28':
+    resolution: {integrity: sha512-9ARwNLtOsF+FXfyMCaegV43CibNp8qfpMSMv9Bb6js63ROhDwykizJ1DUfExRGoL1u4UtUf91wpwW1H5QXA6nA==}
     engines: {node: '>=22'}
 
-  '@scalar/express-api-reference@0.10.45':
-    resolution: {integrity: sha512-6W31UWxifaCONlF0Nu1/mzDBL35UoL3qxjaL+2x73xFO7lIu5wCQLNnnw7Yl5oMxWwRSVPZbm6YgLyeDXg9wug==}
+  '@scalar/express-api-reference@0.10.46':
+    resolution: {integrity: sha512-Dfm95i9gku6irbJuDW5iemUb4VKmpyBDRuKiH0tQgXJRdImOBH138SB1vu9vz1yNORq06RldlmRxVj4GqqBVXQ==}
     engines: {node: '>=22'}
 
-  '@scalar/helpers@0.21.0':
-    resolution: {integrity: sha512-nHjnvFOspXPRwxPh7lrykO2PhF1WrCtfPZa6dLqZt55+eIhfuFzacv3K/O1yLipvQ/vUbw0/2x2WXXoMDiCSDg==}
+  '@scalar/helpers@0.21.1':
+    resolution: {integrity: sha512-VrrDzr0hqZbz7MYwCCY98qPb4vYOFVborqqwmyFhtSpM7ETGLzIbyNFCYr9rk8bQvbov0FotiYXgfUBASduGog==}
     engines: {node: '>=22'}
 
-  '@scalar/schemas@0.22.1':
-    resolution: {integrity: sha512-cbB/fNQuVMNEBStv8mo4SG24cBE/gw5IXZ+tK4McczHdZdPqKsRlwCt/ckRWZoerl9zfsGHH5yhst7S4CijUQQ==}
+  '@scalar/schemas@0.22.2':
+    resolution: {integrity: sha512-LWGO/SIpQU5dp+axKRmwvPvGQy1fctiV2JGljnCo+0O86ccKTNcbr6R4atv4VdsR2LLsoNA2HjCcuDmh/KQDGw==}
     engines: {node: '>=22'}
 
-  '@scalar/types@0.34.1':
-    resolution: {integrity: sha512-bamoN6HE41k8Gv8JFBZCgCdkPbGs26Qt7AEtoZZvNLI2fD7DqqgAlOEe2fBMzMw5UEjNt13tnIeIJdbQKdgNdg==}
+  '@scalar/types@0.34.2':
+    resolution: {integrity: sha512-8dLigkQbwngZzClqP7RJngjeF/MpXjqfj/8Cfs3WJClJZcKC1dS1Dq4t00ZRLX5zmSRGAp/DZq9qH5wvVwENgQ==}
     engines: {node: '>=22'}
 
   '@scalar/validation@0.6.9':
@@ -2662,8 +2656,8 @@ packages:
       bare-events:
         optional: true
 
-  bare-url@2.6.0:
-    resolution: {integrity: sha512-9wIg3AZclU+4ZW+SWNr1PFKWQf07RgY5BuVulMo2Ycbi+rQ7ZsAtRwTHu/o/0i2wkqVhiw7KifMMPZeoHt2uyQ==}
+  bare-url@2.7.0:
+    resolution: {integrity: sha512-48b3W9LRAceBrmsMr5IbSyC1MedLDfhOUOmpnBhCBNCPskfFf+2Ruo0uGn17BxfLTjBavg4bfAOZKRXWRAF1gg==}
 
   base64-js@1.5.1:
     resolution: {integrity: sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==}
@@ -3185,8 +3179,8 @@ packages:
   fast-wrap-ansi@0.2.2:
     resolution: {integrity: sha512-7F2Fl+TjRSenLqlU3UjSH0iyqopqoZIu7eZVpEirP2g1GtWa2G/ecEmBdgz31+Mxr+ELclgg6sokpSFIQiZ02Q==}
 
-  fastmcp@4.30.5:
-    resolution: {integrity: sha512-1dKWHHnR3iG6ksow3cuI7SRZ7rSZ0rzVSf7WOMdG5KqKtnOY2HqhJCCN20GROzw6mUH93mf2CLW/esxbd374AA==}
+  fastmcp@4.30.8:
+    resolution: {integrity: sha512-fRJCFKIVsfjLpfmCnUrGJN8njmm35Yjp/VzLXcAUGOPqLTOJdVfbokCaT52QFpmuCVy1xDudWj+hp4FkQ1ocsw==}
     hasBin: true
     peerDependencies:
       ajv: ^8.0.0
@@ -3814,8 +3808,8 @@ packages:
     resolution: {integrity: sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g==}
     engines: {node: '>= 0.4'}
 
-  mcp-proxy@6.11.3:
-    resolution: {integrity: sha512-z5pcCuLooVXqfuDdtxqbL1cfUP33NrFiJ/I4BUOhGGyH/qY/iFgys1nU6G9z6MYLh3z38JreLnkXZwdVhzhyLw==}
+  mcp-proxy@6.11.4:
+    resolution: {integrity: sha512-bFWaeP4F/8Em8CWyO5tLZgdz1pvuk5w83Irs94ENCPKRg+JfkPXEHKrX0VbVxxrf4NsyQvF8teRlvbsFAe3nwQ==}
     hasBin: true
 
   media-typer@0.3.0:
@@ -4212,8 +4206,8 @@ packages:
     resolution: {integrity: sha512-SxToR7P8Y2lWmv/kTzVLC1t/GDI2WGjMwNhLLE9qtH8Q13C+aEmuRlzDst4Up4s0Wc8sF2M+J57iB3cMLqftfg==}
     engines: {node: '>=6.0.0'}
 
-  prettier@3.10.1:
-    resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
+  prettier@3.10.2:
+    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -6016,11 +6010,11 @@ snapshots:
       '@opentelemetry/sdk-trace': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/semantic-conventions': 1.45.0
 
-  '@opentelemetry/instrumentation-express@0.73.0(@opentelemetry/api@1.10.0)(supports-color@8.1.1)':
+  '@opentelemetry/instrumentation-express@0.74.1(@opentelemetry/api@1.10.0)(supports-color@8.1.1)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/core': 3.1.2(@opentelemetry/api@1.10.0)
-      '@opentelemetry/instrumentation': 0.301.2(@opentelemetry/api@1.10.0)(supports-color@8.1.1)
+      '@opentelemetry/instrumentation': 0.302.0(@opentelemetry/api@1.10.0)(supports-color@8.1.1)
       '@opentelemetry/semantic-conventions': 1.45.0
     transitivePeerDependencies:
       - supports-color
@@ -6033,14 +6027,6 @@ snapshots:
       '@opentelemetry/instrumentation': 0.302.0(@opentelemetry/api@1.10.0)(supports-color@8.1.1)
       '@opentelemetry/semantic-conventions': 1.45.0
       forwarded-parse: 2.2.0
-    transitivePeerDependencies:
-      - supports-color
-
-  '@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0)(supports-color@8.1.1)':
-    dependencies:
-      '@opentelemetry/api': 1.10.0
-      import-in-the-middle: 3.7.1
-      require-in-the-middle: 8.0.1(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
 
@@ -6369,28 +6355,28 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.69.3':
     optional: true
 
-  '@scalar/client-side-rendering@0.4.27':
+  '@scalar/client-side-rendering@0.4.28':
     dependencies:
-      '@scalar/helpers': 0.21.0
-      '@scalar/schemas': 0.22.1
-      '@scalar/types': 0.34.1
+      '@scalar/helpers': 0.21.1
+      '@scalar/schemas': 0.22.2
+      '@scalar/types': 0.34.2
       '@scalar/validation': 0.6.9
 
-  '@scalar/express-api-reference@0.10.45':
+  '@scalar/express-api-reference@0.10.46':
     dependencies:
-      '@scalar/client-side-rendering': 0.4.27
+      '@scalar/client-side-rendering': 0.4.28
 
-  '@scalar/helpers@0.21.0': {}
+  '@scalar/helpers@0.21.1': {}
 
-  '@scalar/schemas@0.22.1':
+  '@scalar/schemas@0.22.2':
     dependencies:
-      '@scalar/helpers': 0.21.0
-      '@scalar/types': 0.34.1
+      '@scalar/helpers': 0.21.1
+      '@scalar/types': 0.34.2
       '@scalar/validation': 0.6.9
 
-  '@scalar/types@0.34.1':
+  '@scalar/types@0.34.2':
     dependencies:
-      '@scalar/helpers': 0.21.0
+      '@scalar/helpers': 0.21.1
       nanoid: 6.0.2
       type-fest: 5.10.0
       zod: 4.6.7
@@ -7071,7 +7057,7 @@ snapshots:
       bare-events: 2.10.3
       bare-path: 3.1.3
       bare-stream: 2.13.4(bare-buffer@3.7.4)(bare-events@2.10.3)
-      bare-url: 2.6.0
+      bare-url: 2.7.0
     optionalDependencies:
       bare-buffer: 3.7.4
     transitivePeerDependencies:
@@ -7091,7 +7077,7 @@ snapshots:
     transitivePeerDependencies:
       - react-native-b4a
 
-  bare-url@2.6.0:
+  bare-url@2.7.0:
     dependencies:
       bare-buffer: 3.7.4
       bare-path: 3.1.3
@@ -7560,10 +7546,10 @@ snapshots:
     dependencies:
       eslint: 10.16.0(supports-color@8.1.1)
 
-  eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.9(eslint@10.16.0(supports-color@8.1.1)))(eslint@10.16.0(supports-color@8.1.1))(prettier@3.10.1):
+  eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.9(eslint@10.16.0(supports-color@8.1.1)))(eslint@10.16.0(supports-color@8.1.1))(prettier@3.10.2):
     dependencies:
       eslint: 10.16.0(supports-color@8.1.1)
-      prettier: 3.10.1
+      prettier: 3.10.2
       prettier-linter-helpers: 1.0.1
       synckit: 0.12.3
     optionalDependencies:
@@ -7743,7 +7729,7 @@ snapshots:
     dependencies:
       fast-string-width: 3.0.2
 
-  fastmcp@4.30.5(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(supports-color@8.1.1):
+  fastmcp@4.30.8(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(jose@6.2.19)(openapi-types@12.1.3)(supports-color@8.1.1):
     dependencies:
       '@apidevtools/swagger-parser': 13.1.0(openapi-types@12.1.3)
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@8.1.1)(zod@4.6.7)
@@ -7752,7 +7738,7 @@ snapshots:
       file-type: 21.3.4(supports-color@8.1.1)
       fuse.js: 7.5.0
       hono: 4.13.23
-      mcp-proxy: 6.11.3
+      mcp-proxy: 6.11.4
       strict-event-emitter-types: 2.0.0
       uri-templates: 0.2.0
       xsschema: 0.4.4(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7)
@@ -8355,7 +8341,7 @@ snapshots:
 
   math-intrinsics@1.1.0: {}
 
-  mcp-proxy@6.11.3:
+  mcp-proxy@6.11.4:
     dependencies:
       '@modelcontextprotocol/client': 2.4.0
       '@modelcontextprotocol/server': 2.4.0
@@ -8697,7 +8683,7 @@ snapshots:
     dependencies:
       fast-diff: 1.3.0
 
-  prettier@3.10.1: {}
+  prettier@3.10.2: {}
 
   pretty-ms@9.3.1:
     dependencies:
