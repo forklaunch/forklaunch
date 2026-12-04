@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.7.0",
+    "@forklaunch/core": "^4.8.0",
     "@forklaunch/implementation-messaging-base": "workspace:^",
     "@forklaunch/interfaces-messaging": "workspace:^",
     "@forklaunch/internal": "^1.2.38",
@@ -89,7 +89,7 @@
   "devDependencies": {
     "@mikro-orm/sqlite": "7.2.13",
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2",
     "uuid": "^14.0.3"
