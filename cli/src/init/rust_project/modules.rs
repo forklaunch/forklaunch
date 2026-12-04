@@ -62,6 +62,8 @@ struct RustModuleTemplate {
     description: String,
     crate_module: String,
     stripe: bool,
+    /// IAM only: the selected iam-base serves Better Auth's `/api/auth`.
+    auth: bool,
 }
 
 pub(crate) fn generate_rust_module(matches: &ArgMatches) -> Result<()> {
@@ -156,13 +158,14 @@ pub(super) fn generate_module_at(
     if manifest_path.exists() {
         mixed::ensure_workspace(root, dryrun)?;
     }
+    ensure_embedded_framework(&root, dryrun)?;
     let data = RustModuleTemplate {
         name: escape_toml_string(name),
         description: escape_toml_string(kind.description()),
         crate_module: name.to_case(Case::Snake),
         stripe: kind == BuiltinModule::BillingStripe,
+        auth: dependencies::blueprint_has_iam_auth(&root),
     };
-    ensure_embedded_framework(&root, dryrun)?;
     let mut templates = module_templates(&crate_dir, name, kind, &data, shared_contracts)
         .into_iter()
         .filter(|template| !template.path.exists())
@@ -1024,6 +1027,66 @@ mod tests {
         }
     }
 
+    /// The IAM module mounts `/api/auth` only on an iam-base that has it; on
+    /// an earlier selection it is the module those crates were released with.
+    #[test]
+    fn iam_module_mounts_auth_only_when_the_selected_iam_base_has_it() {
+        let render = |auth: bool| {
+            let dir = Path::new("src/iam");
+            let data = RustModuleTemplate {
+                name: "iam".into(),
+                description: escape_toml_string(BuiltinModule::Iam.description()),
+                crate_module: "iam".into(),
+                stripe: false,
+                auth,
+            };
+            let files = module_templates(dir, "iam", BuiltinModule::Iam, &data, true);
+            move |relative: &str| {
+                files
+                    .iter()
+                    .find(|file| file.path == dir.join(relative))
+                    .unwrap_or_else(|| panic!("iam lacks {relative}"))
+                    .content
+                    .clone()
+            }
+        };
+        let (before, after) = (render(false), render(true));
+        let manifest = |source: String| toml::from_str::<toml::Value>(&source).unwrap();
+        let old = manifest(before("Cargo.toml"));
+        let new = manifest(after("Cargo.toml"));
+        assert_eq!(
+            old["features"]["fips"].as_array().unwrap(),
+            &vec![toml::Value::from("forklaunch-core/fips")]
+        );
+        assert!(old["features"].get("conformance-hooks").is_none());
+        assert!(
+            !old["dependencies"]["forklaunch-iam-base"]["features"]
+                .as_array()
+                .unwrap()
+                .contains(&"auth".into())
+        );
+        assert_eq!(new["features"]["fips"].as_array().unwrap().len(), 2);
+        assert!(new["features"].get("conformance-hooks").is_some());
+        assert!(
+            new["dependencies"]["forklaunch-iam-base"]["features"]
+                .as_array()
+                .unwrap()
+                .contains(&"auth".into())
+        );
+        let (old, new) = (before("registrations.rs"), after("registrations.rs"));
+        assert!(
+            !old.contains("AuthConfig") && !old.contains("{{") && old.contains("iam.with_jwks(jwks)")
+        );
+        assert!(old.contains("Ok(AppState { config, pool, iam, browser })\n}\n"));
+        assert!(new.contains("auth::{Auth, AuthConfig}") && !new.contains("with_jwks"));
+        assert!(new.contains("Ok(AppState { config, pool, iam, browser, auth })\n}\n"));
+        assert!(!before("api/routes/mod.rs").contains("state.auth"));
+        assert!(after("api/routes/mod.rs").contains("state.auth.mount(router)"));
+        assert!(!before(".env.example").contains("BETTER_AUTH_SECRET"));
+        assert!(after(".env.example").contains("BETTER_AUTH_SECRET"));
+        assert!(!before("README.md").contains("/api/auth`)"));
+    }
+
     #[test]
     fn service_shaped_modules_bind_each_operation_once_through_owned_controllers() {
         for kind in [
@@ -1040,6 +1103,7 @@ mod tests {
                 description: escape_toml_string(kind.description()),
                 crate_module: "module".into(),
                 stripe: kind == BuiltinModule::BillingStripe,
+                auth: true,
             };
             let files = module_templates(&dir, "module", kind, &data, true);
             let source = |relative: &str| {
@@ -1164,6 +1228,7 @@ mod tests {
                 description: escape_toml_string(kind.description()),
                 crate_module: "test_module".into(),
                 stripe: kind == BuiltinModule::BillingStripe,
+                auth: true,
             };
             let mut runtime = render_rust_template(
                 &format!("rust/{}/Cargo.toml.template", kind.template()),

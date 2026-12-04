@@ -108,9 +108,7 @@ pub fn seal_continuation(value: &Continuation, secret: &str) -> Result<String, C
     if (plain.len() + IV + TAG).div_ceil(3) * 4 > MAX_CONTINUATION_BYTES {
         return Err(ContinuationError::TooLarge);
     }
-    let mut iv = [0_u8; IV];
-    crypto::random_fill(&mut iv).map_err(|_| ContinuationError::Encoding)?;
-    let sealed = crypto::aes256gcm_seal(&cipher_key(secret), iv, b"", &plain)
+    let (iv, sealed) = crypto::aes256gcm_seal_random_nonce(&cipher_key(secret), b"", &plain)
         .map_err(|_| ContinuationError::Encoding)?;
     // The seal appends the tag; the token carries it before the ciphertext.
     let (body, tag) = sealed.split_at(sealed.len() - TAG);
