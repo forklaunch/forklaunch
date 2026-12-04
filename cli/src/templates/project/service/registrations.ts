@@ -344,13 +344,13 @@ const serviceDependencies = runtimeDependencies.chain({ {{#is_worker}}{{#is_data
   {{/is_database_worker}}{{/is_worker}}{{pascal_case_name}}Service: {
     lifetime: Lifetime.Scoped,
     type: Base{{pascal_case_name}}Service,
-    factory: ({ {{^is_worker}}
-      EntityMgr,{{/is_worker}}{{#is_worker}}
+    factory: ({ {{^is_worker}}{{#is_database_enabled}}
+      EntityMgr,{{/is_database_enabled}}{{/is_worker}}{{#is_worker}}
       WorkerProducer,{{/is_worker}}
       OtelCollector
     }) =>
-      new Base{{pascal_case_name}}Service({{^is_worker}}
-        EntityMgr,{{/is_worker}}{{#is_worker}}
+      new Base{{pascal_case_name}}Service({{^is_worker}}{{#is_database_enabled}}
+        EntityMgr,{{/is_database_enabled}}{{/is_worker}}{{#is_worker}}
         WorkerProducer,{{/is_worker}}
         OtelCollector
       )
