@@ -406,7 +406,7 @@ impl CliCommand for AgentCommand {
             &base_path,
             &agent_name,
             &description,
-            &database,
+            Some(&database),
             &[],
             false,
         );

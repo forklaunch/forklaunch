@@ -179,6 +179,17 @@ fn args(cmd: Command) -> Command {
     )
 }
 
+/// `infra add <project> database --database <type>`: which database.
+fn database_arg(cmd: Command) -> Command {
+    cmd.arg(
+        Arg::new("database")
+            .long("database")
+            .value_name("TYPE")
+            .value_parser(crate::constants::Database::VARIANTS)
+            .help("database only: which one (a database is a separately billed resource)"),
+    )
+}
+
 /// `infra add|remove <project> voice --flow <name>`: the call flows the
 /// project starts (files in `.forklaunch/voice/`).
 fn flow_args(cmd: Command) -> Command {
@@ -429,7 +440,7 @@ fn new_environment_report(keys: &[String], scopes: &[String]) -> String {
 /// generated stack; `<name>` or `<name>-service` in hand-written ones, the
 /// first that exists) and its consumer (`<name>-worker`). A name that is
 /// another project of the application is that project's, never the worker's.
-fn typescript_compose_keys(
+pub(super) fn typescript_compose_keys(
     compose: &crate::core::docker::DockerCompose,
     projects: &[crate::core::manifest::ProjectEntry],
     project: &str,
@@ -1169,13 +1180,22 @@ pub(super) struct AddCommand;
 
 impl CliCommand for AddCommand {
     fn command(&self) -> Command {
-        flow_args(existing_bucket_args(args(command(
+        database_arg(flow_args(existing_bucket_args(args(command(
             "add",
-            "Add a capability to a service or worker (the cache only to a service or a Rust worker): writes its setup code, local stand-in and manifest resource",
-        ))))
+            "Add a capability to a service or worker (the cache only to a service or a Rust worker): writes its setup code, local stand-in and manifest resource. `database --database <type>` gives a service created with `--database none` a database",
+        )))))
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
+        if super::database::is_database(matches.get_one::<String>("type").unwrap()) {
+            if !flow_names(matches).is_empty() || existing_bucket(matches)?.is_some() {
+                bail!("--flow, --existing-bucket and --prefix do not apply to a database");
+            }
+            return super::database::add(matches);
+        }
+        if matches.get_one::<String>("database").is_some() {
+            bail!("--database applies to `infra add <project> database`");
+        }
         if let Addable::Capability(capability) =
             parse_addable(matches.get_one::<String>("type").unwrap())?
         {
@@ -1198,14 +1218,19 @@ impl CliCommand for RemoveCommand {
     fn command(&self) -> Command {
         flow_args(args(command(
             "remove",
-            "Remove a capability from a service, undoing everything `infra add` wrote (with --flow, only those voice flows)",
+            "Remove a capability from a service, undoing everything `infra add` wrote (with --flow, only those voice flows). `database` takes off the database the project was created with",
         )))
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
-        if let Addable::Capability(capability) =
-            parse_addable(matches.get_one::<String>("type").unwrap())?
-        {
+        let r#type = matches.get_one::<String>("type").unwrap();
+        if super::database::is_database(r#type) {
+            if !flow_names(matches).is_empty() {
+                bail!("--flow names a call flow; it applies to voice only");
+            }
+            return super::database::remove(matches);
+        }
+        if let Addable::Capability(capability) = parse_addable(r#type)? {
             return change_capability(matches, capability, false);
         }
         change_infrastructure(matches, false)

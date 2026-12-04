@@ -426,8 +426,13 @@ impl CliCommand for ApplicationCommand {
                 Arg::new("database")
                     .short('d')
                     .long("database")
-                    .help("The database to use")
-                    .value_parser(Database::VARIANTS),
+                    .help(
+                        "The database the application's modules use, or `none` for an \
+                         application without modules (a database is a separately billed resource)",
+                    )
+                    .value_parser(clap::builder::PossibleValuesParser::new(
+                        crate::init::service::database_choices(),
+                    )),
             )
             .arg(
                 Arg::new("validator")
@@ -587,17 +592,18 @@ impl CliCommand for ApplicationCommand {
         .parse()?;
 
         let database_variants = get_database_variants(&runtime);
-        let database: Database = prompt_with_validation(
+        // The modules chosen store data, so they need a database; an
+        // application with none of them may start with `none`.
+        let choices = crate::init::service::database_choices_from(database_variants);
+        let chosen_database = crate::init::service::prompt_database_from(
             &mut line_editor,
             &mut stdout,
-            "database",
             matches,
-            "database",
-            Some(database_variants),
-            |input| database_variants.contains(&input),
-            |_| "Invalid database type. Please try again".to_string(),
-        )?
-        .parse()?;
+            &choices,
+        )?;
+        // Without a database the shared core keeps the SQL base properties a
+        // later `--database` service would use; nothing is declared.
+        let database = chosen_database.unwrap_or(Database::PostgreSQL);
 
         let validator: Validator = prompt_with_validation(
             &mut line_editor,
@@ -749,6 +755,17 @@ impl CliCommand for ApplicationCommand {
             );
         }
 
+        if chosen_database.is_none() && !modules.is_empty() {
+            bail!(
+                "{} store data and need a database; pass --database <{}>",
+                modules
+                    .iter()
+                    .map(|module| module.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                database_variants.join("|")
+            );
+        }
         for module in &modules {
             crate::core::modules::ensure_module_database_supported(module, &database)?;
         }

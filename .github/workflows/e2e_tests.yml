@@ -90,7 +90,7 @@ jobs:
         run: cargo build --release
 
       - name: Upload CLI binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: forklaunch-cli
           path: cli/target/release/forklaunch
@@ -127,7 +127,7 @@ jobs:
           fallback-family: cli
           size: 2G
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
@@ -204,7 +204,7 @@ jobs:
             ${{ runner.os }}-pnpm-store-
 
       - name: Download CLI binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: forklaunch-cli
           path: cli-bin
@@ -350,7 +350,7 @@ jobs:
             ${{ runner.os }}-pnpm-store-
 
       - name: Download CLI binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: forklaunch-cli
           path: cli-bin
