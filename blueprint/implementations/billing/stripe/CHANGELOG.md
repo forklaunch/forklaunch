@@ -1,5 +1,14 @@
 # @forklaunch/implementation-billing-stripe
 
+## 2.1.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+- Updated dependencies
+  - @forklaunch/implementation-billing-base@2.1.2
+  - @forklaunch/interfaces-billing@2.0.3
+
 ## 2.1.2
 
 ### Patch Changes

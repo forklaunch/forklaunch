@@ -1,5 +1,11 @@
 # @forklaunch/interfaces-mlse
 
+## 0.1.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+
 ## 0.1.2
 
 ### Patch Changes

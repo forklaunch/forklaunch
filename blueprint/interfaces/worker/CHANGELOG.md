@@ -1,5 +1,11 @@
 # @forklaunch/interfaces-worker
 
+## 1.0.40
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+
 ## 1.0.39
 
 ### Patch Changes

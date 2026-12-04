@@ -43,7 +43,7 @@
     "@forklaunch/blueprint-iam-base": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.6.0",
+    "@forklaunch/core": "^4.7.0",
     "@forklaunch/express": "^2.2.3",
     "@forklaunch/hyper-express": "^2.2.3",
     "@forklaunch/implementation-billing-stripe": "workspace:^",

@@ -1,5 +1,13 @@
 # @forklaunch/implementation-iam-base
 
+## 2.0.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+- Updated dependencies
+  - @forklaunch/interfaces-iam@2.0.3
+
 ## 2.0.2
 
 ### Patch Changes

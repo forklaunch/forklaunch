@@ -41,7 +41,7 @@
   "dependencies": {
     "@forklaunch/blueprint-core": "workspace:^",
     "@forklaunch/blueprint-monitoring": "workspace:^",
-    "@forklaunch/core": "^4.6.0",
+    "@forklaunch/core": "^4.7.0",
     "@forklaunch/implementation-worker-bullmq": "workspace:^",
     "@forklaunch/implementation-worker-database": "workspace:^",
     "@forklaunch/implementation-worker-kafka": "workspace:^",
@@ -63,7 +63,7 @@
     "@sinclair/typebox": "^0.34.52",
     "ajv": "^8.20.0",
     "better-sqlite3": "^13.2.0",
-    "bullmq": "^6.7.10",
+    "bullmq": "^6.7.11",
     "dotenv": "^18.0.10",
     "kafkajs": "^2.2.4",
     "node-gyp": "^13.1.0",
