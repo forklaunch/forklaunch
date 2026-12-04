@@ -23,7 +23,7 @@ pub fn router(state: &AppState) -> ForkLaunchRouter {
     let routes = organization::mount(routes, state);
     let routes = compliance::mount(routes, state);
     let router = browser::mount(routes.finish(), state);
-    // Better Auth wire-compatible auth, an internal API under /api/auth.
+{{#auth}}    // Better Auth wire-compatible auth, an internal API under /api/auth.
     let router = state.auth.mount(router);
-    extensions::register_router(router)
+{{/auth}}    extensions::register_router(router)
 }
