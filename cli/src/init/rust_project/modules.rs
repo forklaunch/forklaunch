@@ -64,6 +64,18 @@ struct RustModuleTemplate {
     stripe: bool,
     /// IAM only: the selected iam-base serves Better Auth's `/api/auth`.
     auth: bool,
+    /// The pinned framework verifies ML-DSA-65 JWTs (releases after 0.5.1).
+    post_quantum_jwt: bool,
+}
+
+/// Whether framework crates `version` can verify ML-DSA-65 JWTs
+/// (`HmacJwksAuth::with_post_quantum_algorithms`): every release after 0.5.1.
+pub(crate) fn framework_verifies_ml_dsa(version: &str) -> bool {
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect();
+    parts.as_slice() > [0, 5, 1].as_slice()
 }
 
 pub(crate) fn generate_rust_module(matches: &ArgMatches) -> Result<()> {
@@ -165,6 +177,7 @@ pub(super) fn generate_module_at(
         crate_module: name.to_case(Case::Snake),
         stripe: kind == BuiltinModule::BillingStripe,
         auth: dependencies::blueprint_has_iam_auth(&root),
+        post_quantum_jwt: framework_verifies_ml_dsa(crate::core::cargo_toml::FRAMEWORK_VERSION),
     };
     let mut templates = module_templates(&crate_dir, name, kind, &data, shared_contracts)
         .into_iter()
@@ -923,6 +936,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn module_auth_accepts_ml_dsa_only_with_a_framework_that_verifies_it() {
+        assert!(!framework_verifies_ml_dsa("0.5.1"));
+        assert!(framework_verifies_ml_dsa("0.5.2"));
+        assert!(framework_verifies_ml_dsa("0.6.0"));
+        for kind in [
+            BuiltinModule::Iam,
+            BuiltinModule::Cac,
+            BuiltinModule::EcommerceStripe,
+            BuiltinModule::BillingBase,
+        ] {
+            for post_quantum_jwt in [false, true] {
+                let data = RustModuleTemplate {
+                    name: "test-module".into(),
+                    description: escape_toml_string(kind.description()),
+                    crate_module: "test_module".into(),
+                    stripe: false,
+                    auth: true,
+                    post_quantum_jwt,
+                };
+                let config =
+                    render_rust_template(&format!("rust/{}/config.rs", kind.template()), &data);
+                assert!(!config.contains("{{"), "{config}");
+                assert_eq!(
+                    config.contains(".with_post_quantum_algorithms([PqAlgorithm::MlDsa65])"),
+                    post_quantum_jwt,
+                    "{}",
+                    kind.variant()
+                );
+                assert_eq!(
+                    config.contains("use forklaunch_core::auth::jwt::PqAlgorithm;"),
+                    post_quantum_jwt
+                );
+                assert!(config.contains("Ok(auth)"));
+            }
+        }
+    }
+
+    #[test]
     fn rust_iam_and_billing_sdks_export_typescript_surfacing() {
         let root = tempfile::tempdir().unwrap();
         for (kind, helpers) in [
@@ -1039,6 +1090,9 @@ mod tests {
                 crate_module: "iam".into(),
                 stripe: false,
                 auth,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
             };
             let files = module_templates(dir, "iam", BuiltinModule::Iam, &data, true);
             move |relative: &str| {
@@ -1056,7 +1110,7 @@ mod tests {
         let new = manifest(after("Cargo.toml"));
         assert_eq!(
             old["features"]["fips"].as_array().unwrap(),
-            &vec![toml::Value::from("forklaunch-core/fips")]
+            &vec![toml::Value::from("forklaunch-axum/fips")]
         );
         assert!(old["features"].get("conformance-hooks").is_none());
         assert!(
@@ -1111,6 +1165,9 @@ mod tests {
                 crate_module: "module".into(),
                 stripe: kind == BuiltinModule::BillingStripe,
                 auth: true,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
             };
             let files = module_templates(&dir, "module", kind, &data, true);
             let source = |relative: &str| {
@@ -1236,6 +1293,9 @@ mod tests {
                 crate_module: "test_module".into(),
                 stripe: kind == BuiltinModule::BillingStripe,
                 auth: true,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
             };
             let mut runtime = render_rust_template(
                 &format!("rust/{}/Cargo.toml.template", kind.template()),

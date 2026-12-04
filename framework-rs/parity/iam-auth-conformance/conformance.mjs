@@ -15,7 +15,7 @@
 //   IAM_TRUSTED_ORIGIN           an origin in the service's CORS_ORIGINS, default http://localhost:3001
 //   IAM_EXPECTED_ISSUER          JWT iss and aud, default the origin of IAM_BASE_URL
 //   IAM_CONFORMANCE_TAGS         comma list of tags to run, default "wire" (add "fips" for iam-base)
-//   IAM_EXPECT_FIPS=1            run fips checks that need a FIPS service (ES256, PBKDF2)
+//   IAM_EXPECT_FIPS=1            run fips checks that need a FIPS service (ES384, PBKDF2)
 //   IAM_CONFORMANCE_SECRET       the service's BETTER_AUTH_SECRET; enables the cookie HMAC byte check
 //   IAM_GOOGLE_CLIENT_ID         the service's GOOGLE_CLIENT_ID; enables the Google sign-in start checks
 //   IAM_CONFORMANCE_HOOKS_TOKEN  enables the contract's test-only hooks under {base}/__conformance
@@ -632,12 +632,12 @@ await check('token.tampered', 'wire', 'a JWT with a flipped signature bit fails 
   }
   expect(failed, 'tampered token must not verify');
 });
-await check('fips.jwt.es256', 'fips', 'FIPS: JWTs are ES256 and every published key is EC P-256', async () => {
+await check('fips.jwt.es384', 'fips', 'FIPS: JWTs are ES384 and every published key is EC P-384', async () => {
   if (!EXPECT_FIPS) throw new Skip('IAM_EXPECT_FIPS is not 1');
   const jwt = need(state.owner?.jwt, 'token.issue');
-  eq(decodeProtectedHeader(jwt).alg, 'ES256', 'JWT alg');
+  eq(decodeProtectedHeader(jwt).alg, 'ES384', 'JWT alg');
   const current = (await fetchJwks()).keys.find((k) => k.kid === decodeProtectedHeader(jwt).kid);
-  eq([current.kty, current.crv, current.alg], ['EC', 'P-256', 'ES256'], 'signing key');
+  eq([current.kty, current.crv, current.alg], ['EC', 'P-384', 'ES384'], 'signing key');
 });
 
 // ---- organizations
@@ -1041,7 +1041,7 @@ await check('fips.jwks.rotation', 'fips', 'after rotation JWKS publishes current
   const fresh = await owner.get('/token');
   status(fresh, 200);
   eq(decodeProtectedHeader(fresh.body.token).kid, rotated.kid, 'new tokens use the new key');
-  if (EXPECT_FIPS) expect(jwks.keys.every((k) => k.alg === 'ES256'), 'all published keys are ES256 in FIPS mode');
+  if (EXPECT_FIPS) expect(jwks.keys.every((k) => k.alg === 'ES384'), 'all published keys are ES384 in FIPS mode');
 });
 
 // ---- sign-out (last: it ends the owner's session)

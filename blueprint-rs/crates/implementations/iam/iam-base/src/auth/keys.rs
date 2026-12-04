@@ -1,11 +1,11 @@
-//! ES256 JWT signing keys (contract section 5): P-256 keys generated and used
+//! ES384 JWT signing keys (contract section 5): P-384 keys generated and used
 //! in AWS-LC, PKCS#8 private keys field-encrypted at rest, persisted so `kid`
 //! survives restarts, rotated manually with the previous key published for 15
 //! minutes.
 use super::{store::Store, tokens};
 use aws_lc_rs::{
     rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use forklaunch_core::domain::{BlueprintError, BlueprintResult};
 use serde_json::{Value, json};
@@ -37,12 +37,12 @@ pub struct KeyRing {
     state: RwLock<State>,
 }
 
-/// A fresh P-256 key: (kid, PKCS#8 DER, public JWK).
+/// A fresh P-384 key: (kid, PKCS#8 DER, public JWK).
 pub fn generate() -> BlueprintResult<(String, Vec<u8>, Value)> {
     let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
         .map_err(|_| key_error())?;
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, pkcs8.as_ref())
         .map_err(|_| key_error())?;
     let kid = tokens::uuid();
     let jwk = public_jwk(&kid, &pair)?;
@@ -50,17 +50,17 @@ pub fn generate() -> BlueprintResult<(String, Vec<u8>, Value)> {
 }
 
 fn public_jwk(kid: &str, pair: &EcdsaKeyPair) -> BlueprintResult<Value> {
-    // Uncompressed SEC1 point: 0x04 || X || Y.
+    // Uncompressed SEC1 point: 0x04 || X || Y, 48 bytes each on P-384.
     let point = pair.public_key().as_ref();
-    if point.len() != 65 || point[0] != 4 {
+    if point.len() != 97 || point[0] != 4 {
         return Err(key_error());
     }
     Ok(json!({
         "kty": "EC",
-        "crv": "P-256",
-        "x": tokens::b64url(&point[1..33]),
-        "y": tokens::b64url(&point[33..65]),
-        "alg": "ES256",
+        "crv": "P-384",
+        "x": tokens::b64url(&point[1..49]),
+        "y": tokens::b64url(&point[49..97]),
+        "alg": "ES384",
         "kid": kid,
     }))
 }
@@ -75,7 +75,7 @@ impl KeyRing {
 
     async fn read(store: &Store) -> BlueprintResult<State> {
         let (kid, pkcs8, jwks) = store.signing_keys().await?;
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8)
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &pkcs8)
             .map_err(|_| key_error())?;
         Ok(State {
             current: Arc::new(Current { kid, pair }),
@@ -115,7 +115,7 @@ impl KeyRing {
             .unwrap_or_default()
     }
 
-    /// A compact ES256 JWS over `claims` with header `{"alg","kid"}`.
+    /// A compact ES384 JWS over `claims` with header `{"alg","kid"}`.
     pub async fn sign(&self, store: &Store, claims: &Value) -> BlueprintResult<String> {
         self.refresh_if_stale(store).await;
         let current = self
@@ -123,7 +123,7 @@ impl KeyRing {
             .read()
             .map(|state| Arc::clone(&state.current))
             .map_err(|_| key_error())?;
-        let header = json!({"alg": "ES256", "kid": current.kid});
+        let header = json!({"alg": "ES384", "kid": current.kid});
         let input = tokens::signing_input(&header, claims);
         let signature = current
             .pair

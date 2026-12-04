@@ -146,7 +146,7 @@ CREATE TABLE fl_iam_organization_roles (
     FOREIGN KEY (tenant_id, organization_id) REFERENCES fl_iam_organizations(tenant_id, id) ON DELETE CASCADE
 );
 
--- signing_key: ES256 JWT keys; the PKCS#8 private key is field-encrypted (pci).
+-- signing_key: ES384 JWT keys; the PKCS#8 private key is field-encrypted (pci).
 -- Imported public-only keys have no private key.
 CREATE TABLE fl_iam_signing_keys (
     tenant_id TEXT NOT NULL,

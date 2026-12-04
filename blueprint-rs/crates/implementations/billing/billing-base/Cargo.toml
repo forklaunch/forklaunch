@@ -14,14 +14,14 @@ default = []
 postgres = ["forklaunch-core/postgres", "forklaunch-core/encryption", "forklaunch-core/http", "dep:sqlx", "dep:tokio", "forklaunch-core/crypto"]
 
 [dependencies]
-forklaunch-validator = { version = "=0.5.1", path = "../../../../../framework-rs/crates/validator" }
-forklaunch-billing-interface = { version = "=0.5.1", path = "../../../interfaces/billing-interface" }
+forklaunch-validator = { version = "=0.5.2", path = "../../../../../framework-rs/crates/validator" }
+forklaunch-billing-interface = { version = "=0.5.2", path = "../../../interfaces/billing-interface" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-forklaunch-core = { version = "=0.5.1", path = "../../../../../framework-rs/crates/core", features = ["domain"] }
+forklaunch-core = { version = "=0.5.2", path = "../../../../../framework-rs/crates/core", features = ["domain"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "migrate", "macros"], optional = true }
 
 tokio = { version = "1", default-features = false, features = ["sync"], optional = true }

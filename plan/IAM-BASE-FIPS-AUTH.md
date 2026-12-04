@@ -11,7 +11,7 @@ Some customers, such as US federal agencies and some hospitals, require FIPS 140
 So `iam-base` will speak the same HTTP API as Better Auth, at the same URLs, with the same cookies and JSON. Frontends and the generated SDKs keep working when an app switches from `iam-better-auth` to `iam-base`. Behind that API, iam-base uses only FIPS-approved algorithms:
 
 - PBKDF2 for passwords.
-- ES256 for tokens.
+- ES384 for tokens.
 - HMAC-SHA256 for cookies.
 - AES-256-GCM for anything it encrypts.
 
@@ -54,7 +54,7 @@ The document has four parts:
    - Invitations still require a verified email.
    - `baseline/iam-better-auth-email-gateway.patch` gives `iam-better-auth` the same behavior. It is the reference the email checks were proven against. It can go into the same `iam-better-auth` PR, or stay a baseline-only patch; iam-base does not depend on it.
 4. **Google account linking is normative for both languages.** A Google sign-in links to an existing account with the same email, as Better Auth does (section 9.3). This overrides the earlier Rust iam-base policy that email claims never link accounts (`blueprint-rs/crates/implementations/iam/iam-base/migrations/0004_provider_identities.sql`).
-5. **ES256 in both modes.** iam-base signs JWTs with ES256 whether or not FIPS mode is on (section 5).
+5. **ES384 in both modes.** iam-base signs JWTs with ES384 (ECDSA P-384, SHA-384) whether or not FIPS mode is on (section 5). ES384 rather than ES256: the 2026 NSA advisory keeps P-384 and P-521 for classical signatures and flags Ed25519 and P-256 for replacement, and `iam-better-auth` already signs session JWTs with ES384 (PR #707). ES384 rather than ES512 because the Rust framework's verifier (`jsonwebtoken`) has no ES512.
 6. **Wire compatibility.** Wire compatibility means status codes, JSON field names and types, error `code` values, cookie names, cookie attributes, the cookie value format and JWT claims. JSON key order, error `message` text and header order are not part of the contract.
 7. **Storage.** Storage is iam-base's own (section 10), with a one-time importer from Better Auth tables (section 11).
 8. **Endpoints in scope.** 59 of the 70 Better Auth routes are in scope, across 56 paths. That count includes the five email verification and password reset routes. In addition, the two ForkLaunch routes that `iam-better-auth` mounts under the base path are in scope. Eleven routes are left out (section 9.10).
@@ -176,13 +176,14 @@ The document has four parts:
 | `aud` | issuer (a string, not an array) |
 
 **Algorithms.**
-- In FIPS mode, signing is **ES256 only**, with P-256 keys generated and used through the validated module.
-- Outside FIPS mode, iam-base also signs ES256 (decided). Better Auth's EdDSA default is not carried over. Verifiers already accept ES256: framework/core pins asymmetric algorithms per key, and framework-rs accepts ES/RS/PS/EdDSA.
+- In FIPS mode, signing is **ES384 only**, with P-384 keys generated and used through the validated module.
+- Outside FIPS mode, iam-base also signs ES384 (decided), matching `iam-better-auth` since PR #707. Better Auth's EdDSA default is not carried over. Why ES384 and not ES256 or ES512: section 1, item 5. Verifiers already accept ES384: framework/core pins asymmetric algorithms per key (P-384 → ES384), and framework-rs (`jsonwebtoken`) accepts ES256/ES384, RS/PS and EdDSA.
+- Verification accepts ES384 and, outside FIPS mode only, EdDSA (imported Better Auth keys, section 11). ES256 keys are not minted by any released version, so there is nothing to stay compatible with.
 
 **JWKS.**
-- `GET /jwks` returns `{"keys": [<public JWK>...]}`. Each key has `kty`, `crv`, `x`, `y`, `alg` and `kid`. It must have no private members.
+- `GET /jwks` returns `{"keys": [<public JWK>...]}`. Each key has `kty` (`EC`), `crv` (`P-384`), `x`, `y`, `alg` (`ES384`) and `kid`. It must have no private members.
 - The current key is listed first. The previous key stays published until every token it signed has expired, at least 15 minutes after rotation.
-- In a FIPS deployment, the JWKS may also list imported non-ES256 public keys for 15 minutes after cutover (section 11).
+- In a FIPS deployment, the JWKS may also list imported non-ES384 public keys for 15 minutes after cutover (section 11).
 - Cache: Better Auth sends no `Cache-Control` on `/jwks`, and framework/core then uses its default TTL. iam-base may send `Cache-Control: public, max-age=<seconds>` with at most 300 seconds, so a rotated key reaches verifiers within 5 minutes.
 - `kid` is a UUID and stays stable across restarts, because keys are persisted.
 
@@ -195,7 +196,7 @@ The document has four parts:
 - It checks `iss` and `aud` only when configured.
 - The tenant comes from `activeOrganizationId`.
 
-Better Auth JWT vectors (EdDSA, for the import and non-FIPS comparisons) are in `vectors/better-auth-jwt.json`.
+Better Auth JWT vectors (EdDSA, Better Auth's default before PR #707 and what apps generated earlier still sign with; for the import and non-FIPS comparisons) are in `vectors/better-auth-jwt.json`.
 
 ## 6. FIPS crypto requirements
 
@@ -209,7 +210,7 @@ These rules are normative for both implementations.
 | Legacy password verify | Better Auth scrypt (`salthex:keyhex`), Argon2id PHC, older PBKDF2 formats | scrypt and Argon2 run **outside** the module. Verification only, once per user, then rehash (section 7). | n/a |
 | Session token, state, PKCE verifier, ids, salts, IVs | Platform CSPRNG | `crypto.randomBytes` / `aws_lc_rs::rand` only. Never `Math.random`, never a userspace PRNG. | Same alphabet and lengths |
 | Signed cookies | HMAC-SHA256, key = UTF-8 secret | validated module | **Yes, byte-compatible** |
-| JWT signing | ES256 (ECDSA P-256 + SHA-256) | validated module | Same claims and JWKS shape. Different `alg` (Better Auth defaults to EdDSA). |
+| JWT signing | ES384 (ECDSA P-384 + SHA-384) | validated module | Same claims, JWKS shape and `alg` as `iam-better-auth` since PR #707. Apps generated earlier sign EdDSA (Better Auth's default). |
 | At-rest encryption (JWKS private keys, session tokens, credentials) | AES-256-GCM via the framework field encryptor (`ENCRYPTION_KEY`, compliance `pci`) | validated module | n/a (storage) |
 | Anything else iam-base encrypts (an encrypted cookie or state, if ever added) | AES-256-GCM, 96-bit random IV, 128-bit tag. Key = HKDF-SHA256(ikm = UTF-8 secret, salt = empty, info = `forklaunch/iam-base/<purpose>/v1`, L = 32). Encoding `v1.<base64url iv>.<base64url ciphertext‖tag>`. | validated module | **No.** Better Auth uses XChaCha20-Poly1305 with a SHA-256-derived key. The current configuration encrypts nothing on the wire (OAuth state is server-side and the cookie cache is off), so no live cookie is affected. |
 | Google ID token verification | RS256 (and ES256 if Google ever switches), Google JWKS at `https://www.googleapis.com/oauth2/v3/certs`, `iss` ∈ {`accounts.google.com`, `https://accounts.google.com`}, `aud` = client id, `exp` | validated module (node:crypto `verify` / aws-lc-rs `signature`) | Same outcome |
@@ -868,7 +869,7 @@ Before this work, iam-base kept two sets: the directory API's users, organizatio
 **Grants.** Runtime roles need `SELECT, INSERT, UPDATE, DELETE` on the new tables, including `fl_iam_auth_directory` and `fl_iam_directory_identities`. The generated docker compose provisioner grants this through default privileges; other deployments must grant it.
 
 **Upgraded apps and FIPS.**
-- An app upgraded from iam-base 0.5 that keeps `SESSION_JWT_*` configured publishes that Ed25519 key in `/api/auth/jwks` next to the ES256 keys, so legacy `/auth/login` tokens keep verifying. That is not FIPS-only: with `IAM_EXPECT_FIPS=1` the `fips.jwks.rotation` check fails on it. Remove `SESSION_JWT_*` once nothing uses `/auth/login`.
+- An app upgraded from iam-base 0.5 that keeps `SESSION_JWT_*` configured publishes that Ed25519 key in `/api/auth/jwks` next to the ES384 keys, so legacy `/auth/login` tokens keep verifying. That is not FIPS-only: with `IAM_EXPECT_FIPS=1` the `fips.jwks.rotation` check fails on it. Remove `SESSION_JWT_*` once nothing uses `/auth/login`.
 - The crate's `fips` feature must name `forklaunch-iam-base/fips` only, not `forklaunch-core/fips`. A `forklaunch-core/fips` entry also turns FIPS on for the `forklaunch-core` build-dependency, and the build fails because rustc cannot load sqlx's proc macros linked to the shared aws-lc FIPS library. `forklaunch-iam-base/fips` turns on `forklaunch-core/fips` for the runtime crates only.
 
 ## 11. Better Auth → iam-base import
@@ -902,7 +903,7 @@ Before this work, iam-base kept two sets: the directory API's users, organizatio
 | `team` | `team` | Copy `id`, `name`, `organization_id`, dates. `member_count` is dropped (derived). |
 | `team_member` | `team_member` | Copy `id`, `team_id`, `user_id`, `created_at`. `membership_key` is dropped. |
 | `organization_role` | `organization_role` | `permission` is parsed from its JSON string. Rows naming resources outside section 8.2 are imported but reported. |
-| `jwks` | `signing_key` (public only, retired) | Better Auth keys are EdDSA by default and wrapped in XChaCha20 under the secret. Their private keys are **not** imported. Their public JWKs are imported as retired keys with `expiresAt = cutover + 15 min`, so outstanding tokens keep verifying where Ed25519 is available. iam-base mints a fresh ES256 key on first start. In FIPS mode the conformance check `fips.jwks.rotation` (all published keys ES256) therefore fails until these retired keys expire, 15 minutes after cutover; run it after that window. |
+| `jwks` | `signing_key` (public only, retired) | Better Auth keys are EdDSA by default and wrapped in XChaCha20 under the secret. Their private keys are **not** imported. Their public JWKs are imported as retired keys with `expiresAt = cutover + 15 min`, so outstanding tokens keep verifying where Ed25519 is available (ES384 keys from `iam-better-auth` after PR #707 verify everywhere). iam-base mints a fresh ES384 key on first start. In FIPS mode the conformance check `fips.jwks.rotation` (all published keys ES384) therefore fails until imported EdDSA keys expire, 15 minutes after cutover; run it after that window. |
 | `verification` | none | OAuth state and pending password-reset tokens are not imported. A reset link mailed before cutover stops working and the user asks again. Verification links keep working because they are stateless JWTs signed with the same secret. |
 
 ## 12. Cutover: what users notice
@@ -926,7 +927,7 @@ Before this work, iam-base kept two sets: the directory API's users, organizatio
 
 | Area | Better Auth | iam-base | Effect |
 |---|---|---|---|
-| JWT `alg` and JWKS key type | EdDSA / OKP Ed25519 | ES256 / EC P-256 | Verifiers must accept ES256. framework/core and framework-rs already do. Anything pinned to EdDSA breaks. None found in the repo. |
+| JWT `alg` and JWKS key type | EdDSA / OKP Ed25519 (Better Auth's default; `iam-better-auth` signs ES384 since PR #707) | ES384 / EC P-384 | Verifiers must accept ES384. framework/core and framework-rs already do. Anything pinned to EdDSA breaks. None found in the repo. Against the current `iam-better-auth` this row is no longer a difference. |
 | Encrypted cookies or state (cookie cache, `storeStateStrategy: "cookie"`) | XChaCha20-Poly1305 | AES-256-GCM with HKDF keys | Not used by the current configuration, so there is no live effect. If enabled later, Better Auth-issued values do not decrypt; they fail once and are re-issued. |
 | JWKS private key at rest | XChaCha20-wrapped JWK | AES-256-GCM-encrypted PKCS#8 | Private keys are not portable. A new key is minted at cutover (section 11). |
 | Password hash at rest | scrypt | PBKDF2 | Invisible on the wire. Hashes are converted at sign-in. |
@@ -959,7 +960,7 @@ Decided (2026-12-04):
 1. **Owner permissions.** Better Auth's default organization statements are merged with the platform statement (section 8.2). The fix to `iam-better-auth` ships in its own PR. The baseline patch stays until that PR lands (section 1).
 2. **Google account linking** is normative for both languages, on Better Auth's terms (section 9.3). It overrides the earlier Rust "email claims never link accounts" policy.
 3. **Email verification and password reset** are in scope, over the ForkLaunch email gateway when the service has one, and disabled otherwise (section 9.9). Invitations still require a verified email.
-4. **ES256** in both FIPS and non-FIPS modes.
+4. **ES384** in both FIPS and non-FIPS modes (section 1, item 5). This replaces the earlier ES256 decision: the 2026 NSA advisory flags P-256, and `iam-better-auth` moved to ES384 in PR #707.
 5. **Mobile (`expoClient`)** stays out of scope and is listed in section 9.10.
 
 Still open:
@@ -993,7 +994,7 @@ Still open:
 - email, without a gateway: `VERIFICATION_EMAIL_NOT_ENABLED`, `RESET_PASSWORD_DISABLED`, and token routes refusing;
 - email, with a gateway: verification email on sign-up (HS256 token and its claims, verified with the secret), send-verification-email rules, verify-email success, redirect and errors, and the full password reset (24-char token, redirect, length check, single use, sign-in with the new password, sessions kept);
 - sign-out cookie clearing and replay;
-- FIPS: the ES256 JWT, canonical hash format after sign-up and change, rehash of four legacy formats, and key rotation with the previous key still published.
+- FIPS: the ES384 JWT, canonical hash format after sign-up and change, rehash of four legacy formats, and key rotation with the previous key still published.
 
 ### How to run
 
@@ -1015,7 +1016,7 @@ IAM_CONFORMANCE_HOOKS_TOKEN=<token configured on the service> \
 
 **Acceptance bar** for each iam-base implementation:
 - Run 1, with FIPS on (`IAM_EXPECT_FIPS=1`, hooks on), with the email gateway (`IAM_CONFORMANCE_EMAIL_MOCK_URL` set): 0 failures and exactly one skip, `email.disabled`.
-- Run 2, non-FIPS, with **no** email gateway: 0 failures; the four gateway email checks skip, `email.disabled` passes. The ES256 and canonical-hash checks run in both modes because iam-base always uses them; set `IAM_EXPECT_FIPS=1` for run 2 as well.
+- Run 2, non-FIPS, with **no** email gateway: 0 failures; the four gateway email checks skip, `email.disabled` passes. The ES384 and canonical-hash checks run in both modes because iam-base always uses them; set `IAM_EXPECT_FIPS=1` for run 2 as well.
 
 ### Baseline: wire checks against real Better Auth (2026-12-04)
 
@@ -1053,7 +1054,7 @@ IAM_CONFORMANCE_REFERENCE_PSQL="docker exec -i iamc-pg psql -U postgresql -d for
 | Access-control patch only, no gateway, with the psql adapter (8492) | **wire: 66 pass, 0 fail, 4 skip** (the four gateway email checks). `email.disabled` passes: both disabled 400s match. |
 | Access-control patch only, no gateway, without the psql adapter | wire: 55 pass, 0 fail, 15 skip. The extra skips need a verified invitee. |
 | **Unpatched** `iam-better-auth` (8491, psql adapter against `forklaunch-dev`) | wire: 46 pass, 6 fail, 18 skip. The 6 failures are the access-control bug: `org.update`, `org.has-permission`, `invite.create`, `invite.unknown-role`, `invite.reject` and `invite.cancel` return 403 `YOU_ARE_NOT_ALLOWED_...` or `success: false` for the owner. The skips depend on `invite.create`, plus the four gateway checks. Once the separate `iam-better-auth` fix PR is on main, this row becomes the 8492 row without any patch. |
-| Email run with `IAM_CONFORMANCE_TAGS=wire,fips IAM_EXPECT_FIPS=1`, no hooks | wire: 69 pass, 1 skip. fips: 1 fail (`fips.jwt.es256`, Better Auth signs EdDSA, as expected), 7 skip (need hooks). This shows the fips checks tell Better Auth and a FIPS service apart. |
+| Email run with `IAM_CONFORMANCE_TAGS=wire,fips IAM_EXPECT_FIPS=1`, no hooks | wire: 69 pass, 1 skip. fips: 1 fail (the JWT check, then `fips.jwt.es256`: Better Auth signed EdDSA, as expected), 7 skip (need hooks). This run predates PR #707 and the move to ES384; `iam-better-auth` on main now signs ES384, so `fips.jwt.es384` would pass against it, and the hash and rotation checks are what tell Better Auth and a FIPS service apart. |
 
 **Two wire checks were corrected against the reference while the suite was built.**
 - A missing `firstName` is `MISSING_FIELD`, not `VALIDATION_ERROR`.
