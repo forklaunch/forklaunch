@@ -33,6 +33,8 @@ mod tokens;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unified_tests;
 
 pub use cookies::{cookie_value, encode_uri_component, sign_cookie_value, verify_cookie_value};
 
@@ -46,7 +48,7 @@ use std::sync::Arc;
 
 /// The auth service policy namespace: the `tenant_id` of every auth row and
 /// the field-encryption context, as `iam-better-auth` uses it.
-pub const AUTH_TENANT: &str = "iam:identity-service:v1";
+pub const AUTH_TENANT: &str = crate::directory::postgres::AUTH_NAMESPACE;
 /// Better Auth's development secret, used only outside production when no
 /// secret is configured (Better Auth does the same).
 const DEFAULT_DEV_SECRET: &str = "better-auth-secret-12345678901234567890";
@@ -254,6 +256,29 @@ impl Auth {
             store,
             keys,
         }))
+    }
+
+    /// Makes the directory tenant's users and organizations the auth users
+    /// and organizations, once (contract section 10.1): directory
+    /// organizations become auth organizations, directory and login users
+    /// become auth users (login passwords keep working), and each directory
+    /// user's organization and roles become a `member` row. Afterwards the
+    /// directory API reads and writes the same rows as `/api/auth`. Returns the
+    /// report on the call that adopted, `None` when it was done before.
+    ///
+    /// # Errors
+    /// Refuses a second directory tenant on the same database, undecryptable
+    /// directory records and storage failures; nothing is written on error.
+    pub async fn adopt_directory(
+        &self,
+        tenant: &TenantContext,
+    ) -> BlueprintResult<Option<crate::directory::postgres::AdoptionReport>> {
+        crate::directory::postgres::PostgresDirectoryStore::adopt_into_auth(
+            self.store.pool(),
+            tenant,
+            self.store.encryptor(),
+        )
+        .await
     }
 
     /// The auth base path to mount [`Auth::router`] at.
