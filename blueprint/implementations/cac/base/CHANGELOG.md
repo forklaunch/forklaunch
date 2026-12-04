@@ -1,5 +1,13 @@
 # @forklaunch/implementation-cac-base
 
+## 0.3.5
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+- Updated dependencies
+  - @forklaunch/interfaces-cac@0.3.4
+
 ## 0.3.4
 
 ### Patch Changes

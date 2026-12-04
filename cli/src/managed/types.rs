@@ -394,9 +394,12 @@ pub(super) const VARIABLE_SCOPES: &[&str] = &["application", "service"];
 ///
 /// The `*-pem` recipes are halves of a signing key pair. Two variables whose keys
 /// differ only by PRIVATE/PUBLIC (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`) get the two
-/// halves of ONE pair. `private-pem`/`public-pem` are RSA-2048 (kept for apps that
-/// only accept RSA); prefer `ed25519-*` for new keys whose verifier accepts EdDSA.
-/// `ml-dsa-65-*` is post-quantum (FIPS 204) but few JWT libraries verify it yet.
+/// halves of ONE pair. For new keys prefer `ml-dsa-65-*` (post-quantum, FIPS 204;
+/// for tokens the app verifies itself) or `es384-*` (P-384; for tokens outside
+/// software verifies). `rsa-3072-*` when a verifier only accepts RSA.
+/// `ed25519-*` and P-256 are flagged by the 2026 NSA advisory. `private-pem`/
+/// `public-pem` stay RSA-2048 (same as `rsa-2048-*`) so existing apps keep
+/// deriving the same key.
 pub(super) const GENERATOR_TYPES: &[&str] = &[
     "32-bytes-base64",
     "64-bytes-base64",
@@ -404,10 +407,16 @@ pub(super) const GENERATOR_TYPES: &[&str] = &[
     "key-material",
     "private-pem",
     "public-pem",
-    "ed25519-private-pem",
-    "ed25519-public-pem",
     "ml-dsa-65-private-pem",
     "ml-dsa-65-public-pem",
+    "es384-private-pem",
+    "es384-public-pem",
+    "rsa-3072-private-pem",
+    "rsa-3072-public-pem",
+    "ed25519-private-pem",
+    "ed25519-public-pem",
+    "rsa-2048-private-pem",
+    "rsa-2048-public-pem",
 ];
 
 /// One variable a template declares, as the control plane reports it.

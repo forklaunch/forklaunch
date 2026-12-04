@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/interfaces-iam",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "IAM interfaces for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -53,7 +53,7 @@
   },
   "devDependencies": {
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2"
   },
