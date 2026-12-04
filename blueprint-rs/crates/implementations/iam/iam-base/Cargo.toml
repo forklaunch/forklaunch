@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 # FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
-fips = ["forklaunch-core/fips"]
+fips = ["forklaunch-core/fips", "aws-lc-rs?/fips"]
 default = []
 postgres = ["dep:sqlx", "forklaunch-core/postgres", "forklaunch-core/encryption", "tokio/rt-multi-thread", "tokio/macros"]
 oidc-sessions = ["postgres", "forklaunch-core/auth"]
@@ -19,6 +19,13 @@ seed = ["postgres", "dep:toml"]
 browser-sessions = ["postgres", "dep:tower-sessions", "dep:async-trait", "forklaunch-axum?/cookie-session"]
 # Contract-bound HTTP handlers for generated IAM services.
 http = ["postgres", "dep:axum", "dep:forklaunch-axum", "dep:form_urlencoded", "dep:tracing", "dep:tower-http"]
+# Better Auth wire-compatible auth under /api/auth (plan/IAM-BASE-FIPS-AUTH.md):
+# every cryptographic operation runs in AWS-LC (the FIPS module with `fips`).
+auth = ["http", "sqlx/chrono", "dep:aws-lc-rs", "dep:percent-encoding", "dep:reqwest", "dep:url", "forklaunch-core/encryption", "forklaunch-core/instance-gateway"]
+# The contract's test-only routes under {base}/__conformance. Never enabled by
+# release images; at runtime they also need IAM_CONFORMANCE_HOOKS_TOKEN outside
+# production (section 14).
+conformance-hooks = ["auth"]
 
 [dependencies]
 tower-sessions = { version = "0.15", optional = true }
@@ -27,6 +34,11 @@ forklaunch-iam-interface = { version = "=0.5.1", path = "../../../interfaces/iam
 
 # Verifies existing Argon2id hashes; FIPS builds write PBKDF2 (credentials.rs).
 argon2 = "0.6"
+# Verifies imported Better Auth scrypt hashes once, before the rehash to PBKDF2
+# (contract section 7). Never used to write a hash.
+scrypt = { version = "0.11", default-features = false }
+# NFKC before PBKDF2, as Better Auth normalizes before scrypt.
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 forklaunch-core = { version = "=0.5.1", path = "../../../../../framework-rs/crates/core", features = ["auth", "oidc", "http", "domain", "crypto"] }
@@ -45,6 +57,10 @@ base64 = "0.22"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
 tracing = { version = "0.1", optional = true }
 tower-http = { version = "0.7", features = ["cors"], optional = true }
+aws-lc-rs = { version = "1.19", optional = true }
+percent-encoding = { version = "2", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"], optional = true }
+url = { version = "2", optional = true }
 
 [[example]]
 name = "canonical_iam"

@@ -6,6 +6,7 @@ use forklaunch_core::{
     persistence::{TenantContext, encryption::FieldEncryptor},
 };
 use forklaunch_iam_base::{
+    auth::{Auth, AuthConfig},
     browser_sessions::PostgresCookieStore,
     directory::postgres::PostgresDirectoryStore,
     http::{DirectoryAuthorizationMode, IamHttp, IamRoutes, browser::BrowserIam},
@@ -26,6 +27,9 @@ pub struct AppState {
     pub pool: PgPool,
     pub iam: Iam,
     pub browser: Option<BrowserIam>,
+    /// Better Auth wire-compatible auth under `/api/auth` (sign-up, sign-in,
+    /// sessions, organizations, JWT/JWKS, Google, email verification and reset).
+    pub auth: Arc<Auth>,
 }
 
 impl AppState {
@@ -38,17 +42,26 @@ pub async fn register(config: ServiceConfig) -> Result<AppState> {
     let pool = database::connect().await?;
     let tenant = TenantContext::new(config.tenant_id.clone())?;
     let issuer = RsaJwtSessionIssuer::from_env()?;
-    // Other services verify session JWTs against this key at /api/auth/jwks.
-    let jwks = issuer.as_ref().map(|issuer| issuer.jwks().clone());
+    // Other services verify JWTs against /api/auth/jwks: the auth ES256 keys,
+    // then the optional SESSION_JWT_* signer's key.
+    let legacy_jwks: Vec<serde_json::Value> = issuer
+        .as_ref()
+        .and_then(|issuer| issuer.jwks().get("keys").and_then(serde_json::Value::as_array).cloned())
+        .unwrap_or_default();
     if config.directory_mode == DirectoryAuthorizationMode::StoredSessions && issuer.is_none() {
         return Err("Stored-session directory authorization requires SESSION_JWT signing configuration".into());
     }
-    let sessions = PostgresIamService::new(pool.clone(), tenant.clone()).await?;
+    let encryptor = Arc::new(FieldEncryptor::from_env()?);
+    let sessions = PostgresIamService::new(pool.clone(), tenant.clone())
+        .await?
+        .with_encryptor(encryptor.clone());
     let sessions = Arc::new(match issuer {
         Some(issuer) => sessions.with_jwt_session_issuer(Arc::new(issuer)),
         None => sessions,
     });
-    let encryptor = Arc::new(FieldEncryptor::from_env()?);
+    let mut auth_config = AuthConfig::from_env()?;
+    auth_config.extra_jwks = legacy_jwks;
+    let auth = Auth::new(pool.clone(), encryptor.clone(), auth_config).await?;
     let browser = match &config.browser_origin {
         Some(origin) => Some(browser(&config, origin, &pool, &tenant, &sessions, &encryptor).await?),
         None => None,
@@ -56,11 +69,7 @@ pub async fn register(config: ServiceConfig) -> Result<AppState> {
     let directory = PostgresDirectoryStore::new(pool.clone(), tenant, encryptor, AuditContext::system("iam-startup")).await?;
     let iam = IamHttp::new(sessions, directory, config.module_auth()?, config.directory_mode, service_info());
     let iam = iam.with_cors_origins(&config.cors_origins)?;
-    let iam = match jwks {
-        Some(jwks) => iam.with_jwks(jwks),
-        None => iam,
-    };
-    Ok(AppState { config, pool, iam, browser })
+    Ok(AppState { config, pool, iam, browser, auth })
 }
 
 /// Cookie login over the persistent session ledger, with optional OIDC.
