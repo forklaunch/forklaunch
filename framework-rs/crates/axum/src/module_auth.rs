@@ -3,7 +3,7 @@ mod telemetry;
 use crate::session::AuthenticatedSession;
 use forklaunch_core::auth::{
     AuthError, JwtClaims, Principal,
-    jwt::RemoteJwks,
+    jwt::{PqAlgorithm, RemoteJwks},
     parse_bearer,
     request_hmac::{DEFAULT_MAX_SKEW, HmacAuthorization, InMemoryNonceStore, SignedBody},
 };
@@ -43,6 +43,7 @@ pub struct HmacJwksAuth {
     secret: Vec<u8>,
     jwks: RemoteJwks,
     validation: Validation,
+    post_quantum: Vec<PqAlgorithm>,
     roles: RolesResolver,
     max_skew: Duration,
     nonces: NonceClaim,
@@ -83,6 +84,7 @@ impl HmacJwksAuth {
             secret,
             jwks,
             validation,
+            post_quantum: Vec::new(),
             roles: Arc::new(|claims| {
                 Box::pin(async move {
                     serde_json::from_value::<JwtClaims>(claims)
@@ -100,6 +102,19 @@ impl HmacJwksAuth {
             },
             route_hmac_keys: BTreeMap::new(),
         })
+    }
+
+    /// Also accept these post-quantum JWT algorithms (ML-DSA-65, RFC 9964)
+    /// from AKP keys in the trusted JWKS, next to the classical algorithms in
+    /// the [`Validation`]. Explicit opt-in: without it ML-DSA tokens are
+    /// refused. ML-DSA-65 tokens are about 5 KB, inside the 8 KB bearer limit.
+    #[must_use]
+    pub fn with_post_quantum_algorithms(
+        mut self,
+        algorithms: impl IntoIterator<Item = PqAlgorithm>,
+    ) -> Self {
+        self.post_quantum = algorithms.into_iter().collect();
+        self
     }
 
     /// Remember used nonces in a store shared by every copy of the service,
@@ -268,7 +283,10 @@ impl HmacJwksAuth {
         let token = parse_bearer(header)
             .filter(|token| token.len() <= 8192)
             .ok_or(AuthError::InvalidCredentials)?;
-        let claims: serde_json::Value = self.jwks.verify(token, &self.validation).await?;
+        let claims: serde_json::Value = self
+            .jwks
+            .verify_with_post_quantum(token, &self.validation, &self.post_quantum)
+            .await?;
         let typed: JwtClaims =
             serde_json::from_value(claims.clone()).map_err(|_| AuthError::InvalidCredentials)?;
         let mut principal = Principal::from_claims(typed);
