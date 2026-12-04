@@ -147,7 +147,7 @@ Rust apps already run `iam-base`. Upgrading adds the Better Auth-compatible sign
    forklaunch sync all
    ```
 
-   This adds the `auth`, `fips` and `conformance-hooks` features to the `iam` crate and rewrites `registrations.rs` and `api/routes/mod.rs` if you have not edited them. If you have, the file is left as it is and `<file>.auth-upgrade.patch` is written next to it. Apply it from the application root with `patch -p1 < <file>.auth-upgrade.patch`, or by hand. The upgrade needs blueprint crates 0.5.2 or later; on older ones the command says so and changes nothing.
+   This adds the `auth`, `fips` and `conformance-hooks` features to the `iam` crate and rewrites `registrations.rs` and `api/routes/mod.rs` if you have not edited them. If you have, the file is left as it is and `<file>.auth-upgrade.patch` is written next to it. Apply it from the application root with `patch -p1 < <file>.auth-upgrade.patch`, or by hand. The upgrade needs blueprint crates 0.5.3 or later; on older ones the command says so and changes nothing.
 3. Set `BETTER_AUTH_SECRET` (at least 32 characters) in every deployed environment. Local `.env` and compose get it automatically.
 4. Run the migrations as the schema owner: `cargo run -p iam -- --migrate`, or `docker compose run --rm iam-migrate`.
 5. If you do not use the generated compose provisioner, grant the runtime role SELECT, INSERT, UPDATE and DELETE on the new tables: `fl_iam_credentials`, `fl_iam_members`, `fl_iam_teams`, `fl_iam_team_members`, `fl_iam_invitations`, `fl_iam_organization_roles`, `fl_iam_signing_keys`, `fl_iam_reset_tokens`, `fl_iam_oauth_states`, `fl_iam_auth_directory`, `fl_iam_directory_identities`.
