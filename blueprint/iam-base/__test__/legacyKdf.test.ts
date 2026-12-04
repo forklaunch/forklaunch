@@ -78,9 +78,12 @@ describe('argon2idJs', () => {
     | ((algorithm: string, params: Record<string, unknown>) => Buffer)
     | undefined;
   // Differential check against OpenSSL's argon2, which FIPS mode does not provide.
-  it
-    .runIf(typeof nodeArgon2 === 'function' && crypto.getFips() !== 1)
-    .each([1, 2, 3])(
+  // `cond ? it : it.skip` rather than vitest's it.runIf, so the file also
+  // type-checks in apps generated with jest.
+  (typeof nodeArgon2 === 'function' && crypto.getFips() !== 1
+    ? it
+    : it.skip
+  ).each([1, 2, 3])(
     'matches node:crypto argon2 with p=%i and a long tag',
     async (parallelism) => {
       const params = {
