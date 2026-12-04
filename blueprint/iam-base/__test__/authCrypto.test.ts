@@ -12,8 +12,8 @@ import {
 } from '../domain/auth/crypto/cookies';
 import {
   decodeJwt,
-  generateEs256KeyPair,
-  signEs256,
+  generateEs384KeyPair,
+  signEs384,
   signHs256,
   verifyHs256,
   verifyWithJwk
@@ -136,11 +136,12 @@ describe('passwords', () => {
 });
 
 describe('JWT', () => {
-  it('ES256 tokens verify against the published JWK', () => {
-    const { privateKeyPem, publicJwk } = generateEs256KeyPair();
-    const token = signEs256({ sub: 'u1', exp: 2 }, 'kid-1', privateKeyPem);
+  it('ES384 tokens verify against the published P-384 JWK', () => {
+    const { privateKeyPem, publicJwk } = generateEs384KeyPair();
+    expect(publicJwk).toMatchObject({ kty: 'EC', crv: 'P-384' });
+    const token = signEs384({ sub: 'u1', exp: 2 }, 'kid-1', privateKeyPem);
     const decoded = decodeJwt(token);
-    expect(decoded?.header).toEqual({ alg: 'ES256', kid: 'kid-1' });
+    expect(decoded?.header).toEqual({ alg: 'ES384', kid: 'kid-1' });
     expect(decoded?.payload).toEqual({ sub: 'u1', exp: 2 });
     expect(decoded && verifyWithJwk(decoded, publicJwk)).toBe(true);
     const [h, p, sig] = token.split('.');
@@ -148,6 +149,20 @@ describe('JWT', () => {
       `${h}.${p}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`
     );
     expect(tampered && verifyWithJwk(tampered, publicJwk)).toBe(false);
+  });
+
+  it('an ES384 token only verifies as ES384 against a P-384 key', () => {
+    const { privateKeyPem, publicJwk } = generateEs384KeyPair();
+    const token = signEs384({ sub: 'u1' }, 'kid-1', privateKeyPem);
+    const [, p, sig] = token.split('.');
+    const relabelled = decodeJwt(
+      `${Buffer.from('{"alg":"ES256","kid":"kid-1"}').toString('base64url')}.${p}.${sig}`
+    );
+    expect(relabelled && verifyWithJwk(relabelled, publicJwk)).toBe(false);
+    const decoded = decodeJwt(token);
+    expect(
+      decoded && verifyWithJwk(decoded, { ...publicJwk, crv: 'P-256' })
+    ).toBe(false);
   });
 
   it('HS256 email tokens: header {"alg":"HS256"}, expiry and forgery', () => {

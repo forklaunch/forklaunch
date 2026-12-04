@@ -1,12 +1,12 @@
 /**
- * ES256 signing keys and the JWKS (plan/IAM-BASE-FIPS-AUTH.md section 5).
+ * ES384 signing keys and the JWKS (plan/IAM-BASE-FIPS-AUTH.md section 5).
  * Private keys are PKCS#8, stored field-encrypted (AES-256-GCM, compliance
  * `pci`). The current key is re-read from the database at most once a minute
  * so every instance follows a rotation.
  */
 import { v4 as uuid } from 'uuid';
 import { JWT_EXPIRES_IN_SECONDS } from './constants';
-import { generateEs256KeyPair, signEs256, type JwtPayload } from './crypto/jwt';
+import { generateEs384KeyPair, signEs384, type JwtPayload } from './crypto/jwt';
 import type { AuthStore, SigningKeyRow } from './store';
 
 const CURRENT_KEY_TTL_MS = 60_000;
@@ -22,7 +22,7 @@ export class SigningKeys {
       return this.current.key;
     const keys = await store.listSigningKeys();
     const active = keys.find(
-      (k) => !k.retiredAt && k.privateKey && k.alg === 'ES256'
+      (k) => !k.retiredAt && k.privateKey && k.alg === 'ES384'
     );
     if (active) {
       this.current = { key: active, loadedAt: Date.now() };
@@ -35,11 +35,11 @@ export class SigningKeys {
   }
 
   private async mint(store: AuthStore): Promise<SigningKeyRow> {
-    const { privateKeyPem, publicJwk } = generateEs256KeyPair();
+    const { privateKeyPem, publicJwk } = generateEs384KeyPair();
     const key: SigningKeyRow = {
       id: uuid(),
-      alg: 'ES256',
-      crv: 'P-256',
+      alg: 'ES384',
+      crv: 'P-384',
       publicJwk: { ...publicJwk },
       privateKey: privateKeyPem,
       createdAt: new Date(),
@@ -53,7 +53,7 @@ export class SigningKeys {
 
   async sign(store: AuthStore, payload: JwtPayload): Promise<string> {
     const key = await this.currentKey(store);
-    return signEs256(payload, key.id, key.privateKey as string);
+    return signEs384(payload, key.id, key.privateKey as string);
   }
 
   /** Mints a new key and retires the others; they stay published for 15+ min. */
