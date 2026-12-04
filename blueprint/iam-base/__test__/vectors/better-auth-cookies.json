@@ -1,0 +1,793 @@
+{
+  "generator": "framework-rs/parity/iam-auth-conformance/vectors/generate-better-auth-vectors.mjs",
+  "betterAuthVersion": "1.7.29",
+  "generatedAt": "2026-12-04T07:36:02.481Z",
+  "secret": "fixture-cookie-secret-32-characters",
+  "format": "encodeURIComponent(value + \".\" + base64std(HMAC-SHA256(secret, value)))",
+  "vectors": [
+    {
+      "value": "opaque-session-token",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+          "rawValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ+aKEVU9HJq0PMOz4H0sq4=",
+          "verifiedToken": "opaque-session-token"
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\"opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D\"; better-auth.session_token=duplicate",
+          "rawValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ+aKEVU9HJq0PMOz4H0sq4=",
+          "verifiedToken": "opaque-session-token"
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3Dforged",
+          "rawValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ+aKEVU9HJq0PMOz4H0sq4=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "opaque-session-token",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+          "rawValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ+aKEVU9HJq0PMOz4H0sq4=",
+          "verifiedToken": "opaque-session-token"
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\"opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ+aKEVU9HJq0PMOz4H0sq4=",
+          "verifiedToken": "opaque-session-token"
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3Dforged",
+          "rawValue": "opaque-session-token.wrdshHN38bKliom1p2X9hQ+aKEVU9HJq0PMOz4H0sq4=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=opaque-session-token.wrdshHN38bKliom1p2X9hQ%2BaKEVU9HJq0PMOz4H0sq4%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "value.with.dots",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": "value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+          "rawValue": "value.with.dots.EU9zKNIqo0S+EgukvlNkFE8tcJ/ebV88xkXYSJvU92c=",
+          "verifiedToken": "value.with.dots"
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\"value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D\"; better-auth.session_token=duplicate",
+          "rawValue": "value.with.dots.EU9zKNIqo0S+EgukvlNkFE8tcJ/ebV88xkXYSJvU92c=",
+          "verifiedToken": "value.with.dots"
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3Dforged",
+          "rawValue": "value.with.dots.EU9zKNIqo0S+EgukvlNkFE8tcJ/ebV88xkXYSJvU92c=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "value.with.dots",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": "value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+          "rawValue": "value.with.dots.EU9zKNIqo0S+EgukvlNkFE8tcJ/ebV88xkXYSJvU92c=",
+          "verifiedToken": "value.with.dots"
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\"value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": "value.with.dots.EU9zKNIqo0S+EgukvlNkFE8tcJ/ebV88xkXYSJvU92c=",
+          "verifiedToken": "value.with.dots"
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3Dforged",
+          "rawValue": "value.with.dots.EU9zKNIqo0S+EgukvlNkFE8tcJ/ebV88xkXYSJvU92c=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=value.with.dots.EU9zKNIqo0S%2BEgukvlNkFE8tcJ%2FebV88xkXYSJvU92c%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "unicode-é-🔐",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": "unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+          "rawValue": "unicode-é-🔐.QlPl7k0gYY0ze/qsEO8ExAzDHZl4HysQV7syhVdo5Ik=",
+          "verifiedToken": "unicode-é-🔐"
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\"unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D\"; better-auth.session_token=duplicate",
+          "rawValue": "unicode-é-🔐.QlPl7k0gYY0ze/qsEO8ExAzDHZl4HysQV7syhVdo5Ik=",
+          "verifiedToken": "unicode-é-🔐"
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3Dforged",
+          "rawValue": "unicode-é-🔐.QlPl7k0gYY0ze/qsEO8ExAzDHZl4HysQV7syhVdo5Ik=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "unicode-é-🔐",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": "unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+          "rawValue": "unicode-é-🔐.QlPl7k0gYY0ze/qsEO8ExAzDHZl4HysQV7syhVdo5Ik=",
+          "verifiedToken": "unicode-é-🔐"
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\"unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": "unicode-é-🔐.QlPl7k0gYY0ze/qsEO8ExAzDHZl4HysQV7syhVdo5Ik=",
+          "verifiedToken": "unicode-é-🔐"
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3Dforged",
+          "rawValue": "unicode-é-🔐.QlPl7k0gYY0ze/qsEO8ExAzDHZl4HysQV7syhVdo5Ik=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=unicode-%C3%A9-%F0%9F%94%90.QlPl7k0gYY0ze%2FqsEO8ExAzDHZl4HysQV7syhVdo5Ik%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "a b/+%=!'()*~",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": "a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+          "rawValue": "a b/+%=!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c=",
+          "verifiedToken": "a b/+%=!'()*~"
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\"a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D\"; better-auth.session_token=duplicate",
+          "rawValue": "a b/+%=!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c=",
+          "verifiedToken": "a b/+%=!'()*~"
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3Dforged",
+          "rawValue": "a b/+%=!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "a b/+%=!'()*~",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": "a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+          "rawValue": "a b/+%=!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c=",
+          "verifiedToken": "a b/+%=!'()*~"
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\"a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": "a b/+%=!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c=",
+          "verifiedToken": "a b/+%=!'()*~"
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3Dforged",
+          "rawValue": "a b/+%=!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=a%20b%2F%2B%25%3D!'()*~.h2ZO6v6jqAij8Ni7jh7QC1gP6caoqTrZ8zT2qDGV04c%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": ".hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+          "rawValue": ".hoiYBqLeDQpqnOngdGyH0+Jq0efQoE4/PinSI7kw/7c=",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\".hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D\"; better-auth.session_token=duplicate",
+          "rawValue": ".hoiYBqLeDQpqnOngdGyH0+Jq0efQoE4/PinSI7kw/7c=",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3Dforged",
+          "rawValue": ".hoiYBqLeDQpqnOngdGyH0+Jq0efQoE4/PinSI7kw/7c=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": ".hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+          "rawValue": ".hoiYBqLeDQpqnOngdGyH0+Jq0efQoE4/PinSI7kw/7c=",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\".hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": ".hoiYBqLeDQpqnOngdGyH0+Jq0efQoE4/PinSI7kw/7c=",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3Dforged",
+          "rawValue": ".hoiYBqLeDQpqnOngdGyH0+Jq0efQoE4/PinSI7kw/7c=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=.hoiYBqLeDQpqnOngdGyH0%2BJq0efQoE4%2FPinSI7kw%2F7c%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "line\nseparator",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": "line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+          "rawValue": "line\nseparator.fTc/vLJ8nqohH+FVjbvaU79V501sebBg0eXwG6SSL2E=",
+          "verifiedToken": "line\nseparator"
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\"line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D\"; better-auth.session_token=duplicate",
+          "rawValue": "line\nseparator.fTc/vLJ8nqohH+FVjbvaU79V501sebBg0eXwG6SSL2E=",
+          "verifiedToken": "line\nseparator"
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3Dforged",
+          "rawValue": "line\nseparator.fTc/vLJ8nqohH+FVjbvaU79V501sebBg0eXwG6SSL2E=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "line\nseparator",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": "line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+          "rawValue": "line\nseparator.fTc/vLJ8nqohH+FVjbvaU79V501sebBg0eXwG6SSL2E=",
+          "verifiedToken": "line\nseparator"
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\"line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": "line\nseparator.fTc/vLJ8nqohH+FVjbvaU79V501sebBg0eXwG6SSL2E=",
+          "verifiedToken": "line\nseparator"
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3Dforged",
+          "rawValue": "line\nseparator.fTc/vLJ8nqohH+FVjbvaU79V501sebBg0eXwG6SSL2E=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=line%0Aseparator.fTc%2FvLJ8nqohH%2BFVjbvaU79V501sebBg0eXwG6SSL2E%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+      "secure": false,
+      "name": "better-auth.session_token",
+      "persistentSetCookie": "better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax",
+      "transientSetCookie": "better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D; Path=/; HttpOnly; SameSite=Lax",
+      "clearSetCookie": "better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+      "signedValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+      "parse": [
+        {
+          "cookieHeader": "better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+          "rawValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp/CKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y=",
+          "verifiedToken": "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+        },
+        {
+          "cookieHeader": "other=x; better-auth.session_token=\"AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D\"; better-auth.session_token=duplicate",
+          "rawValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp/CKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y=",
+          "verifiedToken": "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+        },
+        {
+          "cookieHeader": "better-auth.session_token=invalid; better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3Dforged",
+          "rawValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp/CKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    },
+    {
+      "value": "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+      "secure": true,
+      "name": "__Secure-better-auth.session_token",
+      "persistentSetCookie": "__Secure-better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D; Max-Age=86400; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "transientSetCookie": "__Secure-better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "clearSetCookie": "__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
+      "signedValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+      "parse": [
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+          "rawValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp/CKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y=",
+          "verifiedToken": "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+        },
+        {
+          "cookieHeader": "other=x; __Secure-better-auth.session_token=\"AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D\"; __Secure-better-auth.session_token=duplicate",
+          "rawValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp/CKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y=",
+          "verifiedToken": "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=invalid; __Secure-better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+          "rawValue": "invalid",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3Dforged",
+          "rawValue": "AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp/CKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y=forged",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%FF",
+          "rawValue": "%FF",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%GG",
+          "rawValue": "%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=%",
+          "rawValue": "%",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "__Secure-better-auth.session_token=valid%20then%GG",
+          "rawValue": "valid%20then%GG",
+          "verifiedToken": null
+        },
+        {
+          "cookieHeader": "other=AbCdEfGhIjKlMnOpQrStUvWxYz012345.gas5D7s9qp%2FCKoVsfmPBvPuQKuYIx5c9p6f1mi8Qx4Y%3D",
+          "rawValue": null,
+          "verifiedToken": null
+        }
+      ]
+    }
+  ]
+}
