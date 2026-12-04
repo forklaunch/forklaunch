@@ -1,9 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    fs::read_to_string,
-    io::Write,
-    path::Path,
-};
+use std::{collections::HashMap, fs::read_to_string, io::Write, path::Path};
 
 use anyhow::{Context, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -116,17 +111,22 @@ pub(crate) fn generate_basic_service(
     let mut ignore_files = vec![];
     if !manifest_data.is_database_enabled {
         ignore_files.push("enforce-retention.ts".to_string());
+        ignore_files.push("mikro-orm.config.ts".to_string());
     }
     if !manifest_data.is_database_enabled || !manifest_data.is_iam_configured {
         ignore_files.push("compliance.controller.ts".to_string());
         ignore_files.push("compliance.routes.ts".to_string());
         ignore_files.push("compliance.contract.ts".to_string());
     }
-    let ignore_dirs = if !manifest_data.with_mappers {
+    let mut ignore_dirs = if !manifest_data.with_mappers {
         vec!["mappers".to_string()]
     } else {
         vec![]
     };
+    // A service with no database has no entities, seeders or seed data.
+    if !manifest_data.is_database_enabled {
+        ignore_dirs.push("persistence".to_string());
+    }
     let preserve_files = vec![];
 
     let mut rendered_templates = generate_with_template(
@@ -163,10 +163,12 @@ pub(crate) fn generate_basic_service(
             .with_context(|| ERROR_FAILED_TO_ADD_SERVICE_METADATA_TO_ARTIFACTS)?,
     );
 
-    rendered_templates.extend(
-        add_base_entity_to_core(&ManifestData::Service(manifest_data), base_path)
-            .with_context(|| ERROR_FAILED_TO_ADD_BASE_ENTITY_TO_CORE)?,
-    );
+    if manifest_data.is_database_enabled {
+        rendered_templates.extend(
+            add_base_entity_to_core(&ManifestData::Service(manifest_data), base_path)
+                .with_context(|| ERROR_FAILED_TO_ADD_BASE_ENTITY_TO_CORE)?,
+        );
+    }
 
     // The per-workspace Dockerfile gets the native build tools in-memory
     // databases need. A generated shared image at the application root
@@ -235,11 +237,14 @@ pub(crate) fn service_manifest_data(
     base_path: &Path,
     service_name: &String,
     description: &String,
-    database: &Database,
+    database: Option<&Database>,
     infrastructure: &[Infrastructure],
     with_mappers: bool,
 ) -> ServiceManifestData {
-    let database = database.clone();
+    let is_database_enabled = database.is_some();
+    // Without a database the per-database fields describe nothing; the
+    // templates read them only under `is_database_enabled`.
+    let database = database.cloned().unwrap_or(Database::PostgreSQL);
     ServiceManifestData {
         // Common fields from ApplicationManifestData
         language: manifest_data.language.clone(),
@@ -292,19 +297,23 @@ pub(crate) fn service_manifest_data(
         kebab_case_name: service_name.to_case(Case::Kebab),
         title_case_name: service_name.to_case(Case::Title),
         description: description.clone(),
-        database: database.to_string(),
-        database_port: get_database_port(&database),
+        database: if is_database_enabled {
+            database.to_string()
+        } else {
+            NO_DATABASE.to_string()
+        },
+        database_port: get_database_port(&database).filter(|_| is_database_enabled),
         db_driver: get_db_driver(&database),
 
-        is_mongo: database == Database::MongoDB,
-        is_postgres: database == Database::PostgreSQL,
-        is_sqlite: database == Database::SQLite,
-        is_mysql: database == Database::MySQL,
-        is_mariadb: database == Database::MariaDB,
-        is_better_sqlite: database == Database::BetterSQLite,
-        is_libsql: database == Database::LibSQL,
-        is_mssql: database == Database::MsSQL,
-        is_in_memory_database: is_in_memory_database(&database),
+        is_mongo: is_database_enabled && database == Database::MongoDB,
+        is_postgres: is_database_enabled && database == Database::PostgreSQL,
+        is_sqlite: is_database_enabled && database == Database::SQLite,
+        is_mysql: is_database_enabled && database == Database::MySQL,
+        is_mariadb: is_database_enabled && database == Database::MariaDB,
+        is_better_sqlite: is_database_enabled && database == Database::BetterSQLite,
+        is_libsql: is_database_enabled && database == Database::LibSQL,
+        is_mssql: is_database_enabled && database == Database::MsSQL,
+        is_in_memory_database: is_database_enabled && is_in_memory_database(&database),
 
         is_iam: false,
         is_billing: false,
@@ -317,7 +326,7 @@ pub(crate) fn service_manifest_data(
         framework: manifest_data.framework.clone(),
         compliance: manifest_data.compliance.clone(),
         is_s3_enabled: infrastructure.contains(&Infrastructure::S3),
-        is_database_enabled: true,
+        is_database_enabled,
 
         is_better_auth: false,
         is_stripe: false,
@@ -348,8 +357,10 @@ pub(crate) fn service_manifest_data(
             .iter()
             .any(|project_entry| project_entry.name == "iam" || project_entry.name == "billing"),
 
-        // Generate mappers if --mappers flag is set, or always for billing/IAM variants
-        with_mappers: with_mappers,
+        // Generate mappers if --mappers flag is set, or always for billing/IAM
+        // variants. Mappers convert to and from entities, so a service with no
+        // database has none.
+        with_mappers: with_mappers && is_database_enabled,
 
         iam_secret: None,
 
@@ -382,7 +393,9 @@ fn add_service_to_artifacts(
         manifest_data,
         variant,
         Some(ResourceInventory {
-            database: Some(manifest_data.database.to_owned()),
+            database: manifest_data
+                .is_database_enabled
+                .then(|| manifest_data.database.to_owned()),
             cache: None,
             queue: None,
             object_store: None,
@@ -473,6 +486,8 @@ pub(crate) fn generate_service_package_json(
         } else {
             None
         };
+    // A service created with `--database none` has no ORM, migrations or seed.
+    let db = manifest_data.is_database_enabled;
     let package_json_contents = ProjectPackageJson {
         name: Some(format!(
             "@{}/{}",
@@ -536,11 +551,11 @@ pub(crate) fn generate_service_package_json(
                 format: Some(project_format_script(&manifest_data.formatter.parse()?)),
                 lint: Some(project_lint_script(&manifest_data.linter.parse()?)),
                 lint_fix: Some(project_lint_fix_script(&manifest_data.linter.parse()?)),
-                migrate_create: Some(project_migrate_script("create")),
-                migrate_down: Some(project_migrate_script("down")),
-                migrate_init: Some(project_migrate_script("init")),
-                migrate_up: Some(project_migrate_script("up")),
-                seed: if !manifest_data.is_mongo {
+                migrate_create: db.then(|| project_migrate_script("create")),
+                migrate_down: db.then(|| project_migrate_script("down")),
+                migrate_init: db.then(|| project_migrate_script("init")),
+                migrate_up: db.then(|| project_migrate_script("up")),
+                seed: if db && !manifest_data.is_mongo {
                     Some(PROJECT_SEED_SCRIPT.to_string())
                 } else {
                     None
@@ -610,7 +625,13 @@ pub(crate) fn generate_service_package_json(
                 || manifest_data.is_ecommerce;
             ProjectDependencies {
                 app_name: manifest_data.app_name.to_string(),
-                databases: HashSet::from([manifest_data.database.parse()?]),
+                databases: manifest_data
+                    .database
+                    .parse::<Database>()
+                    .ok()
+                    .filter(|_| db)
+                    .into_iter()
+                    .collect(),
                 app_core: Some(APP_CORE_VERSION.to_string()),
                 app_monitoring: Some(APP_MONITORING_VERSION.to_string()),
                 app_client_sdk: None,
@@ -763,11 +784,11 @@ pub(crate) fn generate_service_package_json(
                 forklaunch_internal: Some(INTERNAL_VERSION.to_string()),
                 forklaunch_universal_sdk: Some(UNIVERSAL_SDK_VERSION.to_string()),
                 forklaunch_validator: Some(VALIDATOR_VERSION.to_string()),
-                mikro_orm_core: Some(MIKRO_ORM_CORE_VERSION.to_string()),
-                mikro_orm_migrations: Some(MIKRO_ORM_MIGRATIONS_VERSION.to_string()),
-                mikro_orm_database: Some(MIKRO_ORM_DATABASE_VERSION.to_string()),
+                mikro_orm_core: db.then(|| MIKRO_ORM_CORE_VERSION.to_string()),
+                mikro_orm_migrations: db.then(|| MIKRO_ORM_MIGRATIONS_VERSION.to_string()),
+                mikro_orm_database: db.then(|| MIKRO_ORM_DATABASE_VERSION.to_string()),
                 mikro_orm_reflection: None,
-                mikro_orm_seeder: Some(MIKRO_ORM_SEEDER_VERSION.to_string()),
+                mikro_orm_seeder: db.then(|| MIKRO_ORM_SEEDER_VERSION.to_string()),
                 opentelemetry_api: if manifest_data.is_better_auth {
                     Some(OPENTELEMETRY_API_VERSION.to_string())
                 } else {
@@ -861,7 +882,7 @@ pub(crate) fn generate_service_package_json(
                 } else {
                     None
                 },
-                mikro_orm_cli: Some(MIKRO_ORM_CLI_VERSION.to_string()),
+                mikro_orm_cli: db.then(|| MIKRO_ORM_CLI_VERSION.to_string()),
                 oxlint: if manifest_data.is_oxlint {
                     Some(OXLINT_VERSION.to_string())
                 } else {
@@ -889,7 +910,7 @@ pub(crate) fn generate_service_package_json(
                 additional_deps: indexmap::IndexMap::new(),
             }
         }),
-        mikro_orm: Some(ProjectMikroOrm {
+        mikro_orm: db.then(|| ProjectMikroOrm {
             manifest_paths: Some(
                 MIKRO_ORM_CONFIG_PATHS
                     .iter()
@@ -939,8 +960,11 @@ impl CliCommand for ServiceCommand {
                 Arg::new("database")
                     .short('d')
                     .long("database")
-                    .help("The database to use")
-                    .value_parser(Database::VARIANTS),
+                    .help(
+                        "The database to use, or `none` for a service that stores nothing \
+                         (a database is a separately billed resource)",
+                    )
+                    .value_parser(clap::builder::PossibleValuesParser::new(database_choices())),
             )
             .arg(
                 Arg::new("infrastructure")
@@ -1020,17 +1044,7 @@ impl CliCommand for ServiceCommand {
             },
         )?;
 
-        let database: Database = prompt_with_validation(
-            &mut line_editor,
-            &mut stdout,
-            "database",
-            matches,
-            "database type",
-            Some(&Database::VARIANTS),
-            |input| Database::VARIANTS.contains(&input),
-            |_| "Invalid database type. Please try again".to_string(),
-        )?
-        .parse()?;
+        let database = prompt_database(&mut line_editor, &mut stdout, matches)?;
 
         let infrastructure: Vec<Infrastructure> = if matches.ids().all(|id| id == "dryrun") {
             prompt_comma_separated_list(
@@ -1063,7 +1077,7 @@ impl CliCommand for ServiceCommand {
             &base_path,
             &service_name,
             &description,
-            &database,
+            database.as_ref(),
             &infrastructure,
             matches.get_flag("mappers"),
         );
@@ -1093,5 +1107,126 @@ impl CliCommand for ServiceCommand {
         }
 
         Ok(())
+    }
+}
+
+/// `--database none`: a service that stores nothing. No ORM, no migrations,
+/// no database declared, so a deploy provisions none.
+pub(crate) const NO_DATABASE: &str = "none";
+
+/// The `--database` choices for a new project: `none` first, then each
+/// database `variants` offers.
+pub(crate) fn database_choices_from<'a>(variants: &[&'a str]) -> Vec<&'a str> {
+    std::iter::once(NO_DATABASE)
+        .chain(variants.iter().copied())
+        .collect()
+}
+
+/// [`database_choices_from`] every database.
+pub(crate) fn database_choices() -> Vec<&'static str> {
+    database_choices_from(&Database::VARIANTS)
+}
+
+/// Parse a `--database` answer: `None` for `none`.
+pub(crate) fn parse_database_choice(answer: &str) -> Result<Option<Database>> {
+    if answer == NO_DATABASE {
+        return Ok(None);
+    }
+    Ok(Some(answer.parse()?))
+}
+
+/// What to say when `--database` is missing and nobody can be asked: there is
+/// no default, because a database is billed on its own.
+pub(crate) fn missing_database_error(choices: &[&str]) -> anyhow::Error {
+    anyhow::anyhow!(
+        "missing --database; choose one of: {}. Use `none` unless it stores data: a database \
+         is a separately billed resource",
+        choices.join(", ")
+    )
+}
+
+/// Ask which database a new project uses, from `choices` (`none` among
+/// them). No silent default: without a terminal, a missing `--database` is an
+/// error that lists the choices.
+pub(crate) fn prompt_database_from(
+    line_editor: &mut Editor<ArrayCompleter, DefaultHistory>,
+    stdout: &mut StandardStream,
+    matches: &ArgMatches,
+    choices: &[&str],
+) -> Result<Option<Database>> {
+    if matches.get_one::<String>("database").is_none() {
+        if !crate::core::interactive::is_interactive() {
+            return Err(missing_database_error(choices));
+        }
+        writeln!(
+            stdout,
+            "Pick `none` unless this stores data; a database is a separately billed resource."
+        )?;
+    }
+    let answer = prompt_with_validation(
+        line_editor,
+        stdout,
+        "database",
+        matches,
+        "database type",
+        Some(choices),
+        |input| choices.contains(&input),
+        |_| "Invalid database type. Please try again".to_string(),
+    )?;
+    parse_database_choice(&answer)
+}
+
+/// [`prompt_database_from`] every database.
+pub(crate) fn prompt_database(
+    line_editor: &mut Editor<ArrayCompleter, DefaultHistory>,
+    stdout: &mut StandardStream,
+    matches: &ArgMatches,
+) -> Result<Option<Database>> {
+    prompt_database_from(line_editor, stdout, matches, &database_choices())
+}
+
+#[cfg(test)]
+mod database_choice_tests {
+    use super::*;
+
+    #[test]
+    fn none_is_offered_first_and_parses_to_no_database() {
+        let choices = database_choices();
+        assert_eq!(choices[0], NO_DATABASE);
+        assert!(choices.contains(&"postgresql"));
+        assert!(parse_database_choice("none").unwrap().is_none());
+        assert_eq!(
+            parse_database_choice("postgresql").unwrap(),
+            Some(Database::PostgreSQL)
+        );
+    }
+
+    #[test]
+    fn a_missing_database_lists_every_choice_and_the_cost() {
+        let message = missing_database_error(&database_choices()).to_string();
+        assert!(
+            message.starts_with("missing --database; choose one of: none, "),
+            "{message}"
+        );
+        for choice in Database::VARIANTS {
+            assert!(message.contains(choice), "{choice} not listed: {message}");
+        }
+        assert!(message.contains("separately billed"), "{message}");
+    }
+
+    #[test]
+    fn init_service_requires_database_without_a_terminal() {
+        let matches = ServiceCommand::new()
+            .command()
+            .version("test")
+            .try_get_matches_from(["service", "notes", "-D", "Notes"])
+            .unwrap();
+        let mut editor = Editor::<ArrayCompleter, DefaultHistory>::new().unwrap();
+        let mut stdout = StandardStream::stdout(termcolor::ColorChoice::Never);
+        // Tests run without a terminal, so nobody can be asked.
+        let error = prompt_database(&mut editor, &mut stdout, &matches)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("missing --database"), "{error}");
     }
 }

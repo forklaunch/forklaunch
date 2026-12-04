@@ -61,6 +61,13 @@ struct CreateDeploymentRequest {
     #[serde(rename = "forceSingleAppDeploy")]
     #[serde(skip_serializing_if = "Option::is_none")]
     force_single_app_deploy: Option<bool>,
+    /// Accept that this first deploy builds the application dedicated
+    /// infrastructure. Sent only after the platform answered 428
+    /// `DEDICATED_INFRASTRUCTURE_ACK_REQUIRED` and the person said yes (or
+    /// passed `--yes`). The platform stores it for this environment and region.
+    #[serde(rename = "acknowledgeDedicated")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acknowledge_dedicated: Option<bool>,
 }
 
 /// What `--compute` accepts. `auto` is what the control plane assumes when
@@ -86,6 +93,16 @@ struct CreateDeploymentResponse {
     /// container may still need at start-up.
     #[serde(default)]
     remediation: Option<DeployRemediation>,
+    #[serde(default)]
+    metadata: Option<DeploymentResponseMetadata>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DeploymentResponseMetadata {
+    /// Set when this environment already runs somewhere other than the
+    /// application's recorded placement. The deploy still went ahead.
+    #[serde(rename = "placementWarning", default)]
+    placement_warning: Option<String>,
 }
 
 /// What it takes to get a deploy's containers booting, as the platform lists
@@ -395,8 +412,44 @@ struct ClusterSelectionRequired {
     #[serde(default)]
     code: Option<String>,
     message: String,
-    #[serde(rename = "clusterOptions")]
+    /// The command to run next, when there is one.
+    #[serde(default)]
+    remediation: Option<String>,
+    /// With `DEDICATED_INFRASTRUCTURE_ACK_REQUIRED`: what the deploy builds.
+    #[serde(default)]
+    plan: Option<DedicatedInfrastructurePlan>,
+    #[serde(rename = "clusterOptions", default)]
     cluster_options: Vec<ClusterOption>,
+}
+
+/// What a dedicated first deploy creates, with a starting estimate.
+#[derive(Debug, Deserialize)]
+struct DedicatedInfrastructurePlan {
+    summary: String,
+    #[serde(default)]
+    creates: Vec<String>,
+    #[serde(rename = "estimatedMonthlyUsd")]
+    estimated_monthly_usd: f64,
+    #[serde(rename = "estimateNote", default)]
+    estimate_note: String,
+}
+
+const DEDICATED_ACK_REQUIRED: &str = "DEDICATED_INFRASTRUCTURE_ACK_REQUIRED";
+
+/// The plan, as printed before asking. The estimate is labelled as one.
+fn render_dedicated_plan(plan: &DedicatedInfrastructurePlan) -> Vec<String> {
+    let mut lines = vec![plan.summary.clone(), "This deploy creates:".to_string()];
+    for item in &plan.creates {
+        lines.push(format!("  • {}", item));
+    }
+    lines.push(format!(
+        "Estimated cost: about ${:.0}/month (estimate)",
+        plan.estimated_monthly_usd
+    ));
+    if !plan.estimate_note.is_empty() {
+        lines.push(plan.estimate_note.clone());
+    }
+    lines
 }
 
 #[derive(Debug, Deserialize)]
@@ -512,7 +565,9 @@ fn describe_error_body(body: &str) -> String {
 /// older platforms send decides.
 fn rejected_cluster_choice(code: Option<&str>, message: &str) -> bool {
     match code {
-        Some("CLUSTER_UNAVAILABLE" | "UNKNOWN_CLUSTER_TYPE") => true,
+        Some(
+            "CLUSTER_UNAVAILABLE" | "UNKNOWN_CLUSTER_TYPE" | "PLATFORM_SHARED_POOL_UNAVAILABLE",
+        ) => true,
         Some("CLUSTER_SELECTION_REQUIRED") => false,
         _ => message.starts_with("cluster_unavailable"),
     }
@@ -1080,6 +1135,13 @@ impl CliCommand for CreateCommand {
                     .help("NODE_ENV for this deployment (production or development). Asked on the first deploy to an environment that has none; without a terminal it defaults to production"),
             )
             .arg(
+                Arg::new("yes")
+                    .long("yes")
+                    .short('y')
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Accept building dedicated infrastructure (its own cluster, load balancer and monitoring) if this first deploy needs it, without asking. Needed without a terminal"),
+            )
+            .arg(
                 Arg::new("force")
                     .long("force")
                     .action(clap::ArgAction::SetTrue)
@@ -1301,7 +1363,9 @@ impl CliCommand for CreateCommand {
             cluster_type: matches.get_one::<String>("cluster-type").cloned(),
             compute: matches.get_one::<String>("compute").cloned(),
             force_single_app_deploy: if force { Some(true) } else { None },
+            acknowledge_dedicated: None,
         };
+        let assume_yes = matches.get_flag("yes");
 
         if dry_run {
             log_header!(
@@ -1629,6 +1693,13 @@ impl CliCommand for CreateCommand {
 
                 log_ok!(stdout, "Triggered deployment: {}", dashboard_url);
                 log_info!(stdout, "Ctrl+C will not cancel the deployment");
+                if let Some(warning) = deployment
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.placement_warning.as_deref())
+                {
+                    log_warn!(stdout, "{}", warning);
+                }
 
                 if let Some(remediation) = deployment
                     .remediation
@@ -1697,6 +1768,60 @@ impl CliCommand for CreateCommand {
                             .unwrap_or_default()
                     );
                 }
+                // Dedicated infrastructure needs a yes before it is built.
+                if selection_required.code.as_deref() == Some(DEDICATED_ACK_REQUIRED) {
+                    if request_body.acknowledge_dedicated == Some(true) {
+                        bail!(
+                            "The platform still asks to acknowledge dedicated infrastructure: {}",
+                            selection_required.message
+                        );
+                    }
+                    writeln!(stdout)?;
+                    log_header!(
+                        stdout,
+                        Color::Yellow,
+                        "This first deploy builds dedicated infrastructure"
+                    );
+                    writeln!(stdout)?;
+                    if let Some(plan) = &selection_required.plan {
+                        for line in render_dedicated_plan(plan) {
+                            writeln!(stdout, "  {}", line)?;
+                        }
+                    } else {
+                        writeln!(stdout, "  {}", selection_required.message)?;
+                    }
+                    writeln!(stdout)?;
+                    let accepted = if assume_yes {
+                        log_info!(stdout, "--yes: accepting dedicated infrastructure");
+                        true
+                    } else if stdin_is_terminal() && !auth_mode.is_hmac() {
+                        Confirm::with_theme(&ColorfulTheme::default())
+                            .with_prompt(format!(
+                                "Build dedicated infrastructure for {} ({})?",
+                                environment, region
+                            ))
+                            .default(false)
+                            .interact()?
+                    } else {
+                        bail!(
+                            "{} Re-run with --yes to accept.{}",
+                            selection_required
+                                .remediation
+                                .as_deref()
+                                .unwrap_or(&selection_required.message),
+                            code_suffix(selection_required.code.as_deref())
+                        );
+                    };
+                    if !accepted {
+                        bail!(
+                            "Not deployed: nothing was built. {}",
+                            selection_required.remediation.as_deref().unwrap_or("")
+                        );
+                    }
+                    request_body.acknowledge_dedicated = Some(true);
+                    continue;
+                }
+
                 let rejected_choice = rejected_cluster_choice(
                     selection_required.code.as_deref(),
                     &selection_required.message,
@@ -2216,6 +2341,7 @@ mod compute_choice_tests {
             cluster_type: None,
             compute: compute.map(str::to_string),
             force_single_app_deploy: None,
+            acknowledge_dedicated: None,
         })
         .unwrap()
     }
@@ -2892,5 +3018,111 @@ mod refusal_code_tests {
             describe_error_body(r#"{"message":"nope","details":[]}"#),
             r#"{"message":"nope","details":[]}"#
         );
+    }
+
+    #[test]
+    fn a_dedicated_acknowledgement_refusal_parses_with_its_plan() {
+        let body = r#"{
+            "code": "DEDICATED_INFRASTRUCTURE_ACK_REQUIRED",
+            "message": "DEDICATED_INFRASTRUCTURE_ACK_REQUIRED: First deploy ...",
+            "remediation": "To accept it, run `forklaunch app hosting --acknowledge-dedicated --environment production --region us-east-2`",
+            "plan": {
+                "summary": "This first deploy builds infrastructure used only by this application, starting at about $148/month (estimate).",
+                "creates": ["its own ECS cluster and load balancer"],
+                "estimatedMonthlyUsd": 148,
+                "costBreakdown": [],
+                "estimateNote": "Estimate only: starting price without storage, traffic or logs."
+            },
+            "clusterOptions": []
+        }"#;
+        let parsed: ClusterSelectionRequired = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed.code.as_deref(), Some(DEDICATED_ACK_REQUIRED));
+        assert!(
+            parsed
+                .remediation
+                .unwrap()
+                .contains("--acknowledge-dedicated")
+        );
+        let lines = render_dedicated_plan(parsed.plan.as_ref().unwrap());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "Estimated cost: about $148/month (estimate)")
+        );
+        assert!(lines.iter().any(|l| l.contains("load balancer")));
+        assert!(lines.iter().any(|l| l.starts_with("Estimate only")));
+    }
+
+    #[test]
+    fn an_older_placement_refusal_without_options_still_parses() {
+        let parsed: ClusterSelectionRequired =
+            serde_json::from_str(r#"{"code":"CLUSTER_SELECTION_REQUIRED","message":"m"}"#).unwrap();
+        assert!(parsed.cluster_options.is_empty());
+        assert!(parsed.plan.is_none());
+    }
+
+    #[test]
+    fn a_switched_off_platform_pool_is_a_refused_choice() {
+        assert!(rejected_cluster_choice(
+            Some("PLATFORM_SHARED_POOL_UNAVAILABLE"),
+            "cluster_unavailable: PLATFORM_SHARED_POOL_UNAVAILABLE: ..."
+        ));
+    }
+
+    #[test]
+    fn the_acknowledgement_is_sent_only_once_given() {
+        let body = |ack: Option<bool>| {
+            serde_json::to_value(CreateDeploymentRequest {
+                application_id: "app-1".to_string(),
+                release_version: "1.0.0".to_string(),
+                environment: "production".to_string(),
+                region: "us-west-2".to_string(),
+                distribution_config: None,
+                force_refresh: None,
+                cluster_type: None,
+                compute: None,
+                force_single_app_deploy: None,
+                acknowledge_dedicated: ack,
+            })
+            .unwrap()
+        };
+        assert!(body(None).get("acknowledgeDedicated").is_none());
+        assert_eq!(
+            body(Some(true))["acknowledgeDedicated"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn yes_is_a_flag() {
+        let matches = CreateCommand::new()
+            .command()
+            .version("0.0.0-test")
+            .try_get_matches_from([
+                "create",
+                "--release",
+                "1.0.0",
+                "--environment",
+                "production",
+                "--region",
+                "us-west-2",
+                "--yes",
+            ])
+            .unwrap();
+        assert!(matches.get_flag("yes"));
+    }
+
+    #[test]
+    fn a_grandfathered_placement_warning_is_read_from_the_response() {
+        let deployment: CreateDeploymentResponse = serde_json::from_str(
+            r#"{"id":"d-1","metadata":{"dispatchProtocol":1,"placementWarning":"recorded platform-shared, runs dedicated"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            deployment.metadata.unwrap().placement_warning.as_deref(),
+            Some("recorded platform-shared, runs dedicated")
+        );
+        let older: CreateDeploymentResponse = serde_json::from_str(r#"{"id":"d-1"}"#).unwrap();
+        assert!(older.metadata.is_none());
     }
 }
