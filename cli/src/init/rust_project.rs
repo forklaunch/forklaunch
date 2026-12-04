@@ -3618,8 +3618,15 @@ fn edit_cargo_members(root: &Path, update: impl FnOnce(&mut toml_edit::Array)) -
 
 /// The features that `fips` forwards to, in the order they are tried: the
 /// first ForkLaunch dependency a crate declares carries FIPS to every
-/// ForkLaunch crate it unifies with.
-const FIPS_FORWARDS: [&str; 2] = ["forklaunch-core", "forklaunch-axum"];
+/// ForkLaunch crate it unifies with. forklaunch-axum comes first: it is never
+/// a build-dependency, while a `forklaunch-core/fips` entry also reaches a
+/// build script's forklaunch-core and puts the host graph (sqlx's proc
+/// macros) on the FIPS library, a shared library on macOS that rustc cannot
+/// load proc macros against.
+const FIPS_FORWARDS: [&str; 2] = ["forklaunch-axum", "forklaunch-core"];
+
+/// The forward generated before forklaunch-axum was preferred.
+const LEGACY_FIPS_FORWARD: &str = "forklaunch-core/fips";
 
 /// Give every workspace member that depends on ForkLaunch a `fips` feature,
 /// as generated crates now have, so `cargo build --features fips` (the
@@ -3660,7 +3667,31 @@ pub(crate) fn ensure_fips_features(root: &Path) -> Result<Vec<String>> {
         }) else {
             continue;
         };
-        if cargo.get("features").and_then(|f| f.get("fips")).is_some() {
+        if let Some(existing) = cargo
+            .get("features")
+            .and_then(|features| features.get("fips"))
+        {
+            // The forward earlier releases generated moves to forklaunch-axum
+            // when the crate has it; anything else is the user's.
+            let legacy = existing.as_array().is_some_and(|forwards| {
+                forwards.len() == 1
+                    && forwards.get(0).and_then(toml_edit::Value::as_str)
+                        == Some(LEGACY_FIPS_FORWARD)
+            });
+            if !legacy || forward == "forklaunch-core" {
+                continue;
+            }
+            let mut forwards = toml_edit::Array::new();
+            forwards.push(format!("{forward}/fips"));
+            if let Some(item) = cargo["features"].get_mut("fips")
+                && let Some(value) = item.as_value_mut()
+            {
+                let decor = value.decor().clone();
+                *value = toml_edit::Value::Array(forwards);
+                *value.decor_mut() = decor;
+            }
+            write(&path, cargo.to_string())?;
+            changed.push(member.to_owned());
             continue;
         }
         let line = format!("fips = [\"{forward}/fips\"]\n");
@@ -5478,6 +5509,78 @@ mod dockerfile_template_tests {
         );
         // Idempotent.
         assert!(ensure_fips_features(r).unwrap().is_empty());
+    }
+
+    /// A crate with forklaunch-axum forwards `fips` through it, never through
+    /// forklaunch-core, which a build script also depends on (on macOS the
+    /// FIPS library is shared and the build script's proc macros cannot load
+    /// against it). The forward earlier releases generated moves to axum; a
+    /// user's own `fips` stays.
+    #[test]
+    fn sync_forwards_fips_through_axum_and_moves_the_legacy_forward() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        write(
+            r.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"src/new\", \"src/old\", \"src/own\", \"src/lib\"]\n",
+        )
+        .unwrap();
+        let deps = "[dependencies]\nforklaunch-axum = { path = \"x\" }\nforklaunch-core = { path = \"y\" }\n\n[build-dependencies]\nforklaunch-core = { path = \"y\", features = [\"build\"] }\n";
+        for (dir, features) in [
+            ("new", ""),
+            (
+                "old",
+                "[features]\n# FIPS\nfips = [\"forklaunch-core/fips\"]\n\n",
+            ),
+            (
+                "own",
+                "[features]\nfips = [\"forklaunch-core/fips\", \"mine\"]\n\n",
+            ),
+        ] {
+            create_dir_all(r.join("src").join(dir)).unwrap();
+            write(
+                r.join("src").join(dir).join("Cargo.toml"),
+                format!("[package]\nname = \"{dir}\"\n\n{features}{deps}"),
+            )
+            .unwrap();
+        }
+        // forklaunch-core only, no build script: core is the only forward.
+        create_dir_all(r.join("src/lib")).unwrap();
+        let lib = "[package]\nname = \"lib\"\n\n[features]\nfips = [\"forklaunch-core/fips\"]\n\n[dependencies]\nforklaunch-core = { path = \"y\" }\n";
+        write(r.join("src/lib/Cargo.toml"), lib).unwrap();
+        assert_eq!(
+            ensure_fips_features(r).unwrap(),
+            vec!["src/new".to_owned(), "src/old".to_owned()]
+        );
+        let read = |dir: &str| read_to_string(r.join("src").join(dir).join("Cargo.toml")).unwrap();
+        for dir in ["new", "old"] {
+            let manifest: toml::Value = toml::from_str(&read(dir)).unwrap();
+            assert_eq!(
+                manifest["features"]["fips"].as_array().unwrap(),
+                &vec![toml::Value::from("forklaunch-axum/fips")],
+                "{dir}"
+            );
+        }
+        assert!(read("old").contains("# FIPS\nfips = [\"forklaunch-axum/fips\"]"));
+        assert!(read("own").contains("fips = [\"forklaunch-core/fips\", \"mine\"]"));
+        assert_eq!(read("lib"), lib);
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        // Generated crates forward through forklaunch-axum.
+        for kind in ["project", "billing", "cac", "ecommerce", "iam"] {
+            let template = crate::core::rendered_template::TEMPLATES_DIR
+                .get_file(format!("rust/{kind}/Cargo.toml.template"))
+                .unwrap()
+                .contents_utf8()
+                .unwrap();
+            assert!(
+                template.contains("fips = [\"forklaunch-axum/fips\"]"),
+                "{kind}"
+            );
+            assert!(
+                !template.contains("fips = [\"forklaunch-core/fips\""),
+                "{kind}"
+            );
+        }
     }
 
     /// Generated contracts, SDK and event crates are regenerated from their
