@@ -1065,7 +1065,12 @@ mod tests {
                 .unwrap()
                 .contains(&"auth".into())
         );
-        assert_eq!(new["features"]["fips"].as_array().unwrap().len(), 2);
+        // Through iam-base only: a forklaunch-core/fips entry would also reach
+        // the forklaunch-core build-dependency (see iam_auth_upgrade).
+        assert_eq!(
+            new["features"]["fips"].as_array().unwrap(),
+            &vec![toml::Value::from("forklaunch-iam-base/fips")]
+        );
         assert!(new["features"].get("conformance-hooks").is_some());
         assert!(
             new["dependencies"]["forklaunch-iam-base"]["features"]
@@ -1075,7 +1080,9 @@ mod tests {
         );
         let (old, new) = (before("registrations.rs"), after("registrations.rs"));
         assert!(
-            !old.contains("AuthConfig") && !old.contains("{{") && old.contains("iam.with_jwks(jwks)")
+            !old.contains("AuthConfig")
+                && !old.contains("{{")
+                && old.contains("iam.with_jwks(jwks)")
         );
         assert!(old.contains("Ok(AppState { config, pool, iam, browser })\n}\n"));
         assert!(new.contains("auth::{Auth, AuthConfig}") && !new.contains("with_jwks"));

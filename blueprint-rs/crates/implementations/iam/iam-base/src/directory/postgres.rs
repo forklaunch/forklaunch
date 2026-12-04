@@ -13,9 +13,13 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::Arc;
 
+mod adoption;
 mod authorization;
 mod identities;
+mod unified;
+pub use adoption::AdoptionReport;
 pub use authorization::DirectoryAuthorization;
+pub use unified::AUTH_NAMESPACE;
 
 const SENSITIVE: &[&str] = &[
     "email",
@@ -129,6 +133,13 @@ pub struct PostgresDirectoryTransaction<'a> {
     tx: Transaction<'a, Postgres>,
     write: bool,
     audit: AuditContext,
+    /// Users and organizations are the auth service's rows (`unified.rs`).
+    unified: bool,
+}
+impl PostgresDirectoryTransaction<'_> {
+    fn shared(&self, kind: DirectoryKind) -> bool {
+        self.unified && matches!(kind, DirectoryKind::User | DirectoryKind::Organization)
+    }
 }
 impl DirectoryStore for PostgresDirectoryStore {
     type Transaction<'a> = PostgresDirectoryTransaction<'a>;
@@ -148,12 +159,16 @@ impl DirectoryStore for PostgresDirectoryStore {
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
-        Ok(PostgresDirectoryTransaction {
+        let mut transaction = PostgresDirectoryTransaction {
             store: self,
             tx,
             write,
             audit: self.audit.clone(),
-        })
+            unified: false,
+        };
+        // Decided under the directory lock, which adoption also takes.
+        transaction.unified = transaction.adopted().await?;
+        Ok(transaction)
     }
 }
 impl PostgresDirectoryTransaction<'_> {
@@ -206,6 +221,13 @@ impl PostgresDirectoryTransaction<'_> {
 }
 impl DirectoryTransaction for PostgresDirectoryTransaction<'_> {
     async fn get(&mut self, kind: DirectoryKind, id: &str) -> BlueprintResult<Option<Value>> {
+        if self.shared(kind) {
+            let row = self.unified_get(kind, id).await?;
+            if row.is_some() {
+                self.audit(kind, id, "read").await?;
+            }
+            return Ok(row);
+        }
         let row: Option<Value> = sqlx::query_scalar(
             "SELECT data FROM fl_iam_directory WHERE tenant_id=$1 AND kind=$2 AND id=$3",
         )
@@ -232,6 +254,17 @@ impl DirectoryTransaction for PostgresDirectoryTransaction<'_> {
         if ids.is_some_and(|ids| ids.len() > 4096) {
             return Err(invalid());
         }
+        if self.shared(kind) {
+            let rows = self.unified_list(kind, ids, organization).await?;
+            if rows.len() > 4096 {
+                return Err(super::scan_limit_error());
+            }
+            for row in &rows {
+                let id = record_id(row)?.to_owned();
+                self.audit(kind, &id, "read").await?;
+            }
+            return Ok(rows);
+        }
         let rows: Vec<(String,Value)> = sqlx::query_as("SELECT id,data FROM fl_iam_directory WHERE tenant_id=$1 AND kind=$2 AND ($3::text[] IS NULL OR id=ANY($3)) AND ($4::text IS NULL OR data->>'organization'=$4) ORDER BY sequence LIMIT 4097").bind(self.store.tenant.id()).bind(kind.as_str()).bind(ids).bind(organization).fetch_all(&mut *self.tx).await.map_err(db_error)?;
         if rows.len() > 4096 {
             return Err(super::scan_limit_error());
@@ -246,6 +279,10 @@ impl DirectoryTransaction for PostgresDirectoryTransaction<'_> {
     async fn insert(&mut self, kind: DirectoryKind, row: Value) -> BlueprintResult<()> {
         self.require_write()?;
         let id = record_id(&row)?.to_owned();
+        if self.shared(kind) {
+            self.unified_insert(kind, &row).await?;
+            return self.audit(kind, &id, "create").await;
+        }
         let encoded = self.store.encode(kind, row.clone())?;
         sqlx::query("INSERT INTO fl_iam_directory(tenant_id,kind,id,data) VALUES($1,$2,$3,$4)")
             .bind(self.store.tenant.id())
@@ -261,6 +298,10 @@ impl DirectoryTransaction for PostgresDirectoryTransaction<'_> {
     async fn replace(&mut self, kind: DirectoryKind, row: Value) -> BlueprintResult<()> {
         self.require_write()?;
         let id = record_id(&row)?.to_owned();
+        if self.shared(kind) {
+            self.unified_replace(kind, &row).await?;
+            return self.audit(kind, &id, "update").await;
+        }
         let encoded = self.store.encode(kind, row.clone())?;
         let affected = sqlx::query(
             "UPDATE fl_iam_directory SET data=$4 WHERE tenant_id=$1 AND kind=$2 AND id=$3",
@@ -281,6 +322,20 @@ impl DirectoryTransaction for PostgresDirectoryTransaction<'_> {
     }
     async fn delete(&mut self, kind: DirectoryKind, id: &str) -> BlueprintResult<()> {
         self.require_write()?;
+        if kind == DirectoryKind::User {
+            self.refuse_linked_user(id).await?;
+        }
+        if self.shared(kind) {
+            let (deleted, changed) = self.unified_delete(kind, id).await?;
+            if !deleted {
+                return Ok(());
+            }
+            for user in changed {
+                self.audit(DirectoryKind::User, &user, "relationship_delete")
+                    .await?;
+            }
+            return self.audit(kind, id, "delete").await;
+        }
         let affected =
             sqlx::query("DELETE FROM fl_iam_directory WHERE tenant_id=$1 AND kind=$2 AND id=$3")
                 .bind(self.store.tenant.id())
@@ -315,6 +370,12 @@ impl DirectoryTransaction for PostgresDirectoryTransaction<'_> {
                 .map_err(db_error)?;
             for id in changed {
                 self.audit(family, &id, "relationship_delete").await?;
+            }
+        }
+        if self.unified && kind == DirectoryKind::Role {
+            for user in self.unified_remove_role(id).await? {
+                self.audit(DirectoryKind::User, &user, "relationship_delete")
+                    .await?;
             }
         }
         self.audit(kind, id, "delete").await

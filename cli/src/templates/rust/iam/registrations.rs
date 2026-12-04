@@ -65,6 +65,22 @@ pub async fn register(config: ServiceConfig) -> Result<AppState> {
 {{#auth}}    let mut auth_config = AuthConfig::from_env()?;
     auth_config.extra_jwks = legacy_jwks;
     let auth = Auth::new(pool.clone(), encryptor.clone(), auth_config).await?;
+    // Once: directory users and organizations become the /api/auth users and
+    // organizations (directory roles become memberships); afterwards both APIs
+    // read and write the same rows.
+    if let Some(report) = auth.adopt_directory(&tenant).await? {
+        println!(
+            "{} adopted the directory into /api/auth: {} users ({} with passwords), {} organizations, {} memberships",
+            crate::SERVICE_NAME,
+            report.users,
+            report.credentials,
+            report.organizations,
+            report.members
+        );
+        for note in &report.notes {
+            println!("{}: {note}", crate::SERVICE_NAME);
+        }
+    }
 {{/auth}}{{^auth}}    let encryptor = Arc::new(FieldEncryptor::from_env()?);
 {{/auth}}    let browser = match &config.browser_origin {
         Some(origin) => Some(browser(&config, origin, &pool, &tenant, &sessions, &encryptor).await?),
