@@ -1,0 +1,35 @@
+id = "0d3a3f0d-7c11-4f0b-9d0e-5f0c5a547a0f"
+cli_version = "1.37.0"
+app_name = "demo"
+modules_path = "src/modules"
+app_description = "Two services on one Postgres"
+linter = "oxlint"
+formatter = "prettier"
+validator = "zod"
+http_framework = "express"
+runtime = "node"
+test_framework = "vitest"
+author = "ForkLaunch"
+license = "none"
+
+[[projects]]
+type = "Service"
+name = "notes"
+description = "Answers questions; stores nothing"
+routers = ["notes"]
+
+[projects.resources]
+database = "postgresql"
+capabilities = ["models"]
+
+[[projects]]
+type = "Service"
+name = "ledger"
+description = "Keeps records"
+routers = ["ledger"]
+
+[projects.resources]
+database = "postgresql"
+
+[project_peer_topology]
+demo = ["notes", "ledger"]

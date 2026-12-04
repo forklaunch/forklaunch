@@ -36,6 +36,23 @@ struct DeploymentSummary {
     completed_at: Option<String>,
     #[serde(default)]
     error_message: Option<String>,
+    // Progress fields GET /deployments/:id returns on newer platforms
+    // (forklaunch-platform#1943); all optional, shown when present.
+    /// What the deploy is doing now, in words.
+    #[serde(default)]
+    current_step: Option<String>,
+    #[serde(default)]
+    progress_percent: Option<f64>,
+    /// When the deploy last wrote a log line: a stalled deploy shows here.
+    #[serde(default)]
+    last_log_at: Option<String>,
+    #[serde(default)]
+    stalled: Option<bool>,
+    #[serde(default)]
+    quiet_for_seconds: Option<u64>,
+    /// The application's main public address.
+    #[serde(default)]
+    primary_url: Option<String>,
     #[serde(default)]
     metadata: Option<serde_json::Value>,
 }
@@ -401,6 +418,12 @@ impl CliCommand for InfoCommand {
             "Show deployment status (latest per environment/region, or one by id)",
         )
         .arg(
+            Arg::new("deployment_id")
+                .index(1)
+                .conflicts_with("deployment")
+                .help("Deployment id to show (same as --deployment)"),
+        )
+        .arg(
             Arg::new("deployment")
                 .long("deployment")
                 .short('d')
@@ -443,7 +466,10 @@ impl CliCommand for InfoCommand {
 
         // When an explicit deployment id is given, fetch it directly by id so we
         // never miss deployments that fall outside a capped list page.
-        let owned: Vec<DeploymentSummary> = match matches.get_one::<String>("deployment") {
+        let owned: Vec<DeploymentSummary> = match matches
+            .get_one::<String>("deployment")
+            .or_else(|| matches.get_one::<String>("deployment_id"))
+        {
             Some(id) => {
                 let url = format!("{}/deployments/{}", get_platform_management_api_url(), id);
                 let response =
@@ -529,6 +555,11 @@ impl CliCommand for InfoCommand {
                         "startedAt": deployment.started_at,
                         "completedAt": deployment.completed_at,
                         "errorMessage": deployment.error_message,
+                        "currentStep": deployment.current_step,
+                        "progressPercent": deployment.progress_percent,
+                        "lastLogAt": deployment.last_log_at,
+                        "stalled": deployment.stalled,
+                        "primaryUrl": deployment.primary_url,
                         "blocked": blocked,
                         "remediation": remediation,
                         "websiteClaim": website_claim,
@@ -546,7 +577,10 @@ impl CliCommand for InfoCommand {
         for deployment in &owned {
             writeln!(stdout)?;
             print_field(&mut stdout, "Id:", &deployment.id)?;
-            print_field(&mut stdout, "Status:", &deployment.status)?;
+            print_field(&mut stdout, "Status:", &display_status(deployment))?;
+            print_field(&mut stdout, "Step:", &step_line(deployment))?;
+            print_field(&mut stdout, "Last log:", &last_log_line(deployment))?;
+            print_field(&mut stdout, "URL:", &deployment.primary_url)?;
             print_field(&mut stdout, "Env:", &deployment.environment)?;
             print_field(&mut stdout, "Region:", &deployment.region)?;
             print_field(&mut stdout, "Release:", &deployment.release_version)?;
@@ -569,10 +603,98 @@ impl CliCommand for InfoCommand {
     }
 }
 
+/// A deploy another one replaced failed only in the platform's books; it
+/// reads as `superseded`.
+fn display_status(deployment: &DeploymentSummary) -> Option<String> {
+    if deployment
+        .error_message
+        .as_deref()
+        .is_some_and(|message| message.starts_with("Superseded by"))
+    {
+        return Some("superseded".to_string());
+    }
+    deployment.status.clone()
+}
+
+fn step_line(deployment: &DeploymentSummary) -> Option<String> {
+    let step = deployment.current_step.clone()?;
+    Some(match deployment.progress_percent {
+        Some(percent) => format!("{step} ({percent:.0}%)"),
+        None => step,
+    })
+}
+
+fn last_log_line(deployment: &DeploymentSummary) -> Option<String> {
+    let at = deployment.last_log_at.clone()?;
+    Some(match (deployment.stalled, deployment.quiet_for_seconds) {
+        (Some(true), Some(quiet)) => format!("{at} (stalled: quiet for {quiet}s)"),
+        (Some(true), None) => format!("{at} (stalled)"),
+        _ => at,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_deployment_id_can_be_given_positionally_or_by_flag() {
+        let command = || InfoCommand.command().version("test");
+        let positional = command().try_get_matches_from(["info", "dep-1"]).unwrap();
+        assert_eq!(
+            positional.get_one::<String>("deployment_id").unwrap(),
+            "dep-1"
+        );
+        let flag = command()
+            .try_get_matches_from(["info", "--deployment", "dep-2"])
+            .unwrap();
+        assert_eq!(flag.get_one::<String>("deployment").unwrap(), "dep-2");
+        assert!(
+            command()
+                .try_get_matches_from(["info", "dep-1", "--deployment", "dep-2"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn progress_fields_are_read_when_the_platform_sends_them() {
+        let deployment: DeploymentSummary = serde_json::from_value(json!({
+            "id": "dep-1",
+            "currentStep": "creating the load balancer",
+            "progressPercent": 42.0,
+            "lastLogAt": "2026-12-04T17:40:00Z",
+            "stalled": true,
+            "quietForSeconds": 900,
+            "primaryUrl": "https://demo.example.com"
+        }))
+        .unwrap();
+        assert_eq!(
+            step_line(&deployment).unwrap(),
+            "creating the load balancer (42%)"
+        );
+        assert_eq!(
+            last_log_line(&deployment).unwrap(),
+            "2026-12-04T17:40:00Z (stalled: quiet for 900s)"
+        );
+        assert_eq!(
+            deployment.primary_url.as_deref(),
+            Some("https://demo.example.com")
+        );
+        let older: DeploymentSummary = serde_json::from_value(json!({ "id": "dep-1" })).unwrap();
+        assert!(step_line(&older).is_none() && last_log_line(&older).is_none());
+    }
+
+    #[test]
+    fn a_superseded_deploy_reads_as_superseded() {
+        let deployment: DeploymentSummary = serde_json::from_value(json!({
+            "id": "dep-1",
+            "status": "failed",
+            "errorMessage": "Superseded by dep-2"
+        }))
+        .unwrap();
+        assert_eq!(display_status(&deployment).as_deref(), Some("superseded"));
+    }
 
     /// The exact message behind a real production "Deploy failed" notification.
     /// The email's only call to action is a dashboard button, so this string is
