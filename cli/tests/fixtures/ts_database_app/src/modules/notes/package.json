@@ -1,0 +1,80 @@
+{
+  "name": "@demo/ask",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Notes service (test fixture)",
+  "keywords": [],
+  "license": "none",
+  "author": "Forklaunch",
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "rm -rf dist lib pnpm.lock.yaml tsconfig.tsbuildinfo node_modules",
+    "dev": "pnpm migrate:up && pnpm tsx watch server.ts",
+    "dev:local": "DOTENV_FILE_PATH=.env.local pnpm migrate:up && DOTENV_FILE_PATH=.env.local pnpm tsx watch server.ts",
+    "docs": "typedoc --out docs *",
+    "format": "prettier --ignore-path=.prettierignore --config .prettierrc '**/*.{ts,tsx,json}' --write",
+    "lint": "oxlint --config .oxlint.config.json",
+    "lint:fix": "oxlint --fix --config .oxlint.config.json",
+    "migrate:create": "[ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local; NODE_OPTIONS='--import=tsx' mikro-orm migration:create",
+    "migrate:down": "[ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local; NODE_OPTIONS='--import=tsx' mikro-orm migration:down",
+    "migrate:init": "if ! ls migrations*/Migration* >/dev/null 2>&1 && ls persistence/entities/*.entity.ts >/dev/null 2>&1; then [ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local; NODE_OPTIONS='--import=tsx' mikro-orm migration:create --initial; fi",
+    "migrate:up": "if ls migrations*/Migration* >/dev/null 2>&1; then [ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local; NODE_OPTIONS='--import=tsx' mikro-orm migration:up; fi",
+    "seed": "if ls persistence/entities/*.entity.ts >/dev/null 2>&1; then [ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local; NODE_OPTIONS='--import=tsx' mikro-orm seeder:run; fi",
+    "start": "if [ -f .env.prod ]; then export DOTENV_FILE_PATH=.env.prod; fi && pnpm migrate:up && node --import=tsx dist/server.js",
+    "start:server": "if [ -f .env.prod ]; then export DOTENV_FILE_PATH=.env.prod; fi && pnpm migrate:up && node --import=tsx dist/server.js",
+    "test": "pnpm vitest --passWithNoTests",
+    "retention:enforce": "pnpm tsx scripts/enforce-retention.ts",
+    "start:production:server": "node --enable-source-maps production/server.mjs",
+    "start:production:retention": "node --enable-source-maps production/retention.mjs",
+    "migrate:production": "node --enable-source-maps production/migrate.mjs"
+  },
+  "dependencies": {
+    "@demo/core": "workspace:*",
+    "@demo/monitoring": "workspace:*",
+    "@forklaunch/common": "~2.0.0",
+    "@forklaunch/core": "~4.6.0",
+    "@forklaunch/express": "~2.2.3",
+    "@forklaunch/internal": "~1.2.38",
+    "@forklaunch/universal-sdk": "~1.4.2",
+    "@forklaunch/validator": "~1.3.1",
+    "@mikro-orm/core": "7.2.13",
+    "@mikro-orm/migrations": "7.2.13",
+    "@mikro-orm/postgresql": "7.2.13",
+    "@mikro-orm/seeder": "7.2.13",
+    "@types/express": "^5.0.6",
+    "@types/express-serve-static-core": "^5.1.3",
+    "@types/qs": "^6.15.1",
+    "ajv": "^8.20.0",
+    "dotenv": "^18.0.10",
+    "uuid": "^14.0.3",
+    "zod": "^4.6.7",
+    "pino": "^10.4.0",
+    "ioredis": "^6.1.1"
+  },
+  "devDependencies": {
+    "@forklaunch/testing": "~1.3.2",
+    "@mikro-orm/cli": "7.2.13",
+    "@types/jest": "^30.0.0",
+    "@types/uuid": "^11.0.0",
+    "oxlint": "^1.89.0",
+    "oxlint-tsgolint": "^7.0.2004",
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "typedoc": "^0.28.20",
+    "typescript-eslint": "^8.74.0"
+  },
+  "mikro-orm": {
+    "manifest_paths": [
+      "./mikro-orm.config.ts",
+      "./dist/mikro-orm.config.js"
+    ]
+  },
+  "dependenciesMeta": {
+    "@demo/core": {
+      "injected": false
+    },
+    "@demo/monitoring": {
+      "injected": false
+    }
+  }
+}
