@@ -40,17 +40,26 @@ async function cmdPull(shopUrl: string) {
   const slug = shopSlug(shopUrl);
   // Shopify returns the full catalog; page 2+ comes back empty for small shops.
   const all: any[] = [];
-  for (let page = 1; page <= 20; page++) {
+  const MAX_PAGES = 20;
+  let reachedEnd = false;
+  for (let page = 1; page <= MAX_PAGES; page++) {
     const url = `${base}/products.json?limit=250&page=${page}`;
     const res = await fetch(url, { headers: { 'user-agent': 'forklaunch-migrate/0.1' } });
     if (!res.ok) throw new Error(`pull failed: ${res.status} ${res.statusText} for ${url}`);
     const body = (await res.json()) as any;
     const products = body.products ?? [];
-    if (products.length === 0) break;
+    if (products.length === 0) { reachedEnd = true; break; }
     all.push(...products);
-    if (products.length < 250) break;
+    if (products.length < 250) { reachedEnd = true; break; }
   }
-  const payload = { __pulledAt: new Date().toISOString(), products: all };
+  // A full last page means the feed may continue past the cap. Writing what
+  // we have would hand the next step a silently truncated catalog.
+  if (!reachedEnd) {
+    throw new Error(`pull stopped at the ${MAX_PAGES}-page cap (${all.length} products) without reaching the end of ` +
+      `${base}/products.json; the catalog would be incomplete. Use pull-admin for a catalog this size.`);
+  }
+  // __base is kept so `normalize <raw.json>` can recover the shop URL later.
+  const payload = { __pulledAt: new Date().toISOString(), __base: base, products: all };
   const path = join(DATA_DIR, slug, 'raw.json');
   out(path, JSON.stringify(payload, null, 2));
   console.log(`pulled ${all.length} products from ${base}`);
@@ -65,10 +74,10 @@ function groupCounts(gaps: GapNote[]): Record<string, number> {
 
 function cmdNormalize(rawPath: string) {
   const raw = JSON.parse(readFileSync(rawPath, 'utf8'));
-  // Recover shop base url from the raw file's directory slug is unreliable;
-  // read it from the first product's handle-free source if present, else arg.
+  // The shop URL argument wins; otherwise use the one `pull` stored in raw.json.
   const shopArg = process.argv[4];
   const base = shopArg ?? inferBase(raw);
+  if (!base) throw new Error(`normalize: ${rawPath} does not record its shop URL; pass it: normalize <raw.json> <shop-url>`);
   const slug = shopSlug(base);
   const { catalog, gaps } = normalizeShopify(raw, slug, base);
 
@@ -112,12 +121,8 @@ async function cmdBrand(shopUrl: string) {
   console.log(`  -> ${path}`);
 }
 
-function inferBase(raw: any): string {
-  const first = (raw.products ?? [])[0];
-  if (first?.vendor) {
-    // best-effort; caller should pass the base url explicitly for accuracy
-  }
-  return 'https://unknown-shop';
+function inferBase(raw: any): string | null {
+  return typeof raw.__base === 'string' && raw.__base ? raw.__base : null;
 }
 
 /**
@@ -180,11 +185,31 @@ export function toImportPayload(cat: NormalizedCatalog) {
 // body limit (52 Gorilla Mind products alone was ~286KB) — send it in
 // batches instead. This also matches Guild's own migration design doc,
 // which models migration as a batched, resumable job, not one giant call.
-const IMPORT_BATCH_SIZE = 10;
+// Batches are packed by the byte size of the body actually sent, not by
+// product count: one product with a long description can exceed the limit
+// alone, and ten ordinary ones can exceed it together.
+const IMPORT_BODY_LIMIT = 100 * 1024;
+const IMPORT_BODY_TARGET = 90 * 1024; // headroom under the server limit
 
-function chunk<T>(items: T[], size: number): T[][] {
+const bodyBytes = (products: unknown[]) => Buffer.byteLength(JSON.stringify({ products }));
+
+export function packBatches<T extends { handle?: string }>(items: T[], target = IMPORT_BODY_TARGET): T[][] {
+  // A product that cannot fit even alone is reported before anything is sent,
+  // so a half-imported catalog is never the way the operator finds out.
+  const oversized = items
+    .map((p) => ({ handle: p.handle ?? '(no handle)', bytes: bodyBytes([p]) }))
+    .filter((p) => p.bytes > IMPORT_BODY_LIMIT);
+  if (oversized.length) {
+    throw new Error(`${oversized.length} product(s) exceed the ${IMPORT_BODY_LIMIT}-byte import limit on their own: ` +
+      oversized.map((p) => `${p.handle} (${p.bytes} bytes)`).join(', ') + '. Shorten them before importing.');
+  }
   const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  let cur: T[] = [];
+  for (const p of items) {
+    if (cur.length && bodyBytes([...cur, p]) > target) { out.push(cur); cur = []; }
+    cur.push(p);
+  }
+  if (cur.length) out.push(cur);
   return out;
 }
 
@@ -207,7 +232,7 @@ async function cmdImportMock(normalizedPath: string, serverUrl: string) {
 async function cmdImportReal(normalizedPath: string, serverUrl: string, secretKey: string) {
   const cat: NormalizedCatalog = JSON.parse(readFileSync(normalizedPath, 'utf8'));
   const fullPayload = toImportPayload(cat);
-  const batches = chunk(fullPayload.products, IMPORT_BATCH_SIZE);
+  const batches = packBatches(fullPayload.products);
 
   const requestPath = '/catalog-import';
   const signedPath = '/'; // see signHmac() docstring — NOT requestPath
@@ -224,10 +249,14 @@ async function cmdImportReal(normalizedPath: string, serverUrl: string, secretKe
       headers: { 'content-type': 'application/json', authorization },
       body: JSON.stringify(payload)
     });
-    const body = await res.json();
-    if (!res.ok) {
+    // Read the body as text first: an HTML error page must not throw before
+    // the batch number and the acknowledged counts are reported.
+    const text = await res.text();
+    let body: any = null;
+    try { body = JSON.parse(text); } catch { /* not JSON */ }
+    if (!res.ok || !body) {
       throw new Error(
-        `import failed on batch ${i + 1}/${batches.length} (${res.status}): ${JSON.stringify(body)}\n` +
+        `import failed on batch ${i + 1}/${batches.length} (${res.status}): ${body ? JSON.stringify(body) : text.slice(0, 500)}\n` +
         `  Already imported before this batch: ${productsImported} products / ${variantsImported} variants.\n` +
         `  Re-running this command is safe — imports upsert by externalId, nothing already loaded gets duplicated.`
       );
@@ -259,17 +288,40 @@ function extFor(url: string, contentType: string | null): string {
   return m ? m[1].toLowerCase().replace('jpeg', 'jpg') : 'img';
 }
 
+// Image bytes by signature, for CDNs that serve images as a generic type.
+function looksLikeImage(buf: Buffer): boolean {
+  const hex = buf.subarray(0, 12).toString('hex');
+  const head = buf.subarray(0, 256).toString('latin1');
+  return hex.startsWith('89504e47') ||                      // png
+    hex.startsWith('ffd8ff') ||                             // jpeg
+    hex.startsWith('47494638') ||                           // gif
+    (hex.startsWith('52494646') && head.slice(8, 12) === 'WEBP') ||
+    head.slice(4, 12) === 'ftypavif' || head.slice(4, 12) === 'ftypavis' ||
+    /<svg[\s>]/i.test(head);
+}
+
+const IMAGE_DEADLINE_MS = 30000;
+
 async function fetchImage(url: string, tries = 3): Promise<{ buf: Buffer; ext: string } | null> {
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url, { headers: { 'user-agent': 'forklaunch-migrate/0.1' } });
+      // The deadline covers the body as well as the headers: a CDN that sends
+      // headers and then stalls would otherwise hold the worker forever.
+      const res = await fetch(url, {
+        headers: { 'user-agent': 'forklaunch-migrate/0.1' },
+        signal: AbortSignal.timeout(IMAGE_DEADLINE_MS),
+      });
       if (!res.ok) {
         if (res.status === 429 || res.status >= 500) { await sleep(500 * (i + 1)); continue; }
         return null; // 4xx (gone/forbidden) — retrying won't help
       }
       const buf = Buffer.from(await res.arrayBuffer());
       if (!buf.length) return null;
-      return { buf, ext: extFor(url, res.headers.get('content-type')) };
+      // A 200 HTML error page for a .jpg URL is not an image; leave the
+      // original URL in place and report it rather than rewrite to it.
+      const ct = res.headers.get('content-type') || '';
+      if (!/^image\//i.test(ct) && !looksLikeImage(buf)) return null;
+      return { buf, ext: extFor(url, ct) };
     } catch { await sleep(500 * (i + 1)); }
   }
   return null;
@@ -296,7 +348,7 @@ async function cmdRehost(normalizedPath: string, opts: { out?: string; base?: st
       const url = list[idx++];
       const hash = createHash('sha1').update(url).digest('hex').slice(0, 16);
       const got = await fetchImage(url);
-      if (!got) { failures.push({ url, reason: 'unreachable' }); map.set(url, url); }
+      if (!got) { failures.push({ url, reason: 'unreachable or not an image' }); map.set(url, url); }
       else {
         const file = `${hash}.${got.ext}`;
         writeFileSync(join(mediaDir, file), got.buf);
@@ -407,20 +459,26 @@ const ADMIN_VARIANT_FIELDS = `legacyResourceId sku title price compareAtPrice in
         selectedOptions { name value }
         inventoryItem { requiresShipping measurement { weight { value unit } } }`;
 
+// Shopify rejects a query whose requested cost (each connection sized by its
+// `first`, multiplied through the nesting) exceeds 1,000 points, before it
+// runs. 10 products x (10 images + 25 variants with their inventory item)
+// stays well under that; anything past the first page of a product's images
+// or variants comes from ADMIN_PRODUCT_MORE_QUERY below.
+const ADMIN_PAGE_PRODUCTS = 10, ADMIN_PAGE_IMAGES = 10, ADMIN_PAGE_VARIANTS = 25;
 const ADMIN_PRODUCTS_QUERY = `query($cursor: String) {
-  products(first: 50, after: $cursor) {
+  products(first: ${ADMIN_PAGE_PRODUCTS}, after: $cursor) {
     edges { node {
       id legacyResourceId handle title descriptionHtml vendor productType tags status
       options { name values }
-      images(first: 50) { edges { node { url altText } } pageInfo { hasNextPage endCursor } }
-      variants(first: 100) { edges { node { ${ADMIN_VARIANT_FIELDS} } } pageInfo { hasNextPage endCursor } }
+      images(first: ${ADMIN_PAGE_IMAGES}) { edges { node { url altText } } pageInfo { hasNextPage endCursor } }
+      variants(first: ${ADMIN_PAGE_VARIANTS}) { edges { node { ${ADMIN_VARIANT_FIELDS} } } pageInfo { hasNextPage endCursor } }
     } }
     pageInfo { hasNextPage endCursor }
   }
 }`;
 
-// A product with more than 50 images or 100 variants continues here, one
-// connection at a time, until its nested pageInfo says there is no more.
+// A product with more images or variants than the first page holds continues
+// here, one connection at a time, until its nested pageInfo says there is no more.
 const ADMIN_PRODUCT_MORE_QUERY = `query($id: ID!, $icur: String, $vcur: String, $images: Int!, $variants: Int!) {
   product(id: $id) {
     images(first: $images, after: $icur) { edges { node { url altText } } pageInfo { hasNextPage endCursor } }
@@ -470,13 +528,26 @@ async function adminGraphql(shop: string, token: string, query: string, variable
 }
 
 async function cmdPullAdmin(shopUrl: string, token: string) {
-  const shop = shopUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const shop = shopUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase();
+  // The Admin token goes only to the shop's own myshopify.com Admin API. A
+  // public storefront domain passed here by mistake must not receive it.
+  // (ADMIN_API_ENDPOINT, the test-only mock override, is separate.)
+  if (!process.env.ADMIN_API_ENDPOINT && !/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shop)) {
+    throw new Error(`pull-admin needs the shop's <name>.myshopify.com domain, not "${shop}"; ` +
+      `the Admin token is only sent to the Shopify Admin API.`);
+  }
   const base = `https://${shop}`;
   const products: NormalizedProduct[] = [];
+  let skipped = 0;
   let cursor: string | null = null;
   do {
     const data = await adminGraphql(shop, token, ADMIN_PRODUCTS_QUERY, { cursor });
-    for (const edge of data.products.edges) products.push(normalizeAdminProduct(await completeNested(shop, token, edge.node), base));
+    for (const edge of data.products.edges) {
+      // DRAFT and ARCHIVED products are not for sale on Shopify, and the module
+      // has no field to hide a product, so importing one would put it on sale.
+      if (edge.node.status && edge.node.status !== 'ACTIVE') { skipped++; continue; }
+      products.push(normalizeAdminProduct(await completeNested(shop, token, edge.node), base));
+    }
     cursor = data.products.pageInfo.hasNextPage ? data.products.pageInfo.endCursor : null;
     console.log(`  pulled ${products.length} products...`);
     if (cursor) await sleep(500);
@@ -485,7 +556,7 @@ async function cmdPullAdmin(shopUrl: string, token: string) {
   const cat: NormalizedCatalog = {
     source: {
       shop, sourceUrl: base, platform: 'shopify', pulledAt: new Date().toISOString(),
-      rawProductCount: products.length, keptProductCount: products.length, filteredProductCount: 0,
+      rawProductCount: products.length + skipped, keptProductCount: products.length, filteredProductCount: skipped,
     },
     products,
   };
@@ -495,6 +566,7 @@ async function cmdPullAdmin(shopUrl: string, token: string) {
   const withStock = products.reduce((s, p) => s + p.variants.filter((v) => v.inventoryQuantity != null).length, 0);
   console.log(`admin pull: ${products.length} products / ${totalV} variants ` +
     `(${withStock} with real stock counts) -> ${path}`);
+  if (skipped) console.log(`  skipped ${skipped} non-ACTIVE (draft or archived) products; they are not for sale on the source store.`);
   console.log('  (Admin pull writes normalized.json directly — no separate normalize step needed.)');
 }
 
@@ -522,12 +594,21 @@ interface ParityReport {
 }
 
 export function diffCatalogs(source: NormalizedCatalog, target: NormalizedCatalog): ParityReport {
-  const sMap = new Map(source.products.map((p) => [p.externalId, p]));
-  const tMap = new Map(target.products.map((p) => [p.externalId, p]));
   const missingFromTarget: string[] = [];
   const extraInTarget: string[] = [];
   const productMismatches: ParityReport['productMismatches'] = [];
   const variantMismatches: ParityReport['variantMismatches'] = [];
+  // A Map keeps one entry per id, so two copies of the same externalId would
+  // vanish into one and still pass. Count duplicates as mismatches instead.
+  function index<T extends { externalId: string }>(items: T[], onDup: (id: string) => void): Map<string, T> {
+    const m = new Map<string, T>();
+    for (const it of items) { if (m.has(it.externalId)) onDup(it.externalId); else m.set(it.externalId, it); }
+    return m;
+  }
+  const sMap = index(source.products, (id) =>
+    productMismatches.push({ externalId: id, handle: '', field: 'duplicate', source: 'duplicate id', target: null }));
+  const tMap = index(target.products, (id) =>
+    productMismatches.push({ externalId: id, handle: '', field: 'duplicate', source: null, target: 'duplicate id' }));
 
   for (const id of sMap.keys()) if (!tMap.has(id)) missingFromTarget.push(id);
   for (const id of tMap.keys()) if (!sMap.has(id)) extraInTarget.push(id);
@@ -540,8 +621,10 @@ export function diffCatalogs(source: NormalizedCatalog, target: NormalizedCatalo
     if (sp.title !== tp.title)
       productMismatches.push({ externalId: id, handle: sp.handle, field: 'title', source: sp.title, target: tp.title });
 
-    const sv = new Map(sp.variants.map((v) => [v.externalId, v]));
-    const tv = new Map(tp.variants.map((v) => [v.externalId, v]));
+    const sv = index(sp.variants, (vid) =>
+      variantMismatches.push({ product: id, variant: vid, field: 'duplicate', source: 'duplicate id', target: null }));
+    const tv = index(tp.variants, (vid) =>
+      variantMismatches.push({ product: id, variant: vid, field: 'duplicate', source: null, target: 'duplicate id' }));
     for (const [vid, svar] of sv) {
       const tvar = tv.get(vid);
       if (!tvar) { variantMismatches.push({ product: id, variant: vid, field: 'presence', source: 'present', target: 'missing' }); continue; }
@@ -630,8 +713,8 @@ if (import.meta.main) {
   else {
     console.log('usage:');
     console.log('  bun catalog/cli.ts pull <shop-url>');
-    console.log('  SHOPIFY_ADMIN_TOKEN=... bun catalog/cli.ts pull-admin <shop-url>   (real inventory + SKUs)');
-    console.log('  bun catalog/cli.ts normalize <raw.json> <shop-url>');
+    console.log('  bun catalog/cli.ts pull-admin <name>.myshopify.com   (real inventory + SKUs; token from SHOPIFY_ADMIN_TOKEN)');
+    console.log('  bun catalog/cli.ts normalize <raw.json> [shop-url]');
     console.log('  bun catalog/cli.ts brand <shop-url>');
     console.log('  bun catalog/cli.ts rehost <normalized.json> [--out <dir>] [--base <url>]');
     console.log('  bun catalog/cli.ts verify <source-normalized.json> <module-readback.json>');
