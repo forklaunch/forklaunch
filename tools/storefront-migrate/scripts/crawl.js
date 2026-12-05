@@ -276,22 +276,41 @@ function injectAtDocStart(html, script) {
   const pageIndex = [];
   fs.mkdirSync(path.join(outdir, 'site'), { recursive: true });
 
-  let browser = await chromium.launch({ headless: true, args: ['--disable-dev-shm-usage', '--js-flags=--max-old-space-size=1536'] });
-  let ctx = await browser.newContext({ viewport: VIEWPORT, userAgent: UA,
-                                       ignoreHTTPSErrors: true });
+  // Launched inside the main try below, so a browser that will not start
+  // still writes crawl.json / pages.json and the JSON result line.
+  let browser = null;
+  let ctx = null;
+  // Launch a browser AND its context as one pair. If the context fails, the
+  // new browser is closed rather than leaked.
+  async function launchPair() {
+    const b = await chromium.launch({ headless: true, args: ['--disable-dev-shm-usage', '--js-flags=--max-old-space-size=1536'] });
+    try {
+      const c = await b.newContext({ viewport: VIEWPORT, userAgent: UA,
+                                     ignoreHTTPSErrors: true });
+      return { b, c };
+    } catch (e) { await b.close().catch(() => {}); throw e; }
+  }
 
   // Heavy/script-bloated storefronts can crash the headless renderer mid-crawl
   // (observed on getmaude.com: the browser closed after ~6 pages and, because
   // pages are written only at the end, the whole capture was lost). Relaunch a
   // dead browser so the crawl continues — the captured pages live in the
   // `captured` Map, not in the browser, so nothing already grabbed is lost.
+  // Workers share ONE recovery: two workers that both see the dead browser
+  // await the same relaunch, and the browser/context pair is published only
+  // once both exist, so the shared variables never point at mismatched halves.
+  let relaunching = null;
   async function ensureBrowser() {
-    if (browser.isConnected()) return;
-    console.error('[crawl] renderer crashed — relaunching browser to continue');
-    try { await browser.close(); } catch (_) {}
-    browser = await chromium.launch({ headless: true, args: ['--disable-dev-shm-usage', '--js-flags=--max-old-space-size=1536'] });
-    ctx = await browser.newContext({ viewport: VIEWPORT, userAgent: UA,
-                                     ignoreHTTPSErrors: true });
+    if (browser && browser.isConnected()) return;
+    if (!relaunching) {
+      relaunching = (async () => {
+        console.error('[crawl] renderer crashed — relaunching browser to continue');
+        try { if (browser) await browser.close(); } catch (_) {}
+        const { b, c } = await launchPair();
+        browser = b; ctx = c;
+      })().finally(() => { relaunching = null; });
+    }
+    await relaunching;
   }
 
   const pending = [];
@@ -438,19 +457,34 @@ function injectAtDocStart(html, script) {
   }
 
   try {
+    try { ({ b: browser, c: ctx } = await launchPair()); }
+    catch (e) { result.reason = 'browser_launch_failed'; throw e; }
+
     // ---- 1. homepage, then discover pages to visit -------------------------
     const home = await grab(`https://${domain}/`);
-    if (!home) { result.reason = 'homepage_failed'; throw new Error('home'); }
+    // A 404 homepage comes back as the { notFound } sentinel, not null.
+    if (!home || home.notFound) { result.reason = 'homepage_failed'; throw new Error('home'); }
 
     const wanted = new Map();        // pathname -> {file, depth}
     wanted.set('/', { file: 'index.html', depth: 0 });
 
-    const norm = (href) => {
+    // `base` is the page the href appears on: on /pages/about, href="contact"
+    // means /pages/contact, not /contact. Absolute hrefs (sitemap entries)
+    // ignore it.
+    const norm = (href, base = `https://${domain}/`) => {
       try {
-        const u = new URL(href, `https://${domain}/`);
+        const u = new URL(href, base);
         if (u.hostname.replace(/^www\./, '') !== domain.replace(/^www\./, '')) return null;
         return u.pathname.replace(/\/+$/, '') || '/';
       } catch (_) { return null; }
+    };
+
+    // The URL relative hrefs on a page resolve against: the page's own path
+    // (after any redirect) on the store's domain.
+    const pageBase = (finalUrl, fallbackPath) => {
+      let pathname = fallbackPath;
+      try { if (finalUrl) pathname = new URL(finalUrl).pathname; } catch (_) {}
+      return `https://${domain}${pathname}`;
     };
 
     // Sitemap discovery. Scraping <a href> misses stores whose nav is built in
@@ -464,6 +498,16 @@ function injectAtDocStart(html, script) {
     // all=false: a cheap supplement (first 6 child sitemaps) for the budgeted
     // path. all=true (--complete): every child sitemap, including the paginated
     // sitemap_products_N.xml set, so we enumerate the ENTIRE catalog.
+    // Child sitemaps are told apart from pages by the XML structure — a
+    // <sitemap><loc> entry is a child sitemap, a <url><loc> entry is a page —
+    // not by the child's file name (an index can list /maps/products.xml).
+    const LOC = /<loc>([^<]+)<\/loc>/;
+    const entries = (xml, tag) =>
+      [...xml.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'g'))]
+        .map(m => LOC.exec(m[1])).filter(Boolean).map(m => deent(m[1]));
+    // Sitemaps that could not be fetched. In --complete mode this is recorded
+    // in the result: coverage over a partial sitemap is not complete coverage.
+    const sitemapFailures = [];
     async function sitemapLinks(all = false) {
       const found = [];
       const seenMaps = new Set();
@@ -474,32 +518,34 @@ function injectAtDocStart(html, script) {
           return r.ok ? await r.text() : null;
         } catch (_) { return null; }
       };
-      const root = await fetchXml(`https://${domain}/sitemap.xml`);
-      if (!root) return found;
-      const locs = [...root.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => deent(m[1]));
+      const rootUrl = `https://${domain}/sitemap.xml`;
+      const root = await fetchXml(rootUrl);
+      if (!root) { if (all) sitemapFailures.push(rootUrl); return found; }
       // top level lists child sitemaps (products, collections, pages, blogs)
-      const childMaps = locs.filter(u => /sitemap[^"]*\.xml/i.test(u));
+      const childMaps = entries(root, 'sitemap');
       const targets = all ? childMaps : childMaps.slice(0, 6);
       for (const c of targets) {
         if (seenMaps.has(c)) continue;
         seenMaps.add(c);
         const xml = await fetchXml(c);
-        if (!xml) continue;
-        for (const m of xml.matchAll(/<loc>([^<]+)<\/loc>/g)) {
-          const u = deent(m[1]);
-          // a child sitemap can itself index further sitemaps (deep pagination)
-          if (all && /sitemap[^"]*\.xml/i.test(u) && !seenMaps.has(u)) targets.push(u);
-          else found.push(u);
-        }
+        if (!xml) { if (all) sitemapFailures.push(c); continue; }
+        // a child sitemap can itself index further sitemaps (deep pagination)
+        if (all) for (const u of entries(xml, 'sitemap')) if (!seenMaps.has(u)) targets.push(u);
+        found.push(...entries(xml, 'url'));
         await new Promise(r => setTimeout(r, all ? 150 : 300));
       }
-      if (!targets.length) found.push(...locs);
+      if (!targets.length) {
+        const pages = entries(root, 'url');
+        found.push(...(pages.length ? pages
+          : [...root.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => deent(m[1]))));
+      }
       return found;
     }
 
     const cols = [], prods = [], infoPages = [];
+    const homeBase = pageBase(home.finalUrl, '/');
     for (const h of home.links) {
-      const p = norm(h);
+      const p = norm(h, homeBase);
       if (!p) continue;
       const pf = pageFileFor(p);
       if (!pf || wanted.has(p)) continue;
@@ -532,7 +578,7 @@ function injectAtDocStart(html, script) {
     }
     // header anchors that already point at real pages
     for (const h of (home.navLinks || [])) {
-      const q = norm(h);
+      const q = norm(h, homeBase);
       if (q && pageFileFor(q) && !navMust.includes(q)) navMust.push(q);
     }
     if (navMust.length) console.error(`[crawl] nav destinations (guaranteed): ${navMust.length}`);
@@ -616,6 +662,12 @@ function injectAtDocStart(html, script) {
       }
       console.error(`[crawl] COMPLETE: sitemap enumerated ${added} URLs — ` +
                     `capturing ${wanted.size} pages (every public page)`);
+      result.complete = sitemapFailures.length === 0;
+      if (sitemapFailures.length) {
+        result.sitemapFailures = sitemapFailures;
+        console.error(`[crawl] COMPLETE: ${sitemapFailures.length} sitemap(s) could not be fetched — ` +
+                      `this capture is NOT complete: ${sitemapFailures.join(', ')}`);
+      }
     } else {
       const pick = [...prods.slice(0, nProd),
                     ...cols.slice(0, nCol),
@@ -728,6 +780,11 @@ function injectAtDocStart(html, script) {
           : PAGE_DELAY_MS;
         await new Promise(r => setTimeout(r, delay));
       }
+      // Another worker may have started a cooldown (or stopped the crawl)
+      // while this one sat in its delay. Wait it out with the page still in
+      // hand; never fetch during a cooldown.
+      while (coolingDown) await coolingDown;
+      if (stopAll) return;
       const g = await grab(`https://${domain}${p}`);
       visited++;
       if (g && g.notFound) return;                 // guessed URL, no such page
@@ -785,9 +842,10 @@ function injectAtDocStart(html, script) {
       // harvest onward product links from collection pages
       if (/^\/collections\//.test(p) && captured.size < MAX_PAGES && !ONLY) {
         let added = 0;
+        const gBase = pageBase(g.finalUrl, p);
         for (const h of g.links) {
           if (captured.size + queue.length >= HARD_CAP) break;
-          const q = norm(h);
+          const q = norm(h, gBase);
           if (!q) continue;
           if (!/\/products\//.test(q)) continue;
           const f = pageFileFor(q);
@@ -838,11 +896,19 @@ function injectAtDocStart(html, script) {
       }
     }
     const missed = [...missedByRel].map(([rel, abs]) => [abs, rel]);
-    await Promise.allSettled(missed.slice(0, 600).map(async ([abs, rel]) => {
+    // A small fixed pool, not 600 fetches at once: each retry buffers its
+    // whole body, so an unbounded fan-out over many large images or videos
+    // can run out of memory even while the output is under the byte cap.
+    // A declared Content-Length over the remaining budget is skipped before
+    // its body is read.
+    const retryQueue = missed.slice(0, 600);
+    const retryOne = async ([abs, rel]) => {
       try {
         const r = await fetch(abs, { headers: { 'User-Agent': UA },
                                      signal: AbortSignal.timeout(9000) });
         if (!r.ok) return;
+        const declared = Number(r.headers.get('content-length')) || 0;
+        if (declared && totalBytes + declared > MAX_BYTES) { r.body?.cancel().catch(() => {}); return; }
         const buf = Buffer.from(await r.arrayBuffer());
         if (!buf.length || totalBytes + buf.length > MAX_BYTES) return;
         totalBytes += buf.length;
@@ -850,6 +916,9 @@ function injectAtDocStart(html, script) {
         fs.mkdirSync(path.dirname(dst), { recursive: true });
         fs.writeFileSync(dst, buf);
       } catch (_) {}
+    };
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      for (let job; (job = retryQueue.shift());) await retryOne(job);
     }));
     result.bytes = totalBytes;
 
@@ -863,13 +932,22 @@ function injectAtDocStart(html, script) {
 
     const byPath = new Map();
     const byFull = new Map();   // pathname+query -> local; distinguishes proxy URLs
+    // Origin-scoped twins, for lookups that start from an ABSOLUTE url (a
+    // stylesheet's url(), a protocol-relative src, a CDN srcset): two CDNs can
+    // both serve /font.woff2, and a pathname-only fallback would hand one
+    // CDN's file to a reference to the other.
+    const byOriginPath = new Map();
+    const byOriginFull = new Map();
     for (const [abs, rel] of assetMap) {
       try {
         const u = new URL(abs);
         if (!byPath.has(u.pathname)) byPath.set(u.pathname, rel);
         byFull.set(u.pathname + u.search, rel);
+        if (!byOriginPath.has(u.origin + u.pathname)) byOriginPath.set(u.origin + u.pathname, rel);
+        byOriginFull.set(u.origin + u.pathname + u.search, rel);
       } catch (_) {}
     }
+    const originPathOf = (abs) => { const u = new URL(abs); return u.origin + u.pathname; };
     // Split captured assets into direct (non-proxy) images vs everything
     // else. Images get a query-AWARE rewrite below (imgRewrites): the base
     // url is matched with an OPTIONAL trailing query and the whole thing —
@@ -900,6 +978,16 @@ function injectAtDocStart(html, script) {
         otherAssets.push([abs, rel]);
       }
     }
+    // Identity of an image url once resize/version hints are dropped. Used to
+    // check that an occurrence's own query (?color=blue) still names the
+    // captured image before the rewrite discards it.
+    const imgKey = (u) => {
+      try {
+        const abs = u.replace(/&amp;|&#38;/g, '&');
+        return new URL(normalizeImageUrl(abs.startsWith('//') ? 'https:' + abs : abs))
+          .toString().replace(/^https?:/, '');
+      } catch (_) { return u; }
+    };
     const sortedAssets = otherAssets.sort((a, b) => b[0].length - a[0].length);
     const imgRewrites = [...imgBaseRel.entries()]
       .sort((a, b) => b[0].length - a[0].length)
@@ -915,7 +1003,8 @@ function injectAtDocStart(html, script) {
         // the URL sits in url(&quot;…&quot;), and eating the closing &quot;
         // left url(&quot;_a/img/x.jpg); — an unterminated CSS string whose
         // request then carried ");" (seen on olipop and kotn).
-        return { re: new RegExp(pattern + '(?:\\?(?:(?!&quot;|&#39;|&#34;|&apos;)[^\\s"\'()<>])*)?', 'g'), rel };
+        return { re: new RegExp(pattern + '(?:\\?(?:(?!&quot;|&#39;|&#34;|&apos;)[^\\s"\'()<>])*)?', 'g'), rel,
+                 key: imgKey(base) };
       });
 
     // Rewrite url() inside captured CSS. Refs there resolve relative to the
@@ -932,7 +1021,7 @@ function injectAtDocStart(html, script) {
         let target;
         try { target = new URL(ref, abs).toString(); } catch (_) { return m; }
         let loc = assetMap.get(target);
-        if (!loc) { try { loc = byPath.get(new URL(target).pathname); } catch (_) {} }
+        if (!loc) { try { loc = byOriginPath.get(originPathOf(target)); } catch (_) {} }
         return loc ? `url("../${loc.slice(3)}")` : m;   // _a/x/y -> ../x/y
       });
       fs.writeFileSync(p, css);
@@ -973,16 +1062,16 @@ function injectAtDocStart(html, script) {
 
       // direct CDN images first (query-aware — see imgRewrites above),
       // THEN everything else: exact URL, then protocol-relative fallback.
-      for (const { re, rel } of imgRewrites) {
-        html = html.replace(re, up + rel);
+      for (const { re, rel, key } of imgRewrites) {
+        html = html.replace(re, (m) => (imgKey(m) === key ? up + rel : m));
       }
       for (const [abs, rel] of sortedAssets) {
         const noProto = abs.replace(/^https?:/, '');
         html = html.split(abs).join(up + rel).split(noProto).join(up + rel);
       }
       html = html.replace(/((?:src|href|data-src|poster)=")(\/\/[^"]+)"/gi, (m, pre, u) => {
-        let p = null; try { p = new URL('https:' + u).pathname; } catch (_) {}
-        const loc = p && byPath.get(p);
+        let p = null; try { p = originPathOf('https:' + u); } catch (_) {}
+        const loc = p && byOriginPath.get(p);
         return loc ? `${pre}${up}${loc}"` : `${pre}https:${u}"`;
       });
 
@@ -990,7 +1079,7 @@ function injectAtDocStart(html, script) {
       html = replaceOutsideScripts(html, /href="([^"]+)"/gi, (m, href) => {
         if (/^(#|mailto:|tel:|javascript:|data:)/i.test(href)) return m;
         if (href.startsWith(up + '_a/') || href.startsWith('_a/')) return m;
-        const p = norm(href);
+        const p = norm(href, pageBase(null, pth));
         if (!p) return m;                                   // off-site: leave alone
         // An href can point at an ASSET (stylesheet, preload) rather than a
         // page. Those must map to the local copy — absolutising them to the
@@ -1005,7 +1094,10 @@ function injectAtDocStart(html, script) {
         // logo's href="/" was being rewritten to _a/other/index.<hash>.bin.
         const tgt = pageFileFor(p);
         if (tgt && capturedFiles.has(tgt.file)) {
-          return `href="${up}${tgt.file}"`;                 // -> local copy
+          // keep ?variant=… and #section: the file is found by path alone
+          let tail = '';
+          try { const u = new URL(href.replace(/&amp;/g, '&'), pageBase(null, pth)); tail = (u.search + u.hash).replace(/&/g, '&amp;'); } catch (_) {}
+          return `href="${up}${tgt.file}${tail}"`;          // -> local copy
         }
         const asset = byPath.get(p);
         if (asset && !/\/_a\/other\/index\.[0-9a-f]{10}\.bin$/.test('/' + asset)) return `href="${up}${asset}"`;
@@ -1047,8 +1139,8 @@ function injectAtDocStart(html, script) {
       // responsive-image pathname fallback
       html = html.replace(/(https?:)?\/\/[a-z0-9.-]+\/(?:cdn|s\/files)\/[^\s"')]+/gi, (m) => {
         try {
-          const p = new URL(m.startsWith('//') ? 'https:' + m : m).pathname;
-          const loc = byPath.get(p);
+          const p = originPathOf(m.startsWith('//') ? 'https:' + m : m);
+          const loc = byOriginPath.get(p);
           return loc ? up + loc : m;
         } catch (_) { return m; }
       });
@@ -1080,8 +1172,9 @@ function injectAtDocStart(html, script) {
           try {
             const dec = decodeURIComponent(inner[1]);
             if (/^https?:\/\//.test(dec)) {
-              const loc = byFull.get(new URL(dec).pathname + new URL(dec).search) ||
-                          byPath.get(new URL(dec).pathname);
+              const du = new URL(dec);
+              const loc = byOriginFull.get(du.origin + du.pathname + du.search) ||
+                          byOriginPath.get(du.origin + du.pathname);
               if (loc) return `${pre}${up}${loc}"`;
               // Not captured. Send it to the LIVE origin's own image proxy
               // rather than the underlying CDN — some CDNs (Sanity, Contentful)
@@ -1120,6 +1213,9 @@ function injectAtDocStart(html, script) {
         'var h=a.getAttribute("href")||"";' +
         'if(!/\\.html($|[?#])/.test(h))return;' +
         'if(/^(#|mailto:|tel:|javascript:)/i.test(h))return;' +
+        // Local files only: an off-site https://x/privacy.html is left to the
+        // demo navigation guard, which must see the click.
+        'if(a.protocol!==location.protocol||a.host!==location.host)return;' +
         'e.stopImmediatePropagation();e.preventDefault();window.location.href=a.href;' +
         '},true);})();</' + 'script>';
       html = injectBeforeBody(html, navShim);
@@ -1227,6 +1323,10 @@ function injectAtDocStart(html, script) {
           // (no text) is a control, not a destination, and must be left alone.
           'var txt=(e.textContent||"").replace(/\\s+/g," ").trim();if(txt.length<2)return;' +
           'var h=e.getAttribute("href")||"",un=e.getAttribute("data-mirror-uncaptured")||"";' +
+          // A fragment whose target is on this page (#shipping) is real in-page
+          // navigation, not a dead link; only bare "#" or a missing target is.
+          'if(h.length>1&&h.charAt(0)==="#"){var fid=h.slice(1);try{fid=decodeURIComponent(fid);}catch(_){}' +
+          'if(document.getElementById(fid)||document.getElementsByName(fid).length)return;}' +
           'var voidH=(h==="#"||h===""||h.charAt(0)==="#"||/^javascript:/i.test(h));' +
           'if(!voidH&&!un)return;' +
           'var isP=/\\/products\\//.test(un)||/product/i.test(e.className||"")||(e.querySelector&&e.querySelector("[class*=price],[class*=money]"));' +
@@ -1336,24 +1436,44 @@ function injectAtDocStart(html, script) {
         '\'[class*="AddToCart"],[data-testid*="add"],[data-action="addCart"],\'+' +
         '\'[data-action="add-to-cart"],.js-product-cta,.product-form__submit,\'+' +
         '\'[data-add-to-cart]\';' +
+        // Resolve the variant from the CLICKED product: the button itself, then
+        // its own form / product container. A page with several product forms
+        // never borrows another product's selection; only a page with a single
+        // product form falls back to page-wide lookups.
         'function resolveVariantId(btn){' +
-        'var checked=document.querySelector("input[name=\\"id\\"]:checked,select[name=\\"id\\"]");' +
-        'if(checked&&checked.value&&/^\\d+$/.test(checked.value))return checked.value;' +
         'var dv=btn.getAttribute("data-variant-id")||' +
         '(btn.closest("[data-variant-id]")&&btn.closest("[data-variant-id]").getAttribute("data-variant-id"));' +
         'if(dv&&/^\\d+$/.test(dv))return dv;' +
+        'var scope=btn.closest("form,product-form,[data-product-form],[data-product-id],[data-product]");' +
+        'if(scope){' +
+        'var c=scope.querySelector("input[name=\\"id\\"]:checked,select[name=\\"id\\"],input[name=\\"id\\"][type=\\"hidden\\"]");' +
+        'if(c&&c.value&&/^\\d+$/.test(c.value))return c.value;' +
+        'var s=scope.querySelector("[data-variant-id].is-selected,[data-variant-id][aria-checked=\\"true\\"],[data-variant-id].active");' +
+        'if(s)return s.getAttribute("data-variant-id");}' +
+        'if(document.querySelectorAll("form [name=\\"id\\"]").length>1)return null;' +
+        'var checked=document.querySelector("input[name=\\"id\\"]:checked,select[name=\\"id\\"]");' +
+        'if(checked&&checked.value&&/^\\d+$/.test(checked.value))return checked.value;' +
         'var sw=document.querySelector("[data-variant-id].is-selected,[data-variant-id][aria-checked=\\"true\\"],[data-variant-id].active");' +
         'if(sw)return sw.getAttribute("data-variant-id");' +
         'var m=document.documentElement.innerHTML.match(/"variants":\\s*\\[\\s*\\{[^}]*?"id":\\s*(\\d+)/);' +
         'if(m)return m[1];' +
         'var any=document.querySelector("[data-variant-id]");' +
         'return any?any.getAttribute("data-variant-id"):null;}' +
+        // One cart writer per click: note any /cart/add request the theme
+        // itself makes, and send the fallback only when the theme did not.
+        'var lastAdd=0,of=window.fetch;' +
+        'function isAdd(u){try{return /\\/cart\\/add/.test(String(u&&u.url||u));}catch(e){return false}}' +
+        'window.fetch=function(i){if(isAdd(i))lastAdd=Date.now();return of.apply(this,arguments);};' +
+        'var xo=XMLHttpRequest.prototype.open;' +
+        'XMLHttpRequest.prototype.open=function(m,u){if(isAdd(u))lastAdd=Date.now();return xo.apply(this,arguments);};' +
         'document.addEventListener("click",function(e){' +
         'var btn=e.target&&e.target.closest?e.target.closest(CTA):null;if(!btn)return;' +
         'if(btn.closest("a[href]"))return;' +
         'var id=resolveVariantId(btn);if(!id)return;' +
-        'fetch("/cart/add.js",{method:"POST",headers:{"Content-Type":"application/json"},' +
-        'body:JSON.stringify({id:id,quantity:1})}).catch(function(){});' +
+        'var t0=Date.now();' +
+        'setTimeout(function(){if(lastAdd>=t0)return;' +
+        'of.call(window,"/cart/add.js",{method:"POST",headers:{"Content-Type":"application/json"},' +
+        'body:JSON.stringify({id:id,quantity:1})}).catch(function(){});},500);' +
         '},true);' +
         '})();</' + 'script>';
       html = injectBeforeBody(html, interactionShim);
@@ -1401,16 +1521,27 @@ function injectAtDocStart(html, script) {
         'function sweep(){' +
         'var n=document.querySelectorAll("div,section,ul,slider-component");' +
         'for(var i=0;i<n.length;i++){var e=n[i];' +
+        // Content arrived after we collapsed it (an async grid filled in late):
+        // undo only our own override.
+        'if(e.hasAttribute("data-fl-collapsed")){' +
+        'if(e.children.length||(e.textContent||"").trim()){e.style.display="";e.removeAttribute("data-fl-collapsed");}' +
+        'continue;}' +
         'if(e.children.length)continue;' +
         'if((e.textContent||"").trim())continue;' +
         'var r=e.getBoundingClientRect();if(r.height<160||r.width<160)continue;' +
         'var c=getComputedStyle(e);' +
         'if(c.backgroundImage&&c.backgroundImage!=="none")continue;' +
         'if(e.querySelector("img,svg,video,canvas,iframe"))continue;' +
-        'e.style.display="none";}}' +
+        'e.style.display="none";e.setAttribute("data-fl-collapsed","");}}' +
         'if(document.readyState==="complete")sweep();' +
         'else window.addEventListener("load",sweep);' +
         'setTimeout(sweep,1500);setTimeout(sweep,3500);' +
+        // A grid that fills after the last sweep must still come back.
+        'var to=null;new MutationObserver(function(){clearTimeout(to);to=setTimeout(function(){' +
+        'var c=document.querySelectorAll("[data-fl-collapsed]");' +
+        'for(var j=0;j<c.length;j++){var x=c[j];if(x.children.length||(x.textContent||"").trim()){' +
+        'x.style.display="";x.removeAttribute("data-fl-collapsed");}}},200);})' +
+        '.observe(document.documentElement,{childList:true,subtree:true});' +
         '})();</' + 'script>';
       html = injectBeforeBody(html, collapseShim);
 
@@ -1450,7 +1581,9 @@ function injectAtDocStart(html, script) {
       if (CLEAN) {
         const navGuard = '<script>(function(){' +
           'function local(u){try{var a=new URL(u,location.href);' +
-          'return a.origin===location.origin||a.protocol==="javascript:"||a.hash;}catch(e){return true}}' +
+          // No fragment exemption: https://other.example/help#returns is still
+          // off-site, and an in-page #link already resolves to this origin.
+          'return a.origin===location.origin||a.protocol==="javascript:";}catch(e){return true}}' +
           'function toast(msg){var t=document.getElementById("_mg");if(!t){' +
           't=document.createElement("div");t.id="_mg";' +
           't.style.cssText="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);' +
@@ -1578,7 +1711,7 @@ function injectAtDocStart(html, script) {
     if (!result.reason) result.reason = String(e.message || e).slice(0, 120);
   } finally {
     result.elapsedMs = Date.now() - result.startedAt;
-    await browser.close().catch(() => {});
+    if (browser) await browser.close().catch(() => {});
     // Where every local asset came from. check-features reads this to tell a
     // vendor script failing without its backend (policy) from a theme script
     // failing because the capture broke it (defect) — by ORIGIN, which is

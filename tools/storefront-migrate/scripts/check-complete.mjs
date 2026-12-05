@@ -35,26 +35,36 @@ async function fetchXml(u) {
 }
 
 // Every public URL the store publishes, via sitemap.xml + all child sitemaps.
-export async function enumerateSitemap(domain) {
+// Child sitemaps are told apart from pages by the XML structure — a
+// <sitemap><loc> entry is a child sitemap, a <url><loc> entry is a page — not
+// by the file name (an index can list /maps/products.xml). Any sitemap that
+// could not be fetched is pushed onto `failures`: coverage measured over a
+// partial sitemap is not complete coverage.
+const LOC = /<loc>([^<]+)<\/loc>/;
+const entries = (xml, tag) =>
+  [...xml.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'g'))]
+    .map((m) => LOC.exec(m[1])).filter(Boolean).map((m) => deent(m[1]));
+
+export async function enumerateSitemap(domain, failures = []) {
   const origin = `https://${domain.replace(/^https?:\/\//, '').replace(/\/.*/, '')}`;
-  const root = await fetchXml(`${origin}/sitemap.xml`);
-  if (!root) return [];
+  const rootUrl = `${origin}/sitemap.xml`;
+  const root = await fetchXml(rootUrl);
+  if (!root) { failures.push(rootUrl); return []; }
   const seen = new Set();
   const out = [];
-  const queue = [...root.matchAll(/<loc>([^<]+)<\/loc>/g)]
-    .map((m) => deent(m[1])).filter((u) => /sitemap[^"]*\.xml/i.test(u));
-  if (!queue.length) return [...root.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => deent(m[1]));
+  const queue = entries(root, 'sitemap');
+  if (!queue.length) {
+    const pages = entries(root, 'url');
+    return pages.length ? pages : [...root.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => deent(m[1]));
+  }
   while (queue.length) {
     const c = queue.shift();
     if (seen.has(c)) continue;
     seen.add(c);
     const xml = await fetchXml(c);
-    if (!xml) continue;
-    for (const m of xml.matchAll(/<loc>([^<]+)<\/loc>/g)) {
-      const u = deent(m[1]);
-      if (/sitemap[^"]*\.xml/i.test(u)) { if (!seen.has(u)) queue.push(u); }
-      else out.push(u);
-    }
+    if (!xml) { failures.push(c); continue; }
+    for (const u of entries(xml, 'sitemap')) if (!seen.has(u)) queue.push(u);
+    out.push(...entries(xml, 'url'));
   }
   return out;
 }
@@ -65,7 +75,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!dir || !domain) { console.error('usage: node check-complete.mjs <capture-dir> <domain>'); process.exit(1); }
   const siteDir = fs.existsSync(path.join(dir, 'site')) ? path.join(dir, 'site') : dir;
 
-  const urls = await enumerateSitemap(domain);
+  const sitemapFailures = [];
+  const urls = await enumerateSitemap(domain, sitemapFailures);
+  // An unreadable sitemap means the list of pages to check is incomplete, so
+  // a pass over it would claim coverage nobody measured.
+  if (sitemapFailures.length) {
+    console.log(`fidelity: could not read ${sitemapFailures.length} sitemap(s), so the page list is incomplete:`);
+    for (const u of sitemapFailures.slice(0, 10)) console.log(`    ✗ ${u}`);
+    console.log('  FAIL — re-run when the sitemap is reachable');
+    process.exit(2);
+  }
   const wanted = new Map(); // file -> sample url
   for (const u of urls) {
     let p; try { p = new URL(u).pathname; } catch { continue; }

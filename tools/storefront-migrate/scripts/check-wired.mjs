@@ -261,7 +261,7 @@ async function moduleCartCount(page, base) {
 // Shopify links products as /products/<h>; Squarespace as /<collection>/p/<h>
 // (flattened to /<collection>/p-<h>.html in a capture). A Squarespace home
 // page often carries no product link at all, so the shop page is tried next.
-const PRODUCT_LINK = /(^|\/)products\/|\/p\/[^/]+|\/p-[^/]+\.html$/;
+const PRODUCT_LINK = /(^|\/)products\/|\/p\/[^/]+|\/p-[^/?#]+\.html(?:[?#]|$)/;
 async function firstProductPath(page, base) {
   const find = () => page.evaluate((re) => {
     const a = [...document.querySelectorAll('a[href]')]

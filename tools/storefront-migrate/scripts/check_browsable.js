@@ -79,7 +79,9 @@ function serve(root) {
             broken: imgs.filter(i => i.complete && i.naturalWidth === 0).length,
             font: (getComputedStyle(document.body).fontFamily || '').split(',')[0]
                     .replace(/["']/g, '').trim(),
-            localHrefs: [...document.querySelectorAll('a[href$=".html"]')].length,
+            // local links keep their ?query / #fragment, so .html need not be last
+            localHrefs: [...document.querySelectorAll('a[href]')]
+              .filter(a => /\.html(?:[?#]|$)/.test(a.getAttribute('href'))).length,
             text: document.body.innerText.length,
           };
         });
@@ -96,7 +98,7 @@ function serve(root) {
 
     // resolve a sample of local links against disk
     const idx = fs.readFileSync(path.join(site, 'index.html'), 'utf8');
-    const hrefs = [...idx.matchAll(/href="([^"]+\.html)"/g)].map(m => m[1])
+    const hrefs = [...idx.matchAll(/href="([^"?#]+\.html)(?:[?#][^"]*)?"/g)].map(m => m[1])
       // off-site URLs that merely END in .html (news articles, PDFs elsewhere)
       // are not our links to resolve.
       .filter(h => !/^(https?:)?\/\//i.test(h))
