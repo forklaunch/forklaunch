@@ -62,13 +62,13 @@ function usageError(msg) {
 }
 
 function parseArgs(argv) {
-  const a = { embedHmac: false, serve: true, measure: false, out: null, url: null, clean: false, pages: 20, noPreflight: false, noCatalog: false, server: null, api: null, noVerify: false, rounds: 5, budgetMin: 30, port: '4173', stripePk: null, paypalId: null, allowRecapture: true };
+  const a = { embedHmac: false, serve: true, measure: false, out: null, url: null, clean: false, pages: 20, single: false, noPreflight: false, noCatalog: false, server: null, api: null, noVerify: false, rounds: 5, budgetMin: 30, port: '4173', stripePk: null, paypalId: null, allowRecapture: true };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (t === '--no-serve') a.serve = false;
     else if (t === '--measure') a.measure = true;
     else if (t === '--clean') a.clean = true;
-    else if (t === '--single') a.pages = 1;
+    else if (t === '--single') a.single = true;
     else if (t === '--no-preflight') a.noPreflight = true;
     else if (t === '--no-catalog') a.noCatalog = true;
     else if (t === '--no-verify') a.noVerify = true;
@@ -127,13 +127,14 @@ function runPreflight(domain) {
   });
 }
 
-function runCapture(domain, outdir, clean, pages, apiBase, embedHmac) {
+function runCapture(domain, outdir, clean, single, pages, apiBase, embedHmac) {
   return new Promise((res, rej) => {
     let out = '';
     // crawl.js walks homepage + collections + PDPs and rewrites inter-page
     // links, so the clone is browsable. --single falls back to capture.js
-    // (homepage only, links point at the live site).
-    const argv = pages === 1
+    // (homepage only, links point at the live site). `--pages 1` is not
+    // --single: it still crawls, keeping every navigation page.
+    const argv = single
       ? [join(ROOT, 'capture.js'), domain, outdir]
       : [join(ROOT, 'crawl.js'), domain, outdir, '--pages', String(pages)];
     if (apiBase) { argv.push('--api', apiBase); }
@@ -198,7 +199,7 @@ if (!args.noPreflight) {
   if (stackMatch) preflightStack = stackMatch[1].trim();
 }
 
-console.log(args.pages === 1
+console.log(args.single
   ? '1/4  capturing homepage (headless render + assets)…'
   : `1/4  crawling storefront (up to ${args.pages} pages, headless render + assets)…`);
 if (args.api && !args.embedHmac) {
@@ -206,7 +207,7 @@ if (args.api && !args.embedHmac) {
   console.log('   filters, sort and search call HMAC-protected GET /product and /variant and will get 403.');
   console.log('   Serve the capture with catalog/heroserve-fl.ts for cart and checkout, which signs on the server.');
 }
-const cap = await runCapture(domain, outdir, args.clean, args.pages, args.api, args.embedHmac);
+const cap = await runCapture(domain, outdir, args.clean, args.single, args.pages, args.api, args.embedHmac);
 if (!cap.ok) {
   console.error(`\n✗ capture failed: ${cap.reason}`);
   console.error('  If the store blocks automated browsers, see SKILL.md ' +
@@ -313,7 +314,10 @@ if (args.noVerify) {
     '--live', `https://${domain}`, '--port', String(args.port),
     '--out', outdir, '--rounds', String(args.rounds), '--budget-min', String(args.budgetMin)];
   if (args.allowRecapture) finishArgs.push('--allow-recapture');
-  if (args.server) finishArgs.push('--module', args.server);
+  // Verify against the module the clone is wired to: --server, or --api when
+  // only that was given. Without a module URL the cart and checkout checks
+  // SKIP, and a skip proves nothing about the wiring.
+  if (args.server || args.api) finishArgs.push('--module', args.server || args.api);
   if (args.stripePk) finishArgs.push('--stripe-pk', args.stripePk);
   if (args.paypalId) finishArgs.push('--paypal-id', args.paypalId);
   if (args.serve) finishArgs.push('--serve-after');

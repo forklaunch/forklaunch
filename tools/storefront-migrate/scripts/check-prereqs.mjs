@@ -41,7 +41,13 @@
  * gates' own convention) if not.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync, accessSync, constants } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// A filesystem path (not a URL pathname, which keeps %20 for spaces), quoted
+// so the printed command can be pasted into a shell as-is.
+const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+const SCRIPTS_DIR = fileURLToPath(new URL('.', import.meta.url));
 
 /**
  * Each probe returns null when satisfied, or a string saying what is wrong.
@@ -50,7 +56,7 @@ import { existsSync } from 'node:fs';
 export const PREREQS = {
   playwright: {
     why: 'every gate is a Playwright script; without a browser they produce no output at all',
-    fix: 'cd ' + new URL('.', import.meta.url).pathname + ' && npm install && npx playwright install chromium',
+    fix: 'cd ' + shq(SCRIPTS_DIR) + ' && npm install && npx playwright install chromium',
     async probe() {
       let chromium;
       try { ({ chromium } = await import('playwright')); }
@@ -100,8 +106,15 @@ export function resolveBun() {
     `${process.env.HOME}/.bun/bin/bun`,
     '/opt/homebrew/bin/bun', '/usr/local/bin/bun'
   ].filter(Boolean);
-  for (const c of candidates) if (existsSync(c)) return c;
+  // An existing directory or a non-executable file is not a bun: skip it and
+  // try the next candidate, rather than hand finish.mjs a path it cannot run.
+  for (const c of candidates) if (isExecutableFile(c)) return c;
   return which('bun');
+}
+
+function isExecutableFile(p) {
+  try { if (!statSync(p).isFile()) return false; accessSync(p, constants.X_OK); return true; }
+  catch { return false; }
 }
 
 /**
@@ -134,9 +147,18 @@ export function refuse(missing) {
   process.exit(2);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare as file URLs: a checkout path with a space is %20 in import.meta.url
+// but a literal space in argv[1], and a string compare would skip every check.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const i = process.argv.indexOf('--need');
-  const need = i >= 0 ? process.argv[i + 1].split(',') : Object.keys(PREREQS);
+  const need = i >= 0 ? (process.argv[i + 1] || '').split(',').filter(Boolean) : Object.keys(PREREQS);
+  // An unknown or missing name must not print "present" for a check that never ran.
+  const unknown = need.filter((n) => !PREREQS[n]);
+  if (i >= 0 && (!need.length || unknown.length)) {
+    console.error(`check-prereqs: --need takes a comma-separated list of ${Object.keys(PREREQS).join(', ')}` +
+      (unknown.length ? `; unknown: ${unknown.join(', ')}` : ''));
+    process.exit(2);
+  }
   const missing = await checkPrereqs(need);
   if (missing.length) refuse(missing);
   console.log(`✓ prerequisites present: ${need.join(', ')}`);

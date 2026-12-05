@@ -96,6 +96,11 @@ if (!SITE || !existsSync(SITE)) {
   process.exit(2);
 }
 
+// Declared before the first bail(): bail stops the server, and reading these
+// before their `let` ran would throw instead of exiting 2.
+let server = null;
+let stopping = false;
+
 const log = (s) => console.log(s);
 const step = (s) => console.log(`\n\x1b[1m── ${s}\x1b[0m`);
 const bail = (msg, hint) => {
@@ -170,7 +175,6 @@ async function waitForServer(timeoutMs = 45000) {
 // sibling resolution and the media lightening are all part of that. Gating a
 // different server than the one that ships proves nothing about the one that
 // does.
-let server = null;
 function startServer() {
   const bun = resolveBun() || `${process.env.HOME}/.bun/bin/bun`;
   const args = [join(SCRIPTS, 'catalog/heroserve-fl.ts'), SITE, PORT];
@@ -198,7 +202,6 @@ function startServer() {
     }
   });
 }
-let stopping = false;
 function stopServer() { stopping = true; try { server?.kill(); } catch {} stopping = false; }
 async function restartServer() {
   stopping = true;
@@ -300,6 +303,8 @@ async function runGates() {
     '--json', FEATURES_JSON, '--cache', LIVE_CACHE];
   if (ROUTES) featArgs.push('--routes', ROUTES.join(','));
   if (OFFLINE) featArgs.push('--offline'); else featArgs.push('--live', LIVE);
+  // A report left by an earlier run must not stand in for this one.
+  rmSync(FEATURES_JSON, { force: true });
   const features = await run('node', featArgs);
   const wired = await run('node', [join(SCRIPTS, 'check-wired.mjs'), BASE]);
   const budget = await run('node', [join(SCRIPTS, 'check-budget.mjs'), '--store', BASE, '--site', SITE]);
@@ -316,7 +321,9 @@ async function runGates() {
 function verdict({ features, wired, budget }) {
   const all = [features, wired, budget];
   const text = all.map((g) => g.out).join('\n');
-  const harness = all.filter((g) => g.code === 2 || /HARNESS-FAIL/.test(g.out));
+  // Only 0 and 1 come from a gate that reached its report. 2, a signal (code
+  // null) or an uncaught crash's other codes mean it did not.
+  const harness = all.filter((g) => ![0, 1].includes(g.code) || /HARNESS-FAIL/.test(g.out));
   if (harness.length) return { harness: true, text };
 
   const lines = text.split('\n').filter((l) => /^\s+(PASS|FAIL|SKIP)\s/.test(l));
@@ -324,12 +331,16 @@ function verdict({ features, wired, budget }) {
   // clean exit codes, a gate run that proved nothing is a harness failure.
   if (!lines.length) return { harness: true, text, why: 'the gates produced no assertions' };
 
+  // A missing or unreadable features report is not "zero missing features":
+  // the gate did not finish, so nothing was proved.
   let missing = [], policy = [];
   try {
     const j = JSON.parse(readFileSync(FEATURES_JSON, 'utf8'));
     missing = j.missing || [];
     policy = j.policy || [];
-  } catch (_) {}
+  } catch (e) {
+    return { harness: true, text, why: `the features gate left no readable report (${FEATURES_JSON})` };
+  }
 
   const failLines = lines.filter((l) => /^\s+FAIL/.test(l));
   return {
@@ -490,12 +501,16 @@ function chooseRepairs(v) {
   let last = null;
   let lastChosen = null;
 
-  for (let round = 1; round <= ROUNDS; round++) {
+  // One pass past ROUNDS verifies what the last round's repairs left; without
+  // it a final repair, good or bad, would be reported on the gate run before it.
+  for (let round = 1; round <= ROUNDS + 1; round++) {
     if (Date.now() > DEADLINE) {
       log(`\n  wall-clock budget spent after ${round - 1} round(s)`);
       break;
     }
-    step(`verify — round ${round} of ${ROUNDS}  (${Math.round((DEADLINE - Date.now()) / 60000)} min left)`);
+    step(round > ROUNDS
+      ? `verify — after the last repair round`
+      : `verify — round ${round} of ${ROUNDS}  (${Math.round((DEADLINE - Date.now()) / 60000)} min left)`);
 
     const v = verdict(await runGates());
     if (v.harness) {
@@ -515,7 +530,7 @@ function chooseRepairs(v) {
     }
 
     if (v.green) {
-      log(`\n\x1b[32m✓ complete feature fidelity in ${round} round(s)\x1b[0m — ${BASE}`);
+      log(`\n\x1b[32m✓ complete feature fidelity in ${Math.min(round, ROUNDS)} round(s)\x1b[0m — ${BASE}`);
       if (v.policy.length) {
         const vendors = [...new Set(v.policy.map((m) => m.policy))];
         log(`  (${v.policy.length} third-party feature(s) deliberately not migrated: ${vendors.join(', ')} —`);
@@ -534,8 +549,13 @@ function chooseRepairs(v) {
       const ok = rollback();
       log(`  ${ok ? '✓ rolled back to the previous state' : '! rollback failed — the capture is as the last repair left it'}`);
       await restartServer();
+      // Re-gate so the report and the remaining list describe the capture as
+      // it now stands, not the round that was rolled back.
+      const again = verdict(await runGates());
+      if (!again.harness) last = again;
       break;
     }
+    if (round > ROUNDS) break;   // the final verification makes no repairs
     const chosen = chooseRepairs(v);
     if (!chosen.length) {
       log('\n  no automated repair answers what is left — stopping rather than looping');

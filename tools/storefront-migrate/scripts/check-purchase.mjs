@@ -30,7 +30,6 @@
  *
  * Exits non-zero if any case fails.
  */
-import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import { until, cardFrame, fillCard, pay } from './lib-gate.mjs';
 
@@ -51,7 +50,16 @@ const PGURL = `${PGBASE}/${DB}`;
 
 const results = [];
 const check = (name, pass, detail = '') => results.push({ name, pass: !!pass, detail });
-const sql = (q) => execFileSync('psql', [PGURL, '-tAc', q], { encoding: 'utf8' }).trim();
+// Each query is bounded on its own: a stalled psql would otherwise block the
+// polling loop, which can only check its deadline between calls. A timeout
+// throws, and main().catch reports it as a harness failure (exit 2).
+const sql = (q) => execFileSync('psql', [PGURL, '-tAc', q], { encoding: 'utf8', timeout: 15000 }).trim();
+// A missing inventory row reads as null, never as zero stock: an expected
+// stock of zero must not pass because the row disappeared.
+const stockOf = (variantId) => {
+  const v = sql(`select stock from inventory where variant_id='${variantId}';`);
+  return v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+};
 const money = (c) => '$' + (c / 100).toFixed(2);
 
 /** Poll until the webhook has had its chance to land. */
@@ -82,7 +90,7 @@ async function payWithCard(page, number) {
 // Shopify links products as /products/<h>; Squarespace as /<collection>/p/<h>
 // (flattened to /<collection>/p-<h>.html in a capture). A Squarespace home
 // page often carries no product link at all, so the shop page is tried next.
-const PRODUCT_LINK = /(^|\/)products\/|\/p\/[^/]+|\/p-[^/]+\.html$/;
+const PRODUCT_LINK = /(^|\/)products\/|\/p\/[^/]+|\/p-[^/?#]+\.html(?:[?#]|$)/;
 async function firstProductPath(page) {
   const find = () => page.evaluate((re) => {
     const a = [...document.querySelectorAll('a[href]')]
@@ -113,7 +121,12 @@ async function addOne(page, path) {
   return clicked;
 }
 
-/** Fill shipping and advance to the payment step. */
+/**
+ * Fill shipping and advance to the payment step. Returns the order id and
+ * client secret from this checkout's own /__fl/order response, so every later
+ * assertion is about the order this run created, not whichever pending order
+ * happens to be newest in the database.
+ */
 async function toPayment(page) {
   await page.goto(STORE + '/__fl/checkout', { waitUntil: 'load', timeout: 60000 });
   await page.waitForTimeout(3000);
@@ -122,14 +135,37 @@ async function toPayment(page) {
     set('name', 'Test Shopper'); set('line1', '1 Market St');
     set('city', 'San Francisco'); set('state', 'CA'); set('postalCode', '94105');
   });
+  const response = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/__fl/order' && r.request().method() === 'POST',
+    { timeout: 60000 }).catch(() => null);
   await page.click('#go');
-  await page.waitForTimeout(7000);
+  const res = await response;
+  const body = res ? await res.json().catch(() => null) : null;
+  await page.waitForTimeout(4000);
+  return { orderId: body?.order?.id || '', clientSecret: body?.clientSecret || '' };
 }
 
-const latestPending = () =>
-  sql(`select id from "order" where status='pending' order by created_at desc limit 1;`);
+/** Pay, recording a failure instead of crashing when the card fields never mount. */
+async function tryPay(page, number, name) {
+  try { await payWithCard(page, number); return true; }
+  catch (e) { check(name, false, e.message); return false; }
+}
+
+function report() {
+  const failed = results.filter((r) => !r.pass);
+  console.log(`\ncheck-purchase — ${STORE} (db ${DB})\n`);
+  for (const r of results) {
+    console.log(`  ${r.pass ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? '   (' + r.detail + ')' : ''}`);
+  }
+  console.log(`\n${results.length - failed.length}/${results.length} passed\n`);
+  return failed.length ? 1 : 0;
+}
 
 async function main() {
+  // Loaded here rather than at the top, so a missing Playwright install is
+  // reported through main().catch as a harness failure (exit 2), not as a
+  // module-loader error.
+  const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
@@ -142,16 +178,24 @@ async function main() {
   // assets from one and challenges suspicious payments with the other.
   const ALLOWED =
     /(^|\.)stripe\.(com|network)$|(^|\.)stripecdn\.com$|(^|\.)hcaptcha\.com$|(^|\.)paypal(objects)?\.com$/;
+  // Every attempt counts, not only completed requests: a third party that
+  // received a request which later failed was still contacted. The store's
+  // own origin is matched exactly, not by a localhost prefix.
+  const storeHost = new URL(STORE).host;
   const escaped = new Set();
-  ctx.on('requestfinished', (r) => {
-    const h = new URL(r.url()).host;
-    if (/^localhost|^127\.0\.0\.1/.test(h) || ALLOWED.test(h)) return;
-    escaped.add(h);
+  ctx.on('request', (r) => {
+    const u = new URL(r.url());
+    if (!/^(https?|wss?):$/.test(u.protocol)) return; // data:, blob:, about:
+    if (u.host === storeHost || ALLOWED.test(u.hostname)) return;
+    escaped.add(u.host);
   });
 
   try {
     const productPath = await firstProductPath(page);
     check('storefront links to a product page', !!productPath, productPath || 'none found');
+    // Every later check needs a product to buy. Without one, report what was
+    // found and fail (exit 1) rather than crash into a null navigation.
+    if (!productPath) { await browser.close(); process.exit(report()); }
 
     // ---- the catalog behind the page is the module's ----------------------
     const dbProducts = Number(sql('select count(*) from product;') || 0);
@@ -163,15 +207,16 @@ async function main() {
     check('add to cart reaches the module', added && cartLines > 0, `${cartLines} line(s) server-side`);
 
     // ---- checkout creates a priced order ----------------------------------
-    await toPayment(page);
-    const orderId = latestPending();
-    check('checkout created a pending order', !!orderId, orderId.slice(0, 8));
+    const first = await toPayment(page);
+    const orderId = first.orderId &&
+      sql(`select id from "order" where id='${first.orderId}' and status='pending';`);
+    check('checkout created a pending order', !!orderId, (first.orderId || 'no order in the checkout response').slice(0, 8));
     if (orderId) {
 
       const totalCents = Number(sql(`select total_cents from "order" where id='${orderId}';`) || 0);
       const qty = Number(sql(`select (it->>'quantity') from "order" o cross join lateral jsonb_array_elements(o.items) it where o.id='${orderId}' limit 1;`) || 1);
       const variantId = sql(`select (it->>'variantId') from "order" o cross join lateral jsonb_array_elements(o.items) it where o.id='${orderId}' limit 1;`);
-      const stockBefore = Number(sql(`select stock from inventory where variant_id='${variantId}';`) || 0);
+      const stockBefore = stockOf(variantId);
       check('the order is priced', totalCents > 0, money(totalCents));
 
       // ---- the cart is not consumed until the money arrives ------------------
@@ -179,48 +224,61 @@ async function main() {
       check('cart survives an unpaid checkout', survived > 0, `${survived} line(s) still held`);
 
       // ---- pay, and watch the whole chain -----------------------------------
-      await payWithCard(page, '4242424242424242');
+      if (await tryPay(page, '4242424242424242', 'order pending -> paid via webhook')) {
       const paid = await eventually(() => sql(`select status from "order" where id='${orderId}';`) === 'paid');
       check('order pending -> paid via webhook', paid, sql(`select status from "order" where id='${orderId}';`));
 
-      const landed = await eventually(() => {
-        const s = Number(sql(`select stock from inventory where variant_id='${variantId}';`) || 0);
-        return s === stockBefore - qty ? s : null;
+      // `!= null` so an expected stock of zero still counts as landed.
+      const landed = stockBefore == null ? null : await eventually(() => {
+        const s = stockOf(variantId);
+        return s != null && s === stockBefore - qty ? { s } : null;
       });
-      check('worker decremented stock by the quantity ordered', landed === stockBefore - qty,
-        `${stockBefore} -> ${sql(`select stock from inventory where variant_id='${variantId}';`)} (ordered ${qty})`);
+      check('worker decremented stock by the quantity ordered', stockBefore != null && landed?.s === stockBefore - qty,
+        `${stockBefore ?? 'no inventory row'} -> ${stockOf(variantId) ?? 'no inventory row'} (ordered ${qty})`);
+      }
 
     }
     // ---- a declined card must not move inventory ---------------------------
     await addOne(page, productPath);
-    await toPayment(page);
-    const order2 = latestPending();
-    check('checkout created a second pending order', !!order2, order2.slice(0, 8));
+    const second = await toPayment(page);
+    const order2 = second.orderId && second.orderId !== orderId &&
+      sql(`select id from "order" where id='${second.orderId}' and status='pending';`);
+    check('checkout created a second pending order', !!order2,
+      second.orderId ? (second.orderId === orderId ? 'reused the first order' : second.orderId.slice(0, 8)) : 'no order in the checkout response');
     if (order2) {
       const variant2 = sql(`select (it->>'variantId') from "order" o cross join lateral jsonb_array_elements(o.items) it where o.id='${order2}' limit 1;`);
-      const stock2Before = Number(sql(`select stock from inventory where variant_id='${variant2}';`) || 0);
-      await payWithCard(page, '4000000000009995');
-      await page.waitForTimeout(12000);
+      const stock2Before = stockOf(variant2);
+      // A decline only counts once the page shows Stripe's decline error. A
+      // payment that is still "Processing..." when time runs out is not a
+      // decline, and its pending order would otherwise pass both checks.
+      const declined = await tryPay(page, '4000000000009995', 'the decline card could be submitted') && await until(
+        () => page.evaluate(() => ((document.getElementById('err') || {}).textContent || '').trim()),
+        { timeout: 30000, every: 500, label: 'the decline message' });
+      check('the card was declined', !!declined, declined || 'no decline message');
+      if (declined) {
       const status2 = sql(`select status from "order" where id='${order2}';`);
-      const stock2After = Number(sql(`select stock from inventory where variant_id='${variant2}';`) || 0);
+      const stock2After = stockOf(variant2);
       check('declined card leaves the order pending', status2 === 'pending', status2);
-      check('declined card does not move stock', stock2After === stock2Before, `${stock2Before} -> ${stock2After}`);
+      check('declined card does not move stock', stock2Before != null && stock2After === stock2Before,
+        `${stock2Before ?? 'no inventory row'} -> ${stock2After ?? 'no inventory row'}`);
+      }
 
       // ---- the redirect return trip is verified, not believed -----------------
       // Hand the page a real client secret for an order that was never paid,
       // with redirect_status=succeeded in the URL. Trusting the query string
       // would announce a payment that did not happen; asking Stripe does not.
-      const secret = await page.evaluate(() => window.__flLastSecret || null);
-      const pi = sql(`select provider_ref from payment where order_id='${order2}' order by created_at desc limit 1;`);
-      const clientSecret = secret || (pi ? `${pi}_secret_test` : '');
+      // The secret is the one this checkout's response carried. Only the
+      // verified unpaid outcome passes: an unknown status or a lookup error
+      // means the page could not prove anything.
+      const clientSecret = second.clientSecret;
       if (clientSecret) {
         await page.goto(`${STORE}/__fl/checkout?fl_order=${order2}&redirect_status=succeeded&payment_intent_client_secret=${encodeURIComponent(clientSecret)}`,
           { waitUntil: 'load', timeout: 60000 });
         await page.waitForTimeout(6000);
         const shown = await page.evaluate(() => document.querySelector('.ok h1')?.textContent.trim() || '');
-        const lied = /payment received/i.test(shown);
+        const verified = /payment not completed/i.test(shown);
         const stillPending = sql(`select status from "order" where id='${order2}';`) === 'pending';
-        check('redirect return does not trust the URL', !!shown && !lied && stillPending,
+        check('redirect return does not trust the URL', verified && stillPending,
           `page said "${shown}", order is ${sql(`select status from "order" where id='${order2}';`)}`);
       } else {
         check('redirect return does not trust the URL', false, 'no client secret available to test with');
@@ -229,18 +287,11 @@ async function main() {
     }
     // ---- nothing phoned home ----------------------------------------------
     check('the demo stayed offline', escaped.size === 0,
-      escaped.size ? `reached ${[...escaped].slice(0, 5).join(', ')}` : 'no external host completed a request');
+      escaped.size ? `contacted ${[...escaped].slice(0, 5).join(', ')}` : 'no request to an external host');
   } finally {
     await browser.close();
   }
-
-  const failed = results.filter((r) => !r.pass);
-  console.log(`\ncheck-purchase — ${STORE} (db ${DB})\n`);
-  for (const r of results) {
-    console.log(`  ${r.pass ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? '   (' + r.detail + ')' : ''}`);
-  }
-  console.log(`\n${results.length - failed.length}/${results.length} passed\n`);
-  process.exit(failed.length ? 1 : 0);
+  process.exit(report());
 }
 
 main().catch((e) => {
