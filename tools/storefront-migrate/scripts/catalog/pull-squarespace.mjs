@@ -25,8 +25,10 @@ if (!/^https?:\/\//.test(base)) {
   console.error('usage: node pull-squarespace.mjs https://www.the-store.com [/shop] [--out DIR]');
   process.exit(2);
 }
-const shopPath = args.find((a, i) => i > 0 && a.startsWith('/')) || '/shop';
 const outIdx = args.indexOf('--out');
+// The collection path is any later positional starting with '/', but never
+// the value of --out (which may itself be an absolute path).
+const shopPath = args.find((a, i) => i > 0 && a.startsWith('/') && !(outIdx >= 0 && i === outIdx + 1)) || '/shop';
 const host = new URL(base).host.replace(/^www\./, '');
 const outDir = outIdx >= 0 ? args[outIdx + 1] : join(dirname(fileURLToPath(import.meta.url)), 'data', host.replace(/\./g, '-'));
 
@@ -36,9 +38,16 @@ const MAX_PAGES = 200;                    // 200 pages x 200 items; a real store
 async function getJson(url) {
   const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`${r.status} ${r.statusText} for ${url}`);
-  const text = await r.text();
-  if (text.length > MAX_JSON_BYTES) throw new Error(`response too large (${text.length} bytes) for ${url}`);
-  return JSON.parse(text);
+  // Count bytes while reading, and stop before buffering an oversized body.
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of r.body ?? []) {
+    size += chunk.byteLength;
+    // Leaving the loop by throwing cancels the stream.
+    if (size > MAX_JSON_BYTES) throw new Error(`response larger than ${MAX_JSON_BYTES} bytes for ${url}`);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
 // Walk /shop?format=json, /shop?format=json&offset=N ... until nextPage is false.
@@ -68,14 +77,16 @@ const products = raw.map((it) => {
   const variants = (it.variants || []).map((v, i) => {
     const attrs = v.attributes || {};
     const title = Object.values(attrs).join(' / ') || 'Default Title';
-    const price = v.onSale && v.salePrice ? v.salePrice : v.price;
+    // A sale price of 0 is a real (free) sale, so test presence, not truthiness.
+    const onSale = Boolean(v.onSale) && v.salePrice != null;
+    const price = onSale ? v.salePrice : v.price;
     return {
       externalId: String(v.id),
       sku: v.sku || undefined,
       title,
       optionValues: Object.keys(attrs).length ? attrs : undefined,
       priceCents: Math.round(price || 0),
-      compareAtPriceCents: v.onSale && v.salePrice ? Math.round(v.price) : undefined,
+      compareAtPriceCents: onSale ? Math.round(v.price) : undefined,
       requiresShipping: !it.fulfilledExternally,
       // cli.ts import seeds stock from these two, the same way it does for a
       // Shopify pull: the real count when the platform gives one, otherwise a

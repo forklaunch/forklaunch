@@ -142,9 +142,13 @@ async function readBody(req: Request): Promise<Record<string, any>> {
   const ct = (req.headers.get('content-type') || '').toLowerCase();
   try {
     if (ct.includes('application/json')) return await req.json();
-    const text = await req.text();
+    // FormData posts arrive as multipart; read them as such, then run both
+    // shapes through the same field normalizer.
+    const entries: Iterable<[string, any]> = ct.includes('multipart/form-data')
+      ? [...(await req.formData()).entries()].filter(([, v]) => typeof v === 'string') as [string, string][]
+      : new URLSearchParams(await req.text());
     const out: Record<string, any> = {};
-    for (const [k, v] of new URLSearchParams(text)) {
+    for (const [k, v] of entries) {
       // items[0][id]=… / items[0][quantity]=… (Dawn's product form)
       const m = k.match(/^items\[(\d+)\]\[(\w+)\]$/);
       if (m) { (out.items ||= [])[Number(m[1])] ||= {}; out.items[Number(m[1])][m[2]] = v; continue; }
@@ -179,10 +183,13 @@ function extractSection(html: string, id: string): string | null {
   const tag = m[1].toLowerCase();
   const open = new RegExp(`<${tag}\\b`, 'gi'), close = new RegExp(`</${tag}\\s*>`, 'gi');
   let depth = 0, i = m.index;
-  const tok = new RegExp(`<${tag}\\b|</${tag}\\s*>`, 'gi');
+  // Script, style and comment bodies are text, not markup: match them whole
+  // so a "<div" inside a script string is never counted as nesting.
+  const tok = new RegExp(`<script\\b[\\s\\S]*?</script\\s*>|<style\\b[\\s\\S]*?</style\\s*>|<!--[\\s\\S]*?-->|<${tag}\\b|</${tag}\\s*>`, 'gi');
   tok.lastIndex = m.index;
   let t: RegExpExecArray | null;
   while ((t = tok.exec(html))) {
+    if (/^<(script|style|!--)/i.test(t[0])) continue;
     if (t[0][1] === '/') { depth--; if (depth === 0) return html.slice(m.index, t.index + t[0].length); }
     else depth++;
     if (t.index - i > 3_000_000) break;
@@ -229,15 +236,23 @@ export async function shopifyRuntime(req: Request, url: URL, p: string, ctx: Run
   if (method === 'POST' && (p === '/cart/add.js' || p === '/cart/add.json' || p === '/cart/add')) {
     const body = await readBody(req);
     const reqs: { id: string; quantity: number }[] = [];
-    if (Array.isArray(body.items)) for (const it of body.items) if (it && it.id) reqs.push({ id: String(it.id), quantity: Number(it.quantity) || 1 });
-    else if (body.id) reqs.push({ id: String(body.id), quantity: Number(body.quantity) || 1 });
+    if (Array.isArray(body.items)) {
+      for (const it of body.items) if (it && it.id) reqs.push({ id: String(it.id), quantity: Number(it.quantity) || 1 });
+    } else if (body.id) reqs.push({ id: String(body.id), quantity: Number(body.quantity) || 1 });
     if (!reqs.length) return json({ status: 422, message: 'Cart Error', description: 'missing id' }, 422);
+    // Resolve every id before the first write, so a batch with one unknown
+    // variant adds nothing rather than half of itself.
+    const missing = reqs.find((r) => !byVariant.has(r.id));
+    if (missing) return json({ status: 422, message: 'Cart Error', description: `variant ${missing.id} not in catalog` }, 422);
     let last: any = null;
     for (const r of reqs) {
       const hit = byVariant.get(r.id);
-      if (!hit) return json({ status: 422, message: 'Cart Error', description: `variant ${r.id} not in catalog` }, 422);
-      if (ctx.hasModule && ctx.add) last = await ctx.add(hit.product.handle, String(hit.variant.id), r.quantity);
-      else {
+      if (ctx.hasModule && ctx.add) {
+        last = await ctx.add(hit.product.handle, String(hit.variant.id), r.quantity);
+        // The module refused the add: answer the way Shopify does, so the
+        // theme shows an error instead of an "added" state.
+        if (last && last.error) return json({ status: 422, message: 'Cart Error', description: String(last.error) }, 422);
+      } else {
         const line = localLines.find((l) => l.id === hit.variant.id);
         if (line) line.quantity += r.quantity; else localLines.push({ id: hit.variant.id, quantity: r.quantity, product: hit.product, variant: hit.variant });
       }
@@ -248,6 +263,13 @@ export async function shopifyRuntime(req: Request, url: URL, p: string, ctx: Run
   }
   if (method === 'POST' && (p === '/cart/change.js' || p === '/cart/update.js' || p === '/cart/clear.js')) {
     const body = await readBody(req);
+    // A quantity must be a whole number >= 0; 0 is the explicit remove. A
+    // missing or garbled one used to read as NaN and remove the line.
+    const badQty = (v: any) => v === '' || v == null || !Number.isInteger(Number(v)) || Number(v) < 0;
+    if (p === '/cart/change.js' && badQty(body.quantity)) return json({ status: 422, message: 'Cart Error', description: 'invalid quantity' }, 422);
+    if (p === '/cart/update.js' && body.updates && typeof body.updates === 'object' && Object.values(body.updates).some(badQty)) {
+      return json({ status: 422, message: 'Cart Error', description: 'invalid quantity' }, 422);
+    }
     if (ctx.hasModule) {
       // Module mode used to answer 200 with the unchanged cart here, so a
       // drawer's remove button looked like it worked and did nothing.
@@ -302,6 +324,8 @@ export async function shopifyRuntime(req: Request, url: URL, p: string, ctx: Run
   if (method === 'GET' && (p === '/products.json' || /^\/collections\/[^/]+\/products\.json$/.test(p))) {
     const limit = Math.min(250, Number(url.searchParams.get('limit')) || 30);
     const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+    // Known limit: the products.json pull carries no collection membership,
+    // so a collection's products.json answers with the whole catalog.
     return json({ products: raw.products.slice((page - 1) * limit, page * limit) });
   }
   // Recommendations asked for as a SECTION (Dawn's product-recommendations

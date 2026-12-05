@@ -33,19 +33,24 @@ const store = await new PgStore(pgUrl).init();
 const brandPath = join(dirname(fileURLToPath(import.meta.url)), 'data', slug, 'brand.json');
 const brand: Brand | null = existsSync(brandPath) ? JSON.parse(readFileSync(brandPath, 'utf8')) : null;
 
-let demoCart: number | null = null;
-async function cart() { if (demoCart == null) demoCart = await store.createCart(); return demoCart; }
+// One in-flight creation shared by every caller, so the startup refresh and
+// the first add cannot each make a cart and race to keep theirs.
+let demoCart: Promise<number> | null = null;
+function cart(): Promise<number> {
+  if (!demoCart) { const p = store.createCart(); demoCart = p; p.catch(() => { if (demoCart === p) demoCart = null; }); }
+  return demoCart;
+}
 
 async function shopifyCart() {
   const c = await store.getCart(await cart());
-  const items = await Promise.all(c.items.map(async (it: any) => ({
-    id: Number(await store.variantExternalById(it.variant_id)), quantity: it.quantity,
+  const items = c.items.map((it: any) => ({
+    id: Number(it.variant_external_id), quantity: it.quantity,
     key: `${it.variant_id}:${it.id}`, title: `${it.product_title} - ${it.variant_title}`,
     product_title: it.product_title, variant_title: it.variant_title, price: it.price_cents,
     line_price: it.price_cents * it.quantity, original_line_price: it.price_cents * it.quantity,
     handle: it.handle, requires_shipping: true, url: `/products/${it.handle}`,
-  })));
-  const count = items.reduce((n, it) => n + it.quantity, 0);
+  }));
+  const count = items.reduce((n: number, it: any) => n + it.quantity, 0);
   return { token: 'fl-cart', note: '', attributes: {}, item_count: count, total_price: c.subtotalCents,
     total_discount: 0, original_total_price: c.subtotalCents, items_subtotal_price: c.subtotalCents,
     currency: 'USD', requires_shipping: true, items };
@@ -63,11 +68,12 @@ const SHIM = `<script>(function(){
         var b=init&&init.body,vid,qty=1;
         try{if(typeof b==='string'){if(b[0]==='{'){var p=JSON.parse(b);vid=p.id;qty=p.quantity||1;}else{var sp=new URLSearchParams(b);vid=sp.get('id');qty=+(sp.get('quantity')||1);}}else if(b instanceof FormData){vid=b.get('id');qty=+(b.get('quantity')||1);}}catch(e){}
         var rr=await of('/__fl/cart/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({variantExternalId:String(vid),quantity:qty})});
+        if(!rr.ok)return rr;
         var jj=await rr.json();refresh();toast('\\u2713 Added to cart &nbsp;<a href="/cart" style="color:#8bf;text-decoration:underline">View cart \\u2192</a>');
         return new Response(JSON.stringify(jj.line||{id:vid,quantity:qty}),{status:200,headers:{'content-type':'application/json'}});
       }
       if(/\\/cart(\\.js|\\.json)(\\?|$)/.test(u)){return of('/__fl/cart.js');}
-      if(/\\/cart\\/(change|update)(\\.js)?/.test(u)){return of('/__fl/cart.js');}
+      if(/\\/cart\\/(change|update)(\\.js)?/.test(u)){return of('/__fl/cart/change',{method:'POST'});}
     }catch(e){}
     return of(i,init);
   };
@@ -98,7 +104,8 @@ function serveAsset(p: string): Response | null {
 
 async function cartPage(): Promise<string> {
   const c = await store.getCart(await cart());
-  const chrome = existsSync(join(siteRoot, 'index.html')) ? readFileSync(join(siteRoot, 'index.html'), 'utf8') : '';
+  const homePath = inside(join(siteRoot, 'index.html'));
+  const chrome = homePath && existsSync(homePath) ? readFileSync(homePath, 'utf8') : '';
   const head = (chrome.match(/<head[\s\S]*?<\/head>/i) || ['<head><meta charset=utf8></head>'])[0];
   const header = (chrome.match(/<header[\s\S]*?<\/header>/i) || [''])[0];
   const rows = c.items.map((it: any) => `<tr style="border-bottom:1px solid #ddd"><td style="padding:14px 8px">${esc(it.product_title)} — ${esc(it.variant_title)}</td><td style="text-align:center">${esc(it.quantity)}</td><td style="text-align:right;padding-right:8px">$${(it.price_cents*it.quantity/100).toFixed(2)}</td></tr>`).join('') || '<tr><td style="padding:24px">Your cart is empty.</td></tr>';
@@ -112,34 +119,42 @@ async function cartPage(): Promise<string> {
   </div>${SHIM}</body></html>`;
 }
 
+// The scaffold has no auth: listen on loopback only.
 Bun.serve({
   port,
+  hostname: '127.0.0.1',
   async fetch(req) {
     const url = new URL(req.url); const p = decodeURIComponent(url.pathname); const m = req.method;
     try {
       if (p === '/__fl/cart/add' && m === 'POST') {
         const b = await req.json().catch(() => ({}));
         const vid = await store.variantIdByExternal(String(b.variantExternalId));
-        if (vid) await store.addToCart(await cart(), vid, Math.max(1, Number(b.quantity) || 1));
-        return json({ ok: !!vid, line: { id: b.variantExternalId, quantity: b.quantity } });
+        if (!vid) return json({ status: 422, message: 'Cart Error', description: `variant ${b.variantExternalId} not in catalog` }, 422);
+        await store.addToCart(await cart(), vid, Math.max(1, Number(b.quantity) || 1));
+        return json({ ok: true, line: { id: b.variantExternalId, quantity: b.quantity } });
       }
+      // The scaffold has no line-quantity mutation; say so rather than
+      // answering with the unchanged cart as if the change had landed.
+      if (p === '/__fl/cart/change' && m === 'POST') return json({ status: 501, message: 'Cart Error', description: 'changing a cart line is not supported by the Postgres scaffold' }, 501);
       if ((p === '/__fl/cart.js' || p === '/cart.js' || p === '/cart.json') && m === 'GET') return json(await shopifyCart());
       if (p === '/cart' && m === 'GET') return html(await cartPage());
       if (p === '/checkout' && (m === 'POST' || m === 'GET')) {
-        const c = await store.getCart(await cart());
+        const id = await cart();
+        const c = await store.getCart(id);
         if (!c.items.length) return redirect('/cart');
-        const { orderId } = await store.checkout(await cart()); demoCart = null;
+        const { orderId } = await store.checkout(id); demoCart = null;
         return redirect(`/orders/${orderId}`);
       }
       if (p.match(/^\/orders\/\d+\/pay$/) && m === 'POST') { await store.pay(Number(p.split('/')[2])); return redirect(`/orders/${p.split('/')[2]}`); }
       if (p.match(/^\/orders\/\d+$/) && m === 'GET') { const o = await store.getOrder(Number(p.split('/')[2])); return o ? html(orderView(slug, o, brand)) : new Response('not found', { status: 404 }); }
       if (p.startsWith('/_a/')) { const fp = inside(join(siteRoot, p)); const r = fp ? serveAsset(fp) : null; return r ?? new Response('', { status: 404 }); }
-      if (p === '/' || p === '') { const r = servePage(join(siteRoot, 'index.html')); if (r) return r; }
+      const homePath = inside(join(siteRoot, 'index.html'));
+      if (p === '/' || p === '') { const r = homePath ? servePage(homePath) : null; if (r) return r; }
       const clean = p.replace(/\/$/, '');
       const capPath = inside(join(siteRoot, clean.replace(/^\//, '') + '.html'));
       const cap = capPath ? servePage(capPath) : null;
       if (cap) return cap;
-      const home = servePage(join(siteRoot, 'index.html'));
+      const home = homePath ? servePage(homePath) : null;
       return home ?? new Response('not found', { status: 404 });
     } catch (e: any) { return new Response(`error: ${e.message}`, { status: 500 }); }
   },
