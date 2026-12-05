@@ -8,6 +8,7 @@ use unset::UnsetCommand;
 
 use crate::{CliCommand, core::command::command};
 
+mod components;
 mod declared;
 mod gate;
 mod prune;

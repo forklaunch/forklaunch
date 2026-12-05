@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
-use super::{CliCommand, declared::confirm_if_undeclared, gate, push::reconstruct_env_content};
+use super::{
+    CliCommand, components, declared::confirm_if_undeclared, gate, push::reconstruct_env_content,
+    unset::ScopeTarget,
+};
 use crate::{
     constants::{ERROR_FAILED_TO_SEND_REQUEST, get_platform_management_api_url},
     core::{
@@ -34,6 +37,16 @@ fn header_matches_scope(header: &str, scope: &str) -> bool {
         .next()
         .unwrap_or("");
     name == scope
+}
+
+/// The section header for a component scope that has no section in the
+/// pulled configuration yet: `# name (id)`, the form `config push` resolves
+/// to exactly one component.
+fn new_scope_header(scope: &str, target: &ScopeTarget) -> String {
+    match target {
+        ScopeTarget::Service(id) | ScopeTarget::Worker(id) => format!("# {} ({})", scope, id),
+        ScopeTarget::Application => "# application".to_string(),
+    }
 }
 
 /// Drop valueless entries from a scope that is about to be pushed back, except
@@ -243,10 +256,12 @@ impl CliCommand for SetCommand {
             }
         }
         if !scope_seen && scope != "application" {
-            bail!(
-                "Scope '{}' not found in the current configuration. Known scopes appear as '# <name> (id)' section headers in `forklaunch config pull` output.",
-                scope
-            );
+            // No section for it in this region yet (a region with no
+            // configuration has none): ask the platform whether the
+            // application has such a component, and write to it by id.
+            let target =
+                components::resolve_on_platform(components::fetch(&app).as_ref(), &scope)?;
+            scoped.push(EnvFileItem::SectionHeader(new_scope_header(&scope, &target)));
         }
         if scoped.is_empty() {
             scoped.push(EnvFileItem::SectionHeader(format!("# {}", scope)));
@@ -346,6 +361,20 @@ mod tests {
                 EnvFileItem::SectionHeader(_) => None,
             })
             .collect()
+    }
+
+    /// 2026-12-05: `config set -s <service>` in a region with no
+    /// configuration refused a service the platform deploys. The new section
+    /// header names the component by id, and reads back as that scope.
+    #[test]
+    fn a_scope_new_to_the_region_gets_a_header_by_id() {
+        let header = new_scope_header("billing", &ScopeTarget::Service("svc-7".into()));
+        assert_eq!(header, "# billing (svc-7)");
+        assert!(header_matches_scope(&header, "billing"));
+        assert_eq!(
+            new_scope_header("jobs-worker", &ScopeTarget::Worker("w-1".into())),
+            "# jobs-worker (w-1)"
+        );
     }
 
     #[test]
