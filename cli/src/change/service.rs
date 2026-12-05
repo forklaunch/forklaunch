@@ -18,7 +18,9 @@ use super::core::{
 };
 use crate::{
     CliCommand,
-    change::core::change_database::{change_database_retention_script, change_database_seed_script},
+    change::core::change_database::{
+        change_database_retention_script, change_database_seed_script,
+    },
     constants::{
         Database, ERROR_FAILED_TO_PARSE_MANIFEST, ERROR_FAILED_TO_READ_DOCKER_COMPOSE,
         ERROR_FAILED_TO_READ_MANIFEST, ERROR_FAILED_TO_READ_PACKAGE_JSON, Infrastructure,
@@ -53,7 +55,7 @@ use crate::{
             clean_up_unused_infrastructure_services, remove_redis_from_docker_compose,
             remove_s3_from_docker_compose, update_dockerfile_contents,
         },
-        env::Env,
+        env::read_env_local_or_default,
         format::format_code,
         manifest::{
             InitializableManifestConfig, InitializableManifestConfigMetadata, ManifestData,
@@ -64,12 +66,15 @@ use crate::{
         name::validate_name,
         package_json::{
             application_package_json::ApplicationPackageJson,
-            package_json_constants::{INFRASTRUCTURE_REDIS_VERSION, INFRASTRUCTURE_S3_VERSION, IOREDIS_VERSION},
+            package_json_constants::{
+                INFRASTRUCTURE_REDIS_VERSION, INFRASTRUCTURE_S3_VERSION, IOREDIS_VERSION,
+            },
             project_package_json::ProjectPackageJson,
         },
         removal_template::{RemovalTemplate, remove_template_files},
         rendered_template::{RenderedTemplate, RenderedTemplatesCache, write_rendered_templates},
     },
+    init::rust_project::{self, RustProjectKind},
     prompt::{
         ArrayCompleter, prompt_comma_separated_list_from_selections,
         prompt_field_from_selections_with_validation,
@@ -77,10 +82,10 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(super) struct ServiceCommand;
+pub(crate) struct ServiceCommand;
 
 impl ServiceCommand {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {}
     }
 }
@@ -111,6 +116,29 @@ fn change_name(
     )
 }
 
+/// Point a Compose `depends_on` at `database` instead of whichever database
+/// it named, in that entry's place (appended when it named none).
+fn replace_database_dependency(depends_on: &mut IndexMap<String, DependsOn>, database: &Database) {
+    let mut at = None;
+    for variant in Database::VARIANTS {
+        if let Some((index, _, _)) = depends_on.shift_remove_full(variant) {
+            at.get_or_insert(index);
+        }
+    }
+    let entry = DependsOn {
+        condition: DependencyCondition::ServiceStarted,
+        ..Default::default()
+    };
+    match at {
+        Some(index) => {
+            depends_on.shift_insert(index.min(depends_on.len()), database.to_string(), entry);
+        }
+        None => {
+            depends_on.insert(database.to_string(), entry);
+        }
+    }
+}
+
 fn change_database(
     base_path: &Path,
     database: &Database,
@@ -126,6 +154,41 @@ fn change_database(
     }
 
     let existing_database = manifest_data.database.parse::<Database>()?;
+    // A generated file still as init wrote it is re-rendered for the new
+    // database rather than reprinted from its AST, so the change (and its
+    // inverse) touch only what the database decides.
+    let previous = manifest_data.clone();
+    let next = previous.initialize(InitializableManifestConfigMetadata::Project(
+        ProjectInitializationMetadata {
+            project_name: base_path.file_name().unwrap().to_string_lossy().to_string(),
+            database: Some(database.clone()),
+            infrastructure: None,
+            description: None,
+            worker_type: None,
+        },
+    ));
+    let rerender = |relative: &str, cache: &mut RenderedTemplatesCache| -> Result<bool> {
+        let path = base_path.join(relative);
+        let (Some(current), Some(before), Some(after)) = (
+            cache.get(&path)?,
+            crate::core::template::render_service_template_file(relative, &previous)?,
+            crate::core::template::render_service_template_file(relative, &next)?,
+        ) else {
+            return Ok(false);
+        };
+        if current.content != before {
+            return Ok(false);
+        }
+        cache.insert(
+            path.to_string_lossy().to_string(),
+            RenderedTemplate {
+                path,
+                content: after,
+                context: None,
+            },
+        );
+        Ok(true)
+    };
     manifest_data.database = database.to_string();
 
     let manifest_data_clone = manifest_data.clone();
@@ -157,6 +220,18 @@ fn change_database(
         &mut existing_docker_service_environment,
     )?;
 
+    // A database service added here goes where init puts it, ahead of the
+    // first service that uses it, not at the end of the file.
+    for name in [database.to_string(), "mongo-init".to_string()] {
+        if let (Some(from), Some(to)) = (
+            docker_compose_data.services.get_index_of(&name),
+            docker_compose_data.services.get_index_of(&project.name),
+        ) && from > to
+        {
+            docker_compose_data.services.move_index(from, to);
+        }
+    }
+
     let dockerfile_key = base_path.parent().unwrap().join("Dockerfile");
     let dockerfile = rendered_templates_cache.get(&dockerfile_key)?;
     if let Some(dockerfile_template) = dockerfile {
@@ -180,35 +255,41 @@ fn change_database(
 
     let mut index_map = IndexMap::new();
     let depends_on = docker_service.depends_on.as_mut().unwrap_or(&mut index_map);
-    for database in Database::VARIANTS {
-        if depends_on.contains_key(&database.to_string()) {
-            depends_on.shift_remove(&database.to_string());
+    replace_database_dependency(depends_on, database);
+    // The generated image's migration process waits on the same database.
+    let migration = format!("{}-migrate", project.name);
+    if let Some(depends_on) = docker_compose_data
+        .services
+        .get_mut(&migration)
+        .and_then(|service| service.depends_on.as_mut())
+    {
+        if Database::VARIANTS
+            .iter()
+            .any(|variant| depends_on.contains_key(*variant))
+        {
+            replace_database_dependency(depends_on, database);
         }
     }
-    depends_on.insert(
-        database.to_string(),
-        DependsOn {
-            condition: DependencyCondition::ServiceStarted,
-        },
-    );
 
     let projects = manifest_data.projects.clone();
     clean_up_unused_infrastructure_services(docker_compose_data, projects)?;
 
     let mikro_orm_config_path = base_path.join("mikro-orm.config.ts");
-    rendered_templates_cache.insert(
-        mikro_orm_config_path.to_string_lossy(),
-        RenderedTemplate {
-            path: mikro_orm_config_path.clone(),
-            content: transform_mikroorm_config_ts(
-                rendered_templates_cache,
-                &base_path,
-                &Some(existing_database),
-                database,
-            )?,
-            context: None,
-        },
-    );
+    if !rerender("mikro-orm.config.ts", rendered_templates_cache)? {
+        rendered_templates_cache.insert(
+            mikro_orm_config_path.to_string_lossy(),
+            RenderedTemplate {
+                path: mikro_orm_config_path.clone(),
+                content: transform_mikroorm_config_ts(
+                    rendered_templates_cache,
+                    &base_path,
+                    &Some(existing_database),
+                    database,
+                )?,
+                context: None,
+            },
+        );
+    }
 
     // Update registrations.ts import source for database-specific package
     let registrations_path = base_path.join("registrations.ts");
@@ -217,10 +298,7 @@ fn change_database(
             "@mikro-orm/{}",
             existing_database.to_string().to_lowercase()
         );
-        let new_source = format!(
-            "@mikro-orm/{}",
-            database.to_string().to_lowercase()
-        );
+        let new_source = format!("@mikro-orm/{}", database.to_string().to_lowercase());
         let new_content = template.content.replace(&old_source, &new_source);
         rendered_templates_cache.insert(
             registrations_path.to_string_lossy(),
@@ -233,11 +311,8 @@ fn change_database(
     }
 
     let env_local_path = base_path.join(".env.local");
-    let env_local_content = rendered_templates_cache
-        .get(&env_local_path)?
-        .unwrap()
-        .content;
-    let mut env_local_content = serde_envfile::from_str::<Env>(&env_local_content)?;
+    let mut env_local_content =
+        read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
 
     change_database_env_variables(
         &mut env_local_content,
@@ -252,7 +327,9 @@ fn change_database(
         project_package_json,
         &manifest_data.runtime.parse()?,
         true, // changing database type means we have a database
-    );
+        base_path,
+        rendered_templates_cache,
+    )?;
 
     let removal_template = change_database_base_entity(
         base_path,
@@ -268,7 +345,7 @@ fn change_database(
     }
 
     let test_utils_path = base_path.join("__test__").join("test-utils.ts");
-    if test_utils_path.exists() {
+    if test_utils_path.exists() && !rerender("__test__/test-utils.ts", rendered_templates_cache)? {
         let current_content = rendered_templates_cache.get(&test_utils_path)?;
         if current_content.is_some() || std::fs::read_to_string(&test_utils_path).is_ok() {
             let new_content =
@@ -289,6 +366,32 @@ fn change_database(
                 },
             );
         }
+    }
+
+    // The workspace's shared database entries: the core driver and the
+    // migrate/seed compose services gain the new database, and lose the old
+    // one when no other project still uses it.
+    let workspace = base_path.parent().unwrap();
+    let old_in_use =
+        crate::core::database::database_in_use(&manifest_data.projects, &existing_database);
+    if let Some(scripts) = application_package_json.scripts.as_mut() {
+        crate::core::database::set_database_in_application_scripts(scripts, database, true);
+        if !old_in_use {
+            crate::core::database::set_database_in_application_scripts(
+                scripts,
+                &existing_database,
+                false,
+            );
+        }
+    }
+    crate::core::database::set_core_database(workspace, database, true, rendered_templates_cache)?;
+    if !old_in_use {
+        crate::core::database::set_core_database(
+            workspace,
+            &existing_database,
+            false,
+            rendered_templates_cache,
+        )?;
     }
 
     Ok(())
@@ -339,12 +442,8 @@ fn change_infrastructure(
                     .environment = Some(environment);
 
                 let env_local_path = base_path.join(".env.local");
-                let mut env_local_content = serde_envfile::from_str::<Env>(
-                    &rendered_templates_cache
-                        .get(&env_local_path)?
-                        .unwrap()
-                        .content,
-                )?;
+                let mut env_local_content =
+                    read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
 
                 env_local_content.redis_url = Some("redis://localhost:6379".to_string());
 
@@ -393,11 +492,8 @@ fn change_infrastructure(
                     .forklaunch_infrastructure_redis =
                     Some(INFRASTRUCTURE_REDIS_VERSION.to_string());
 
-                project_package_json
-                    .dependencies
-                    .as_mut()
-                    .unwrap()
-                    .ioredis = Some(IOREDIS_VERSION.to_string());
+                project_package_json.dependencies.as_mut().unwrap().ioredis =
+                    Some(IOREDIS_VERSION.to_string());
 
                 manifest_data.projects.iter_mut().for_each(|project| {
                     if project.name == manifest_data.service_name {
@@ -428,12 +524,8 @@ fn change_infrastructure(
                     .environment = Some(environment);
 
                 let env_local_path = base_path.join(".env.local");
-                let mut env_local_content = serde_envfile::from_str::<Env>(
-                    &rendered_templates_cache
-                        .get(&env_local_path)?
-                        .unwrap()
-                        .content,
-                )?;
+                let mut env_local_content =
+                    read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
 
                 env_local_content.s3_url = Some("http://localhost:9000".to_string());
                 env_local_content.s3_bucket = Some(format!(
@@ -529,12 +621,8 @@ fn change_infrastructure(
                 }
 
                 let env_local_path = base_path.join(".env.local");
-                let mut env_local_content = serde_envfile::from_str::<Env>(
-                    &rendered_templates_cache
-                        .get(&env_local_path)?
-                        .unwrap()
-                        .content,
-                )?;
+                let mut env_local_content =
+                    read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
 
                 env_local_content.redis_url = None;
 
@@ -585,11 +673,8 @@ fn change_infrastructure(
                     .unwrap()
                     .forklaunch_infrastructure_redis = None;
 
-                project_package_json
-                    .dependencies
-                    .as_mut()
-                    .unwrap()
-                    .ioredis = None;
+                // ioredis stays: every generated service declares it,
+                // with or without a cache (see generate_service_package_json).
 
                 manifest_data.projects.iter_mut().for_each(|project| {
                     if project.name == manifest_data.service_name {
@@ -598,40 +683,25 @@ fn change_infrastructure(
                 });
             }
             Infrastructure::S3 => {
-                if !manifest_data.projects.iter_mut().any(|project| {
-                    if let Some(resources) = &mut project.resources {
-                        if let Some(object_store) = &mut resources.object_store {
-                            object_store == &Infrastructure::S3.to_string()
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                }) {
-                    let mut environment = docker_compose
-                        .services
-                        .get_mut(&manifest_data.service_name)
-                        .unwrap()
-                        .environment
-                        .as_ref()
-                        .unwrap()
-                        .clone();
-                    remove_s3_from_docker_compose(docker_compose, &mut environment)?;
-                    docker_compose
-                        .services
-                        .get_mut(&manifest_data.service_name)
-                        .unwrap()
-                        .environment = Some(environment);
-                }
+                // This service's S3 settings go whatever other services use.
+                let mut environment = docker_compose
+                    .services
+                    .get_mut(&manifest_data.service_name)
+                    .unwrap()
+                    .environment
+                    .as_ref()
+                    .unwrap()
+                    .clone();
+                remove_s3_from_docker_compose(docker_compose, &mut environment)?;
+                docker_compose
+                    .services
+                    .get_mut(&manifest_data.service_name)
+                    .unwrap()
+                    .environment = Some(environment);
 
                 let env_local_path = base_path.join(".env.local");
-                let mut env_local_content = serde_envfile::from_str::<Env>(
-                    &rendered_templates_cache
-                        .get(&env_local_path)?
-                        .unwrap()
-                        .content,
-                )?;
+                let mut env_local_content =
+                    read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
 
                 env_local_content.s3_bucket = None;
                 env_local_content.s3_url = None;
@@ -733,8 +803,13 @@ fn service_to_worker(
         },
     );
 
-    // Detect naming convention from existing registrations file
-    let registrations_content = std::fs::read_to_string(base_path.join("registrations.ts"))
+    // Detect naming convention from the registrations file. Read through the
+    // cache, not the filesystem: at this point the transformed registrations
+    // only exist in the cache, and on a chained change the on-disk copy may be
+    // stale (or missing) entirely.
+    let registrations_content = rendered_templates_cache
+        .get(&registrations_path)?
+        .map(|template| template.content)
         .unwrap_or_default();
     let otel_token = if registrations_content.contains("OtelCollector:") {
         "OtelCollector"
@@ -742,15 +817,78 @@ fn service_to_worker(
         "OpenTelemetryCollector"
     };
 
+    // Database workers consume the persisted entity directly; every other
+    // worker type consumes the decrypted event-record interface.
+    let is_database_worker = *worker_type == WorkerType::Database;
+    let event_record_import_path = if is_database_worker {
+        format!("./persistence/entities/{camel_case_name}EventRecord.entity")
+    } else {
+        format!("./domain/types/{camel_case_name}EventRecord.types")
+    };
+
+    // worker.ts previously imported `processEvents`/`processErrors` from
+    // `./services/{name}.service` — a path that no scaffold uses (services live
+    // under ./domain/services) holding symbols the CLI never generated, so the
+    // import could never resolve. Emit the handlers inline instead, typed
+    // against the real WorkerProcessFunction/WorkerFailureHandler contracts, so
+    // the generated worker compiles as-is and the TODO is where the business
+    // logic goes rather than a broken import.
     let worker_ts_path = base_path.join("worker.ts");
     let worker_ts_content = format!(
-        r#"import {{ ci, tokens }} from './bootstrapper';
-import {{ processEvents, processErrors }} from './services/{camel_case_name}.service';
+        r#"import type {{
+  WorkerFailureHandler,
+  WorkerProcessFailureResult,
+  WorkerProcessFunction
+}} from '@forklaunch/interfaces-worker/types';
+import {{ ci, tokens }} from './bootstrapper';
+import type {{ {pascal_case_name}EventRecord }} from '{event_record_import_path}';
 
 /**
  * Creates an instance of OpenTelemetryCollector
  */
 const openTelemetryCollector = ci.resolve(tokens.{otel_token});
+
+/**
+ * TODO: replace this with your own event handling. Return one entry per event
+ * that failed; anything you return here is passed to processErrors below.
+ */
+const processEvents: WorkerProcessFunction<{pascal_case_name}EventRecord> = async (
+  events
+) => {{
+  const failedEvents: WorkerProcessFailureResult<{pascal_case_name}EventRecord>[] = [];
+
+  for (const event of events) {{
+    try {{
+      openTelemetryCollector.info(
+        `processing message from ${{ci.resolve(tokens.QUEUE_NAME)}}: ${{event.message}}`
+      );
+      event.processed = true;
+    }} catch (error) {{
+      failedEvents.push({{
+        value: event,
+        error: error as Error
+      }});
+    }}
+  }}
+
+  return failedEvents;
+}};
+
+/**
+ * TODO: replace this with your own failure handling (dead letter queue, alert,
+ * retry budget, ...).
+ */
+const processErrors: WorkerFailureHandler<{pascal_case_name}EventRecord> = async (
+  results
+) => {{
+  results.forEach((result) => {{
+    openTelemetryCollector.error(
+      result.error,
+      'error processing message',
+      result.value
+    );
+  }});
+}};
 
 /**
  * Main worker entry point
@@ -766,7 +904,8 @@ const openTelemetryCollector = ci.resolve(tokens.{otel_token});
   openTelemetryCollector.info('🎉 {pascal_case_name} Worker is running! 🎉');
 }})();
 "#,
-        camel_case_name = camel_case_name,
+        event_record_import_path = event_record_import_path,
+        otel_token = otel_token,
         pascal_case_name = pascal_case_name
     );
     rendered_templates_cache.insert(
@@ -781,8 +920,15 @@ const openTelemetryCollector = ci.resolve(tokens.{otel_token});
     let entities_dir = base_path.join("persistence").join("entities");
     let event_entity_path = entities_dir.join(format!("{}EventRecord.entity.ts", camel_case_name));
     let is_mongo = manifest_data.database == "mongodb";
+    // `defineEntity` produces a VALUE. Without the companion `InferEntity` type
+    // alias, registrations.ts writing `WorkerProcessFunction<XEventRecord>`
+    // fails with TS2749 ("refers to a value, but is being used as a type").
+    // The alias shares the entity's name so the single import serves both the
+    // value and the type position, which is what the `init worker` template
+    // does.
     let event_entity_content = format!(
         r#"import {{ defineEntity, p }} from '@mikro-orm/core';
+import type {{ InferEntity }} from '@mikro-orm/core';
 import {{ {mongo_prefix}sqlBaseProperties }} from '@{app_name}/core';
 
 export const {pascal_case_name}EventRecord = defineEntity({{
@@ -794,6 +940,10 @@ export const {pascal_case_name}EventRecord = defineEntity({{
     retryCount: p.integer(),
   }},
 }});
+
+export type {pascal_case_name}EventRecord = InferEntity<
+  typeof {pascal_case_name}EventRecord
+>;
 "#,
         mongo_prefix = if is_mongo { "no" } else { "" },
         app_name = manifest_data.app_name,
@@ -807,6 +957,32 @@ export const {pascal_case_name}EventRecord = defineEntity({{
             context: None,
         },
     );
+
+    // mikro-orm.config.ts discovers entities through
+    // `import * as entities from './persistence/entities'`, so an entity that
+    // the barrel file does not re-export is invisible to the ORM: no migration
+    // is ever generated for it and the DatabaseWorkerConsumer has no table to
+    // read. Re-export it, the way the `init worker` template does.
+    let entities_index_path = entities_dir.join("index.ts");
+    let event_entity_export = format!("export * from './{camel_case_name}EventRecord.entity';");
+    let entities_index_content = rendered_templates_cache
+        .get(&entities_index_path)?
+        .map(|template| template.content);
+    let updated_entities_index = match entities_index_content {
+        Some(content) if content.contains(&format!("{camel_case_name}EventRecord.entity")) => None,
+        Some(content) => Some(format!("{}\n{}\n", content.trim_end(), event_entity_export)),
+        None => Some(format!("{event_entity_export}\n")),
+    };
+    if let Some(content) = updated_entities_index {
+        rendered_templates_cache.insert(
+            entities_index_path.to_string_lossy().to_string(),
+            RenderedTemplate {
+                path: entities_index_path.clone(),
+                content,
+                context: None,
+            },
+        );
+    }
 
     // Generate the event record interface type file
     let types_dir = base_path.join("domain").join("types");
@@ -833,12 +1009,8 @@ export interface {pascal_case_name}EventRecord extends WorkerEventEntity {{
     );
 
     let env_local_path = base_path.join(".env.local");
-    let mut env_local_content = serde_envfile::from_str::<Env>(
-        &rendered_templates_cache
-            .get(&env_local_path)?
-            .unwrap()
-            .content,
-    )?;
+    let mut env_local_content =
+        read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
     env_local_content.queue_name =
         Some(format!("{}-{}-queue", manifest_data.app_name, project_name));
     rendered_templates_cache.insert(
@@ -851,9 +1023,9 @@ export interface {pascal_case_name}EventRecord extends WorkerEventEntity {{
     );
 
     use crate::core::package_json::package_json_constants::{
-        project_start_server_script, project_start_worker_script, WORKER_BULLMQ_VERSION,
-        WORKER_DATABASE_VERSION, WORKER_INTERFACES_VERSION, WORKER_KAFKA_VERSION,
-        WORKER_REDIS_VERSION,
+        WORKER_BULLMQ_VERSION, WORKER_DATABASE_VERSION, WORKER_INTERFACES_VERSION,
+        WORKER_KAFKA_VERSION, WORKER_REDIS_VERSION, project_start_server_script,
+        project_start_worker_script,
     };
 
     let database = manifest_data.database.parse::<Database>().ok();
@@ -862,9 +1034,7 @@ export interface {pascal_case_name}EventRecord extends WorkerEventEntity {{
         crate::constants::Runtime::Node => {
             "tsx watch --clear-screen=false ./worker.ts | pino-pretty".to_string()
         }
-        crate::constants::Runtime::Bun => {
-            "bun --watch ./worker.ts | pino-pretty".to_string()
-        }
+        crate::constants::Runtime::Bun => "bun --watch ./worker.ts | pino-pretty".to_string(),
     });
     scripts.start_server = Some(project_start_server_script(runtime, database));
     scripts.start_worker = Some(project_start_worker_script(runtime, database));
@@ -896,7 +1066,7 @@ export interface {pascal_case_name}EventRecord extends WorkerEventEntity {{
                 project.metadata = Some(ProjectMetadata {
                     r#type: Some(worker_type.to_string()),
                     hosting_type: None,
-                    privileged: None,
+                    ..ProjectMetadata::default()
                 });
             }
         }
@@ -983,7 +1153,10 @@ This service has been converted to a worker of type `{worker_type}`.
         },
     );
 
-    log_warn!(stdout, "Service converted to worker. See README-MIGRATION.md for next steps.");
+    log_warn!(
+        stdout,
+        "Service converted to worker. See README-MIGRATION.md for next steps."
+    );
 
     Ok(())
 }
@@ -1056,6 +1229,58 @@ impl CliCommand for ServiceCommand {
 
         let (app_root_path, project_name) = find_app_root_path(matches, RequiredLocation::Project)?;
         let manifest_path = app_root_path.join(".forklaunch").join("manifest.toml");
+        crate::init::rust_project::preflight_mixed_images(&app_root_path)?;
+        let rust_project_name = project_name
+            .clone()
+            .context("Project path is required for Rust service changes")?;
+        if rust_project::is_rust_project(&app_root_path, &rust_project_name)? {
+            let name = matches.get_one::<String>("name").map(String::as_str);
+            if let Some(name) = name
+                && !validate_name(name)
+            {
+                anyhow::bail!(
+                    "Service name must start with a letter and use only letters, digits, '-' and '_'"
+                );
+            }
+            let to_kind = match matches.get_one::<String>("to").map(String::as_str) {
+                Some("worker") => Some(RustProjectKind::Worker),
+                _ => None,
+            };
+            let infrastructure = crate::infra::native_local::requested(matches);
+            if to_kind.is_some() && infrastructure.is_some() {
+                anyhow::bail!(
+                    "Change native service infrastructure before converting it to a worker"
+                );
+            }
+            let changed_name = rust_project::change_rust_project(
+                &app_root_path,
+                &rust_project_name,
+                name,
+                matches.get_one::<String>("description").map(String::as_str),
+                matches.get_one::<String>("database").map(String::as_str),
+                matches.get_one::<String>("type").map(String::as_str),
+                to_kind,
+                matches.get_flag("dryrun"),
+            )?;
+            if let Some(desired) = infrastructure {
+                let service = if matches.get_flag("dryrun") {
+                    rust_project_name.as_str()
+                } else {
+                    changed_name.as_str()
+                };
+                crate::infra::native_local::reconcile(
+                    matches,
+                    &app_root_path,
+                    service,
+                    &desired,
+                    true,
+                )?;
+            }
+            if !matches.get_flag("dryrun") {
+                log_ok!(stdout, "{} changed successfully!", changed_name);
+            }
+            return Ok(());
+        }
 
         let existing_manifest_data = toml::from_str::<ServiceManifestData>(
             &rendered_templates_cache
@@ -1194,7 +1419,8 @@ impl CliCommand for ServiceCommand {
                         path: service_base_path.join("package.json"),
                         content: serde_json::to_string_pretty(&project_package_json_to_write)?,
                         context: None,
-                    },
+                    }
+                    .preserving_json_layout(),
                 );
 
                 let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache
@@ -1211,6 +1437,10 @@ impl CliCommand for ServiceCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "database", "description", "infrastructure"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -1237,7 +1467,7 @@ impl CliCommand for ServiceCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Service name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Service name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -1380,6 +1610,20 @@ impl CliCommand for ServiceCommand {
         }
 
         if let Some(name) = name {
+            let old = service_base_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid project directory")?;
+            if crate::sdk::typescript_build::preflight_lifecycle(&app_root_path, old)? {
+                anyhow::ensure!(
+                    old == name
+                        || !crate::sdk::typescript_build::has_contract_build(
+                            &app_root_path,
+                            &name
+                        )?,
+                    "Destination contract hook already exists"
+                );
+            }
             move_templates.push(change_name(
                 &service_base_path,
                 &name,
@@ -1418,7 +1662,8 @@ impl CliCommand for ServiceCommand {
                 path: application_package_json_path.into(),
                 content: serde_json::to_string_pretty(&application_package_json_to_write)?,
                 context: None,
-            },
+            }
+            .preserving_json_layout(),
         );
 
         rendered_templates_cache.insert(
@@ -1430,7 +1675,8 @@ impl CliCommand for ServiceCommand {
                 path: project_package_json_path.into(),
                 content: serde_json::to_string_pretty(&project_json_to_write)?,
                 context: None,
-            },
+            }
+            .preserving_json_layout(),
         );
 
         let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache
@@ -1443,7 +1689,28 @@ impl CliCommand for ServiceCommand {
         move_template_files(&move_templates, dryrun, &mut stdout)?;
 
         if !dryrun {
-            log_ok!(stdout, "{} changed successfully!", &manifest_data.service_name);
+            let old = service_base_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid project directory")?;
+            // Image planning reads the workspace members, so move the SDK
+            // member before the hook rename refreshes the images.
+            crate::init::rust_project::rename_typescript_sdk_member(
+                &app_root_path,
+                &service_base_path,
+                &service_base_path.with_file_name(&manifest_data.service_name),
+            )?;
+            crate::sdk::typescript_build::rename_hook(
+                &app_root_path,
+                old,
+                &manifest_data.service_name,
+            )?;
+            crate::init::rust_project::refresh_mixed_images(&app_root_path)?;
+            log_ok!(
+                stdout,
+                "{} changed successfully!",
+                &manifest_data.service_name
+            );
             format_code(&service_base_path, &manifest_data.runtime.parse()?);
         }
 
@@ -1564,16 +1831,15 @@ database = "postgresql"
         write(base.join(".env.local"), "").unwrap();
 
         let raw: ServiceManifestData = toml::from_str(MANIFEST_TOML).unwrap();
-        let manifest =
-            raw.initialize(InitializableManifestConfigMetadata::Project(
-                ProjectInitializationMetadata {
-                    project_name: "test-svc".to_string(),
-                    database: None,
-                    infrastructure: None,
-                    description: None,
-                    worker_type: None,
-                },
-            ));
+        let manifest = raw.initialize(InitializableManifestConfigMetadata::Project(
+            ProjectInitializationMetadata {
+                project_name: "test-svc".to_string(),
+                database: None,
+                infrastructure: None,
+                description: None,
+                worker_type: None,
+            },
+        ));
 
         let mut docker_compose = DockerCompose::default();
         docker_compose.services.insert(
@@ -1619,8 +1885,14 @@ database = "postgresql"
 
         // 2. service environment must have S3 env vars injected
         let env = docker.services["test-svc"].environment.as_ref().unwrap();
-        assert!(env.contains_key("S3_URL"), "Expected S3_URL in service environment");
-        assert!(env.contains_key("S3_BUCKET"), "Expected S3_BUCKET in service environment");
+        assert!(
+            env.contains_key("S3_URL"),
+            "Expected S3_URL in service environment"
+        );
+        assert!(
+            env.contains_key("S3_BUCKET"),
+            "Expected S3_BUCKET in service environment"
+        );
 
         // 3. manifest object_store must be recorded as "s3"
         let project = manifest
@@ -1645,10 +1917,7 @@ database = "postgresql"
         );
 
         // 5. registrations.ts in cache must have S3 content injected
-        let reg = cache
-            .get(base.join("registrations.ts"))
-            .unwrap()
-            .unwrap();
+        let reg = cache.get(base.join("registrations.ts")).unwrap().unwrap();
         assert!(
             reg.content.contains("S3ObjectStore") || reg.content.contains("s3Url"),
             "Expected S3 import/usage in registrations.ts cache"
@@ -1788,7 +2057,11 @@ database = "postgresql"
         )
         .unwrap();
 
-        write(base.join("mikro-orm.config.ts"), POSTGRESQL_MIKRO_ORM_CONFIG).unwrap();
+        write(
+            base.join("mikro-orm.config.ts"),
+            POSTGRESQL_MIKRO_ORM_CONFIG,
+        )
+        .unwrap();
         write(base.join(".env.local"), "").unwrap();
         write(
             base.join("registrations.ts"),
@@ -1833,8 +2106,7 @@ database = "postgresql"
 
     #[test]
     fn test_change_database_postgresql_to_mysql_updates_manifest_and_mikroorm_config() {
-        let (tmp, mut manifest, mut docker, mut app_pkg, mut project_pkg) =
-            setup_change_database();
+        let (tmp, mut manifest, mut docker, mut app_pkg, mut project_pkg) = setup_change_database();
         let base = tmp.path().join("test-svc");
         let mut removal_templates = Vec::new();
         let mut cache = RenderedTemplatesCache::new();
@@ -1853,7 +2125,11 @@ database = "postgresql"
 
         // 1. manifest database must be updated
         assert_eq!(manifest.database, "mysql");
-        let project = manifest.projects.iter().find(|p| p.name == "test-svc").unwrap();
+        let project = manifest
+            .projects
+            .iter()
+            .find(|p| p.name == "test-svc")
+            .unwrap();
         assert_eq!(
             project.resources.as_ref().unwrap().database,
             Some("mysql".to_string())
@@ -1876,10 +2152,7 @@ database = "postgresql"
         );
 
         // 3. registrations.ts import source must be updated
-        let reg = cache
-            .get(base.join("registrations.ts"))
-            .unwrap()
-            .unwrap();
+        let reg = cache.get(base.join("registrations.ts")).unwrap().unwrap();
         assert!(
             reg.content.contains("@mikro-orm/mysql"),
             "Expected @mikro-orm/mysql in registrations.ts: {}",

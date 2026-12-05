@@ -1,6 +1,7 @@
 {
   "name": "@forklaunch/blueprint",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "private": true,
   "description": "",
   "keywords": [],
   "license": "ISC",
@@ -40,34 +41,36 @@
     "seed": "docker compose -f docker-compose.base.yml up -d postgres && pnpm -r run seed",
     "test": "pnpm vitest --passWithNoTests",
     "types:watch": "tsc -b -w",
-    "up:packages": "pnpm -r update --latest"
+    "up:packages": "pnpm -r update --latest \"!uWebSockets.js\" \"!stripe\""
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.7",
-    "@changesets/cli": "^2.31.1",
+    "@biomejs/biome": "2.6.10",
+    "@changesets/cli": "^3.1.0",
     "@eslint/js": "^10.0.1",
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.2.0",
-    "eslint": "^10.8.1",
-    "globals": "^17.9.0",
-    "jest": "^30.4.2",
-    "lint-staged": "^17.3.0",
-    "oxlint": "^1.78.0",
-    "prettier": "^3.9.6",
-    "sort-package-json": "^4.0.0",
-    "ts-jest": "^29.4.12",
-    "tsup": "^8.5.1",
-    "tsx": "^4.23.12",
-    "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-eslint": "^8.67.0",
-    "vitest": "^4.1.10"
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "jest": "^30.5.2",
+    "lint-staged": "^17.6.3",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "prettier": "^3.10.2",
+    "sort-package-json": "^4.1.0",
+    "ts-jest": "^29.4.15",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@forklaunch/common": "^1.2.23",
-    "@forklaunch/core": "^1.5.15",
-    "@forklaunch/express": "^1.2.39",
-    "@forklaunch/hyper-express": "^1.2.39",
-    "@forklaunch/universal-sdk": "^1.2.24",
-    "@forklaunch/validator": "^1.2.24"
+    "@forklaunch/common": "^2.0.0",
+    "@forklaunch/core": "^4.8.0",
+    "@forklaunch/express": "^2.2.3",
+    "@forklaunch/hyper-express": "^2.2.3",
+    "@forklaunch/universal-sdk": "^1.4.2",
+    "@forklaunch/validator": "^1.3.1",
+    "uWebSockets.js": "github:uNetworking/uWebSockets.js#v20.52.0"
   }
 }

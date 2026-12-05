@@ -8,29 +8,60 @@ on:
     paths:
       - 'framework/**'
   pull_request:
-    paths:
-      - 'framework/**'
+
+permissions:
+  contents: read
 
 jobs:
+  # Which suites this pull request can affect (.github/ci/impact.py). Pushes
+  # and dispatches run everything.
+  changes:
+    name: Changed paths
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      full: ${{ github.event_name != 'pull_request' }}
+
   build:
+    name: Build framework packages
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.impacts), 'framework')
     runs-on: ubuntu-latest
     container: ubuntu
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v4.4.0
         with:
-          version: 11.1.0
+          version: 11.28.7
 
+      # The bare `ubuntu` container talks to archive.ubuntu.com directly, which
+      # is sometimes unreachable from Actions for an hour at a time (2026-11-29:
+      # three runs in a row failed with "Unable to locate package git").
+      # Retry, and fall back to the Azure mirror that GitHub's own runner
+      # images use.
       - name: Install system dependencies
-        run: apt-get update && apt-get install -y git libatomic1
+        run: |
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
+              && apt-get install -y git libatomic1; then
+              exit 0
+            fi
+            echo "apt attempt $attempt failed; switching to azure.archive.ubuntu.com"
+            sed -i -E 's#https?://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' \
+              /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            sleep 10
+          done
+          exit 1
 
       - name: Install dependencies
         working-directory: ./framework
@@ -43,3 +74,21 @@ jobs:
       - name: Run tests
         working-directory: ./framework
         run: pnpm test
+
+  # The status to require: passes when the build passed or was not needed.
+  ok:
+    name: Build Framework
+    needs: [changes, build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the build passed or was not needed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RESULT: ${{ needs.build.result }}
+          NEEDED: ${{ contains(fromJSON(needs.changes.outputs.impacts || '["all"]'), 'framework') }}
+        run: |
+          echo "changes: $CHANGES, build: $RESULT (needed: $NEEDED)"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && [ "$NEEDED" = false ]; }

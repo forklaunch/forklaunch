@@ -1,8 +1,8 @@
 import { createConfigInjector, getEnvVar, Lifetime } from '@forklaunch/core/services';
-import { FieldEncryptor, registerEncryptor } from '@forklaunch/core/persistence';
+import { FieldEncryptor, parseEncryptionKeyList, registerEncryptor } from '@forklaunch/core/persistence';
 
 import { Migrator } from '@mikro-orm/migrations{{#is_mongo}}-mongodb{{/is_mongo}}';
-import { number, SchemaValidator, string } from '@{{app_name}}/core';
+import { number, optional, SchemaValidator, string } from '@{{app_name}}/core';
 {{^is_mongo}}import { Platform, TextType, Type } from '@mikro-orm/core';{{/is_mongo}}
 import { defineConfig } from '@mikro-orm/{{database}}';
 import dotenv from 'dotenv';
@@ -49,6 +49,11 @@ const configInjector = createConfigInjector(
       lifetime: Lifetime.Singleton,
       type: string,
       value: getEnvVar('ENCRYPTION_KEY')
+    },
+    LEGACY_ENCRYPTION_KEYS: {
+      lifetime: Lifetime.Singleton,
+      type: optional(string),
+      value: getEnvVar('LEGACY_ENCRYPTION_KEYS')
     }
   }
 );
@@ -60,11 +65,22 @@ export const validConfigInjector = configInjector.validateConfigSingletons(
 const tokens = validConfigInjector.tokens();
 
 //! Register the field encryptor
-registerEncryptor(new FieldEncryptor(validConfigInjector.resolve(tokens.ENCRYPTION_KEY)));
+registerEncryptor(
+  new FieldEncryptor(validConfigInjector.resolve(tokens.ENCRYPTION_KEY), {
+    previousKeys: parseEncryptionKeyList(
+      validConfigInjector.resolve(tokens.LEGACY_ENCRYPTION_KEYS)
+    )
+  })
+);
 
 //! Define the mikro-orm options config
 const mikroOrmOptionsConfig = defineConfig({ {{#is_mongo}}
-  clientUrl: `mongodb://${validConfigInjector.resolve(
+  // Deployed, the platform sets DB_URL (Amazon DocumentDB needs tls=true,
+  // replicaSet=rs0 and retryWrites=false); locally, without it, the URL is
+  // built from DB_HOST/DB_PORT for the docker-compose replica set.
+  clientUrl:
+    getEnvVar('DB_URL') ||
+    `mongodb://${validConfigInjector.resolve(
     tokens.DB_USER
   )}:${validConfigInjector.resolve(
     tokens.DB_PASSWORD
@@ -74,7 +90,12 @@ const mikroOrmOptionsConfig = defineConfig({ {{#is_mongo}}
     tokens.DB_PORT
   )}/${validConfigInjector.resolve(
     tokens.DB_NAME
-  )}?authSource=admin&directConnection=true&replicaSet=rs0`,{{/is_mongo}}{{^is_mongo}}
+  )}?authSource=admin&directConnection=true&replicaSet=rs0`,
+  // The platform's DB_URL names the database in its path; dbName from DB_NAME
+  // is set anyway, so a DB_URL without a path still selects the right one.
+  dbName: validConfigInjector.resolve(
+    tokens.DB_NAME
+  ),{{/is_mongo}}{{^is_mongo}}
   dbName: validConfigInjector.resolve(
     tokens.DB_NAME
   ),{{^is_in_memory_database}}
@@ -101,7 +122,18 @@ const mikroOrmOptionsConfig = defineConfig({ {{#is_mongo}}
   },{{#is_postgres}}
   // per-app schema on shared-infrastructure tiers (one database, many schemas)
   schema: getEnvVar('DB_SCHEMA') || 'public',{{/is_postgres}}{{/is_in_memory_database}}{{/is_mongo}}
-  entities: Object.values(entities),
+  // Annotated because a module can legitimately start with no entities: over an
+  // empty entities module Object.values() widens to unknown[], which MikroORM
+  // rejects, so the module fails to build the moment it is scaffolded. The
+  // annotation names the shape MikroORM accepts rather than one concrete kind —
+  // modules define entities as schemas or as classes, and a cast to either one
+  // alone rejects the other. Reading the type off `defineConfig` states that
+  // requirement directly instead of restating it with `any` in it, and takes no
+  // extra import — `forklaunch change service` rewrites the driver import
+  // wholesale when the database changes, which would drop one.
+  entities: Object.values(entities) as Parameters<
+    typeof defineConfig
+  >[0]['entities'],
   debug: validConfigInjector.resolve(
     tokens.NODE_ENV
   ) === 'development',

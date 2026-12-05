@@ -18,7 +18,9 @@ use super::core::{
 };
 use crate::{
     CliCommand,
-    change::core::change_database::{change_database_retention_script, change_database_seed_script},
+    change::core::change_database::{
+        change_database_retention_script, change_database_seed_script,
+    },
     constants::{
         Database, ERROR_FAILED_TO_PARSE_MANIFEST, ERROR_FAILED_TO_READ_DOCKER_COMPOSE,
         ERROR_FAILED_TO_READ_MANIFEST, ERROR_FAILED_TO_READ_PACKAGE_JSON, Infrastructure,
@@ -42,7 +44,7 @@ use crate::{
             add_redis_to_docker_compose, clean_up_unused_infrastructure_services,
             remove_service_from_docker_compose,
         },
-        env::Env,
+        env::read_env_local_or_default,
         format::format_code,
         manifest::{
             InitializableManifestConfig, InitializableManifestConfigMetadata, ManifestData,
@@ -56,8 +58,8 @@ use crate::{
             package_json_constants::{
                 BULLMQ_VERSION, INFRASTRUCTURE_REDIS_VERSION, IOREDIS_VERSION,
                 MIKRO_ORM_CORE_VERSION, MIKRO_ORM_DATABASE_VERSION, MIKRO_ORM_MIGRATIONS_VERSION,
-                WORKER_BULLMQ_VERSION, WORKER_DATABASE_VERSION,
-                WORKER_KAFKA_VERSION, WORKER_REDIS_VERSION,
+                WORKER_BULLMQ_VERSION, WORKER_DATABASE_VERSION, WORKER_KAFKA_VERSION,
+                WORKER_REDIS_VERSION,
             },
             project_package_json::ProjectPackageJson,
         },
@@ -66,6 +68,7 @@ use crate::{
             RenderedTemplate, RenderedTemplatesCache, TEMPLATES_DIR, write_rendered_templates,
         },
     },
+    init::rust_project::{self, RustProjectKind},
     prompt::{ArrayCompleter, prompt_field_from_selections_with_validation},
 };
 
@@ -127,7 +130,8 @@ fn change_type(
     rendered_templates_cache: &mut RenderedTemplatesCache,
     removal_templates: &mut Vec<RemovalTemplate>,
 ) -> Result<()> {
-    let next_redis_partition = crate::core::manifest::next_available_redis_partition(&manifest_data.projects);
+    let next_redis_partition =
+        crate::core::manifest::next_available_redis_partition(&manifest_data.projects);
 
     let project_entry = manifest_data
         .projects
@@ -182,12 +186,8 @@ fn change_type(
         .clone();
 
     let env_local_path = base_path.join(".env.local");
-    let mut env_local_content: Env = serde_envfile::from_str(
-        &rendered_templates_cache
-            .get(&env_local_path)?
-            .unwrap()
-            .content,
-    )?;
+    let mut env_local_content =
+        read_env_local_or_default(rendered_templates_cache, &env_local_path)?;
 
     env_local_content.db_name = None;
     env_local_content.db_host = None;
@@ -206,11 +206,8 @@ fn change_type(
                 Some(WORKER_BULLMQ_VERSION.to_string());
             dependencies.forklaunch_infrastructure_redis =
                 Some(INFRASTRUCTURE_REDIS_VERSION.to_string());
-            project_package_json
-                .dependencies
-                .as_mut()
-                .unwrap()
-                .ioredis = Some(IOREDIS_VERSION.to_string());
+            project_package_json.dependencies.as_mut().unwrap().ioredis =
+                Some(IOREDIS_VERSION.to_string());
             resources.cache = Some(WorkerType::RedisCache.to_string());
             resources.redis_partition = Some(next_redis_partition);
             let _ = add_redis_to_docker_compose(
@@ -219,7 +216,8 @@ fn change_type(
                 &mut environment,
                 next_redis_partition,
             );
-            env_local_content.redis_url = Some(format!("redis://localhost:6379/{}", next_redis_partition));
+            env_local_content.redis_url =
+                Some(format!("redis://localhost:6379/{}", next_redis_partition));
         }
         WorkerType::Database => {
             let db = database.unwrap();
@@ -301,7 +299,9 @@ fn change_type(
                 project_package_json,
                 &manifest_data.runtime.parse()?,
                 true,
-            );
+                base_path,
+                rendered_templates_cache,
+            )?;
 
             rendered_templates_cache.insert(
                 base_path.join("mikro-orm.config.ts").to_string_lossy(),
@@ -337,11 +337,8 @@ fn change_type(
                 Some(WORKER_REDIS_VERSION.to_string());
             dependencies.forklaunch_infrastructure_redis =
                 Some(INFRASTRUCTURE_REDIS_VERSION.to_string());
-            project_package_json
-                .dependencies
-                .as_mut()
-                .unwrap()
-                .ioredis = Some(IOREDIS_VERSION.to_string());
+            project_package_json.dependencies.as_mut().unwrap().ioredis =
+                Some(IOREDIS_VERSION.to_string());
             resources.cache = Some(WorkerType::RedisCache.to_string());
             resources.redis_partition = Some(next_redis_partition);
             let _ = add_redis_to_docker_compose(
@@ -350,7 +347,8 @@ fn change_type(
                 &mut environment,
                 next_redis_partition,
             );
-            env_local_content.redis_url = Some(format!("redis://localhost:6379/{}", next_redis_partition));
+            env_local_content.redis_url =
+                Some(format!("redis://localhost:6379/{}", next_redis_partition));
         }
         WorkerType::Kafka => {
             dependencies.forklaunch_implementation_worker_kafka =
@@ -383,17 +381,24 @@ fn change_type(
         },
     );
 
-    docker_compose_data
-        .services
-        .get_mut(&format!("{}-worker", &manifest_data.worker_name))
-        .unwrap()
-        .environment = Some(environment.clone());
+    let worker_service_name = format!("{}-worker", &manifest_data.worker_name);
+    if let Some(worker_service) = docker_compose_data.services.get_mut(&worker_service_name) {
+        worker_service.environment = Some(environment.clone());
+    }
 
-    docker_compose_data
-        .services
-        .get_mut(&format!("{}-server", &manifest_data.worker_name))
-        .unwrap()
-        .environment = Some(environment.clone());
+    // The worker's HTTP server service is usually "{name}-server", but apps
+    // scaffolded by older CLI versions name it with the bare project name (or
+    // "-service"). Resolve whichever key actually exists rather than assuming
+    // "-server" and panicking on the unwrap when it is absent.
+    let server_service_name = ["-server", "", "-service"]
+        .iter()
+        .map(|suffix| format!("{}{}", &manifest_data.worker_name, suffix))
+        .find(|name| docker_compose_data.services.contains_key(name));
+    if let Some(server_service) =
+        server_service_name.and_then(|name| docker_compose_data.services.get_mut(&name))
+    {
+        server_service.environment = Some(environment.clone());
+    }
 
     let _ = clean_up_unused_infrastructure_services(
         docker_compose_data,
@@ -455,14 +460,26 @@ fn change_type(
         if is_database_worker {
             // Switch import from types file to entities
             content = content.replace(
-                &format!("import type {{ {}EventRecord }} from './domain/types/{}EventRecord.types';", pascal_case_name, camel_case_name),
-                &format!("import type {{ {}EventRecord }} from './persistence/entities';", pascal_case_name),
+                &format!(
+                    "import type {{ {}EventRecord }} from './domain/types/{}EventRecord.types';",
+                    pascal_case_name, camel_case_name
+                ),
+                &format!(
+                    "import type {{ {}EventRecord }} from './persistence/entities';",
+                    pascal_case_name
+                ),
             );
         } else {
             // Switch import from entities to types file
             content = content.replace(
-                &format!("import type {{ {}EventRecord }} from './persistence/entities';", pascal_case_name),
-                &format!("import type {{ {}EventRecord }} from './domain/types/{}EventRecord.types';", pascal_case_name, camel_case_name),
+                &format!(
+                    "import type {{ {}EventRecord }} from './persistence/entities';",
+                    pascal_case_name
+                ),
+                &format!(
+                    "import type {{ {}EventRecord }} from './domain/types/{}EventRecord.types';",
+                    pascal_case_name, camel_case_name
+                ),
             );
         }
 
@@ -604,7 +621,10 @@ This worker has been converted back to a service.
         },
     );
 
-    log_warn!(stdout, "Worker converted to service. See README-MIGRATION.md.");
+    log_warn!(
+        stdout,
+        "Worker converted to service. See README-MIGRATION.md."
+    );
 
     Ok(())
 }
@@ -667,6 +687,38 @@ impl CliCommand for WorkerCommand {
 
         let (app_root_path, project_name) = find_app_root_path(matches, RequiredLocation::Project)?;
         let manifest_path = app_root_path.join(".forklaunch").join("manifest.toml");
+        crate::init::rust_project::preflight_mixed_images(&app_root_path)?;
+        let rust_project_name = project_name
+            .clone()
+            .context("Project path is required for Rust worker changes")?;
+        if rust_project::is_rust_project(&app_root_path, &rust_project_name)? {
+            let name = matches.get_one::<String>("name").map(String::as_str);
+            if let Some(name) = name
+                && !validate_name(name)
+            {
+                anyhow::bail!(
+                    "Worker name must start with a letter and use only letters, digits, '-' and '_'"
+                );
+            }
+            let to_kind = match matches.get_one::<String>("to").map(String::as_str) {
+                Some("service") => Some(RustProjectKind::Service),
+                _ => None,
+            };
+            let changed_name = rust_project::change_rust_project(
+                &app_root_path,
+                &rust_project_name,
+                name,
+                matches.get_one::<String>("description").map(String::as_str),
+                matches.get_one::<String>("database").map(String::as_str),
+                matches.get_one::<String>("type").map(String::as_str),
+                to_kind,
+                matches.get_flag("dryrun"),
+            )?;
+            if !matches.get_flag("dryrun") {
+                log_ok!(stdout, "{} changed successfully!", changed_name);
+            }
+            return Ok(());
+        }
 
         let existing_manifest_data: WorkerManifestData = toml::from_str::<WorkerManifestData>(
             &rendered_templates_cache
@@ -784,7 +836,8 @@ impl CliCommand for WorkerCommand {
                         path: worker_base_path.parent().unwrap().join("package.json"),
                         content: serde_json::to_string_pretty(&application_package_json_to_write)?,
                         context: None,
-                    },
+                    }
+                    .preserving_json_layout(),
                 );
 
                 rendered_templates_cache.insert(
@@ -796,7 +849,8 @@ impl CliCommand for WorkerCommand {
                         path: worker_base_path.join("package.json"),
                         content: serde_json::to_string_pretty(&project_package_json_to_write)?,
                         context: None,
-                    },
+                    }
+                    .preserving_json_layout(),
                 );
 
                 let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache
@@ -813,6 +867,10 @@ impl CliCommand for WorkerCommand {
         let selected_options = if matches.ids().all(|id| id == "dryrun" || id == "confirm") {
             let options = vec!["name", "type", "description"];
 
+            crate::core::interactive::require_interactive(
+                &crate::prompt::change_flags(&options),
+                "What would you like to change?",
+            )?;
             let selections = MultiSelect::with_theme(&ColorfulTheme::default())
                 .with_prompt("What would you like to change?")
                 .items(&options)
@@ -839,7 +897,7 @@ impl CliCommand for WorkerCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Worker name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Worker name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -931,17 +989,40 @@ impl CliCommand for WorkerCommand {
         )?;
 
         if let Some(r#type) = r#type {
-            change_type(
-                &worker_base_path,
-                &r#type.parse()?,
-                database,
-                &mut manifest_data,
-                &mut application_package_json_to_write,
-                &mut project_json_to_write,
-                &mut docker_compose_data,
-                &mut rendered_templates_cache,
-                &mut removal_templates,
-            )?
+            let requested_type = r#type.parse::<WorkerType>()?;
+            let current_type = manifest_data.worker_type.parse::<WorkerType>().ok();
+            let current_database = manifest_data
+                .database
+                .as_ref()
+                .and_then(|db| db.parse::<Database>().ok());
+
+            // Re-running a change to the type the worker already is (same type,
+            // and same database for database workers) is a no-op. Skip the type
+            // transformation instead of running it, which resets resources and
+            // can panic on legacy docker-compose layouts.
+            let already_that_type = current_type == Some(requested_type)
+                && (requested_type != WorkerType::Database || current_database == database);
+
+            if already_that_type {
+                log_info!(
+                    stdout,
+                    "worker {} is already type {}, skipping type change",
+                    manifest_data.worker_name,
+                    requested_type.to_string()
+                );
+            } else {
+                change_type(
+                    &worker_base_path,
+                    &requested_type,
+                    database,
+                    &mut manifest_data,
+                    &mut application_package_json_to_write,
+                    &mut project_json_to_write,
+                    &mut docker_compose_data,
+                    &mut rendered_templates_cache,
+                    &mut removal_templates,
+                )?
+            }
         }
 
         if let Some(description) = description {
@@ -949,6 +1030,20 @@ impl CliCommand for WorkerCommand {
         }
 
         if let Some(name) = name {
+            let old = worker_base_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid project directory")?;
+            if crate::sdk::typescript_build::preflight_lifecycle(&app_root_path, old)? {
+                anyhow::ensure!(
+                    old == name
+                        || !crate::sdk::typescript_build::has_contract_build(
+                            &app_root_path,
+                            &name
+                        )?,
+                    "Destination contract hook already exists"
+                );
+            }
             move_templates.push(change_name(
                 &worker_base_path,
                 &name,
@@ -987,7 +1082,8 @@ impl CliCommand for WorkerCommand {
                 path: application_package_json_path.into(),
                 content: serde_json::to_string_pretty(&application_package_json_to_write)?,
                 context: None,
-            },
+            }
+            .preserving_json_layout(),
         );
 
         rendered_templates_cache.insert(
@@ -999,7 +1095,8 @@ impl CliCommand for WorkerCommand {
                 path: project_package_json_path.into(),
                 content: serde_json::to_string_pretty(&project_json_to_write)?,
                 context: None,
-            },
+            }
+            .preserving_json_layout(),
         );
 
         let rendered_templates: Vec<RenderedTemplate> = rendered_templates_cache
@@ -1013,10 +1110,218 @@ impl CliCommand for WorkerCommand {
         move_template_files(&move_templates, dryrun, &mut stdout)?;
 
         if !dryrun {
+            let old = worker_base_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid project directory")?;
+            // Image planning reads the workspace members, so move the SDK
+            // member before the hook rename refreshes the images.
+            crate::init::rust_project::rename_typescript_sdk_member(
+                &app_root_path,
+                &worker_base_path,
+                &worker_base_path.with_file_name(&manifest_data.worker_name),
+            )?;
+            crate::sdk::typescript_build::rename_hook(
+                &app_root_path,
+                old,
+                &manifest_data.worker_name,
+            )?;
+            crate::init::rust_project::refresh_mixed_images(&app_root_path)?;
             log_ok!(stdout, "{} changed successfully!", &manifest_data.app_name);
             format_code(&worker_base_path, &manifest_data.runtime.parse()?);
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::write;
+
+    use indexmap::IndexMap;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        constants::WorkerType,
+        core::{
+            docker::{DockerCompose, DockerService},
+            manifest::{
+                InitializableManifestConfig, InitializableManifestConfigMetadata,
+                ProjectInitializationMetadata, worker::WorkerManifestData,
+            },
+            package_json::{
+                application_package_json::ApplicationPackageJson,
+                project_package_json::{ProjectDependencies, ProjectPackageJson},
+            },
+            rendered_template::RenderedTemplatesCache,
+        },
+    };
+
+    // A real bullmq worker registrations.ts, as scaffolded by the CLI.
+    const BULLMQ_WORKER_REGISTRATIONS_TS: &str =
+        include_str!("test_fixtures/bullmq_worker_registrations.ts");
+
+    // A worker manifest whose worker is already a bullmq worker.
+    const BULLMQ_WORKER_MANIFEST_TOML: &str = r#"
+id = "test-id"
+cli_version = "0.0.0"
+app_name = "test-app"
+modules_path = "src/modules"
+app_description = "test"
+linter = "eslint"
+formatter = "prettier"
+validator = "zod"
+http_framework = "express"
+runtime = "node"
+author = "test"
+license = "MIT"
+
+[project_peer_topology]
+
+[[projects]]
+type = "Worker"
+name = "myworkr"
+description = "test worker"
+variant = "BullMq"
+routers = ["myworkr"]
+
+[projects.resources]
+cache = "bullmq"
+redis_partition = 0
+
+[projects.metadata]
+type = "bullmq"
+"#;
+
+    fn setup_bullmq_worker(
+        server_service_name: &str,
+    ) -> (
+        TempDir,
+        WorkerManifestData,
+        DockerCompose,
+        ApplicationPackageJson,
+        ProjectPackageJson,
+        RenderedTemplatesCache,
+    ) {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+
+        write(
+            base.join("registrations.ts"),
+            BULLMQ_WORKER_REGISTRATIONS_TS,
+        )
+        .unwrap();
+        write(base.join(".env.local"), "").unwrap();
+
+        let raw: WorkerManifestData = toml::from_str(BULLMQ_WORKER_MANIFEST_TOML).unwrap();
+        let manifest = raw.initialize(InitializableManifestConfigMetadata::Project(
+            ProjectInitializationMetadata {
+                project_name: "myworkr".to_string(),
+                database: None,
+                infrastructure: None,
+                description: None,
+                worker_type: None,
+            },
+        ));
+
+        // Reproduce the docker-compose layout that triggered the panic: the
+        // worker's HTTP server service uses a caller-chosen key (older CLI
+        // versions used the bare project name instead of "{name}-server").
+        let mut docker_compose = DockerCompose::default();
+        docker_compose.services.insert(
+            server_service_name.to_string(),
+            DockerService {
+                environment: None,
+                ..Default::default()
+            },
+        );
+        docker_compose.services.insert(
+            "myworkr-worker".to_string(),
+            DockerService {
+                environment: Some(IndexMap::new()),
+                ..Default::default()
+            },
+        );
+
+        let app_pkg = ApplicationPackageJson::default();
+        let pkg = ProjectPackageJson {
+            dependencies: Some(ProjectDependencies::default()),
+            ..Default::default()
+        };
+
+        let cache = RenderedTemplatesCache::new();
+
+        (tmp, manifest, docker_compose, app_pkg, pkg, cache)
+    }
+
+    // Changing a worker to the type it already is (bullmq -> bullmq) must not
+    // panic, even when the server service is named with the bare project name
+    // rather than "{name}-server". This is the exact shape that panicked on the
+    // managed-apps worker (worker.rs:391 `.unwrap()` on a missing service).
+    #[test]
+    fn test_change_type_bullmq_same_type_bare_server_service_does_not_panic() {
+        let (_tmp, mut manifest, mut docker, mut app_pkg, mut pkg, mut cache) =
+            setup_bullmq_worker("myworkr");
+        let base = _tmp.path();
+
+        let mut removal_templates = vec![];
+
+        change_type(
+            base,
+            &WorkerType::BullMQCache,
+            None,
+            &mut manifest,
+            &mut app_pkg,
+            &mut pkg,
+            &mut docker,
+            &mut cache,
+            &mut removal_templates,
+        )
+        .expect("change_type to the same bullmq type must not panic or error");
+
+        // The env must be applied to the bare-named server service, not lost.
+        let server_env = docker.services["myworkr"]
+            .environment
+            .as_ref()
+            .expect("bare-named server service must receive an environment");
+        assert!(
+            server_env.contains_key("REDIS_URL"),
+            "expected REDIS_URL injected into the resolved server service, got: {:?}",
+            server_env.keys().collect::<Vec<_>>()
+        );
+    }
+
+    // The conventional "{name}-server" naming must keep working unchanged.
+    #[test]
+    fn test_change_type_bullmq_conventional_server_service_still_updates() {
+        let (_tmp, mut manifest, mut docker, mut app_pkg, mut pkg, mut cache) =
+            setup_bullmq_worker("myworkr-server");
+        let base = _tmp.path();
+
+        let mut removal_templates = vec![];
+
+        change_type(
+            base,
+            &WorkerType::BullMQCache,
+            None,
+            &mut manifest,
+            &mut app_pkg,
+            &mut pkg,
+            &mut docker,
+            &mut cache,
+            &mut removal_templates,
+        )
+        .expect("change_type must succeed for conventional -server naming");
+
+        let server_env = docker.services["myworkr-server"]
+            .environment
+            .as_ref()
+            .expect("conventional server service must receive an environment");
+        assert!(
+            server_env.contains_key("REDIS_URL"),
+            "expected REDIS_URL injected into myworkr-server"
+        );
     }
 }

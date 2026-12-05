@@ -1,3 +1,6 @@
+# The CLI binary. CI builds it once and exports FORKLAUNCH_CLI so the 43
+# scripts share one compile instead of each re-checking a release build.
+FL="${FORKLAUNCH_CLI:-cargo run --release}"
 set -e
 
 if [ -d "output/existing-docker-compose" ]; then
@@ -48,13 +51,13 @@ if ! grep -q "redis:" infra/docker-compose.yaml; then
     exit 1
 fi
 
-RUST_BACKTRACE=1 cargo run --release init application test-app \
+RUST_BACKTRACE=1 $FL init application test-app \
     --path "." \
     -o "src/modules" \
     -d "postgresql" \
     -v "zod" \
     -f "prettier" \
-    -l "eslint" \
+    -l "oxlint" \
     -F "express" \
     -r "node" \
     -t "vitest" \
@@ -81,7 +84,7 @@ if ! grep -q "redis:" infra/docker-compose.yaml; then
     exit 1
 fi
 
-RUST_BACKTRACE=1 cargo run --release init service test-service \
+RUST_BACKTRACE=1 $FL init service test-service \
     -d "postgresql" \
     -p "src/modules" \
     -D "Test service for existing docker-compose"
@@ -106,7 +109,8 @@ if ! grep -q "hostname: test-service" infra/docker-compose.yaml; then
     exit 1
 fi
 
-if ! grep -q "image: test-app-test-service-node:latest" infra/docker-compose.yaml; then
+# Services share the application's TypeScript image (Dockerfile.typescript).
+if ! grep -q "image: test-app-typescript:local" infra/docker-compose.yaml; then
     echo "ERROR: test-service image not found"
     exit 1
 fi

@@ -6,7 +6,7 @@ import {
   TEST_TOKENS,
   TestSetupResult
 } from '@forklaunch/testing';
-import { EntityManager, MikroORM } from '@mikro-orm/core';
+import { EntityManager } from '@mikro-orm/core';
 import dotenv from 'dotenv';
 import Redis from 'ioredis';
 import * as path from 'path';
@@ -16,6 +16,18 @@ export { TEST_TOKENS, TestSetupResult };
 let harness: BlueprintTestHarness;
 
 dotenv.config({ path: path.join(__dirname, '../.env.test') });
+
+// .env.test is git-ignored in generated applications, so a fresh checkout
+// (CI) has none: these test-only values apply wherever it sets nothing. The
+// CLI fills in the application's database when it copies this module.
+const testEnvDefaults: Record<string, string> = {
+  DATABASE_TYPE: '{{database}}',
+  ENCRYPTION_KEY: 'test-encryption-key-not-a-real-secret',
+  DB_SSL: 'false'
+};
+for (const [key, value] of Object.entries(testEnvDefaults)) {
+  process.env[key] ??= value;
+}
 
 export const setupTestDatabase = async (): Promise<TestSetupResult> => {
   harness = new BlueprintTestHarness({
@@ -31,7 +43,11 @@ export const setupTestDatabase = async (): Promise<TestSetupResult> => {
     },
     databaseType: getEnvVar('DATABASE_TYPE') as DatabaseType,
     useMigrations: false,
-    needsRedis: true
+    needsRedis: true,
+    // registrations.ts requires IAM_URL; the tests never call IAM.
+    customEnvVars: {
+      IAM_URL: 'http://localhost:8000'
+    }
   });
 
   return await harness.setup();
@@ -44,7 +60,7 @@ export const cleanupTestDatabase = async (): Promise<void> => {
 };
 
 export const clearDatabase = async (options?: {
-  orm?: MikroORM;
+  orm?: TestSetupResult['orm'];
   redis?: Redis;
 }): Promise<void> => {
   await clearTestDatabase(options);

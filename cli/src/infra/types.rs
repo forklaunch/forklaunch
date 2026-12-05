@@ -1,6 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 /// One entry from `GET /platform-resources/application/:applicationId`.
+///
+/// This mirrors the response body, so it carries fields nothing reads yet.
+/// They are kept deliberately: the struct documents the wire contract, and
+/// dropping a field here would silently discard it the moment a caller wants
+/// it. Serde ignores unknown fields, so their absence would not have failed
+/// loudly either.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ResourceListItem {
     pub(crate) id: String,
@@ -58,6 +65,12 @@ pub(crate) struct ResourceConfig {
     pub(crate) port: Option<u16>,
     #[serde(rename = "multiAZ", skip_serializing_if = "Option::is_none")]
     pub(crate) multi_az: Option<bool>,
+    /// Days of automated backups (database). AWS allows 1 to 35.
+    #[serde(
+        rename = "backupRetentionPeriod",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) backup_retention_period: Option<u32>,
     #[serde(rename = "nodeType", skip_serializing_if = "Option::is_none")]
     pub(crate) node_type: Option<String>,
     #[serde(rename = "brokerNodeType", skip_serializing_if = "Option::is_none")]
@@ -140,4 +153,17 @@ pub(crate) struct PatchResourceRequest {
     pub(crate) distribution_strategy: Option<String>,
     #[serde(rename = "primaryRegion", skip_serializing_if = "Option::is_none")]
     pub(crate) primary_region: Option<String>,
+}
+
+/// One CloudWatch time series from `GET /platform-resources/:id/metrics` — e.g.
+/// `CPUUtilization`, `FreeableMemory`, `DatabaseConnections` for RDS, or the
+/// ElastiCache equivalents. `timestamps`/`values` are parallel arrays over the
+/// requested period; `fl infra status --metrics` shows only the latest point,
+/// `--json` shows the full series.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct MetricSeries {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) timestamps: Vec<String>,
+    pub(crate) values: Vec<f64>,
 }

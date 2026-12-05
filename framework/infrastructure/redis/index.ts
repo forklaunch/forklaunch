@@ -20,7 +20,8 @@ import { createClient, RedisClientOptions } from 'redis';
 type RedisCommandRawReply =
   string | number | Buffer | null | undefined | Array<RedisCommandRawReply>;
 
-const ENCRYPTED_PREFIXES = ['v1:', 'v2:'] as const;
+// v4 is the randomized, stamped envelope native (Rust) writers produce.
+const ENCRYPTED_PREFIXES = ['v1:', 'v2:', 'v3:', 'v4:'] as const;
 
 function isEncrypted(value: string): boolean {
   return ENCRYPTED_PREFIXES.some((p) => value.startsWith(p));
@@ -35,6 +36,48 @@ export interface RedisCacheEncryptionOptions {
   encryptor: FieldEncryptor;
 }
 
+/** Env vars the platform sets for an app on a shared (partitioned) Redis. */
+const KEY_PREFIX_VARS = [
+  'REDIS_KEY_PREFIX',
+  'FORKLAUNCH_REDIS_KEY_PREFIX'
+] as const;
+
+/**
+ * The app's key prefix on a shared Redis, without a trailing separator, or
+ * undefined on a dedicated cache (local Redis, own ElastiCache).
+ *
+ * On a shared pool each app is an ACL user whose key pattern is
+ * `~<prefix>:*`; a key outside it is answered NOPERM. The platform passes the
+ * prefix as `REDIS_KEY_PREFIX` (`FORKLAUNCH_REDIS_KEY_PREFIX` is the same
+ * value under the platform's own name).
+ */
+/** `value` trimmed, with any trailing `:` separators removed. */
+function bareKeyPrefix(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === ':') end--;
+  return value.slice(0, end);
+}
+
+export function redisKeyPrefix(
+  env: Record<string, string | undefined> = process.env
+): string | undefined {
+  for (const name of KEY_PREFIX_VARS) {
+    const value = bareKeyPrefix(env[name]?.trim() ?? '');
+    if (value) return value;
+  }
+  return undefined;
+}
+
+/** Options beyond the Redis client's own. */
+export interface RedisTtlCacheOptions {
+  /**
+   * Prefix for every key and queue name, joined with `:`. Defaults to the
+   * platform's `REDIS_KEY_PREFIX`, so an app on a shared Redis stays inside
+   * its namespace without configuring anything. Pass `''` to turn it off.
+   */
+  keyPrefix?: string;
+}
+
 /**
  * Class representing a Redis-based TTL (Time-To-Live) cache.
  * Implements the TtlCache interface to provide caching functionality with automatic expiration.
@@ -46,6 +89,8 @@ export class RedisTtlCache implements TtlCache {
   private client;
   private telemetryOptions;
   private encryptor?: FieldEncryptor;
+  /** `<prefix>:` or '' — every key and queue name the client sees starts with it. */
+  private readonly keyPrefix: string;
 
   /**
    * Creates an instance of RedisTtlCache.
@@ -55,14 +100,20 @@ export class RedisTtlCache implements TtlCache {
    * @param {RedisClientOptions} options - Configuration options for the Redis client
    * @param {TelemetryOptions} telemetryOptions - Configuration options for telemetry
    * @param {RedisCacheEncryptionOptions} encryption - Encryption configuration
+   * @param {RedisTtlCacheOptions} [cacheOptions] - Key prefix (defaults to the platform's `REDIS_KEY_PREFIX`)
    */
   constructor(
     private ttlMilliseconds: number,
     private openTelemetryCollector: OpenTelemetryCollector<MetricsDefinition>,
     options: RedisClientOptions,
     telemetryOptions: TelemetryOptions,
-    encryption: RedisCacheEncryptionOptions
+    encryption: RedisCacheEncryptionOptions,
+    cacheOptions: RedisTtlCacheOptions = {}
   ) {
+    const prefix = bareKeyPrefix(
+      (cacheOptions.keyPrefix ?? redisKeyPrefix() ?? '').trim()
+    );
+    this.keyPrefix = prefix ? `${prefix}:` : '';
     this.telemetryOptions = evaluateTelemetryOptions(telemetryOptions);
     this.client = createClient(options);
     this.encryptor = encryption.encryptor;
@@ -70,6 +121,46 @@ export class RedisTtlCache implements TtlCache {
       this.client.on('error', (err) => this.openTelemetryCollector.error(err));
       this.client.connect().catch(this.openTelemetryCollector.error);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Key prefix — callers use bare keys; Redis only ever sees prefixed ones
+  // ---------------------------------------------------------------------------
+
+  private withPrefix(key: string): string {
+    return this.keyPrefix + key;
+  }
+
+  private withoutPrefix(key: string): string {
+    return this.keyPrefix && key.startsWith(this.keyPrefix)
+      ? key.slice(this.keyPrefix.length)
+      : key;
+  }
+
+  /** Prefixed keys for a key list, or every key under a (bare) key prefix. */
+  private async resolveKeys(
+    keysOrPrefix: string[] | string
+  ): Promise<string[]> {
+    return Array.isArray(keysOrPrefix)
+      ? keysOrPrefix.map((key) => this.withPrefix(key))
+      : this.scanKeys(this.withPrefix(keysOrPrefix));
+  }
+
+  /**
+   * Every key starting with `prefix` (already prefixed), via SCAN. KEYS is in
+   * Redis's `@dangerous` category, which shared-pool ACLs deny, and it blocks
+   * the server while it walks the whole keyspace.
+   */
+  private async scanKeys(prefix: string): Promise<string[]> {
+    const keys = new Set<string>();
+    for await (const batch of this.client.scanIterator({
+      // same glob semantics KEYS had: the caller's prefix may itself be a pattern
+      MATCH: `${prefix}*`,
+      COUNT: 500
+    })) {
+      for (const key of batch) keys.add(String(key));
+    }
+    return [...keys];
   }
 
   // ---------------------------------------------------------------------------
@@ -149,10 +240,31 @@ export class RedisTtlCache implements TtlCache {
       this.openTelemetryCollector.info(`Putting record into cache: ${key}`);
     }
     await this.client.set(
-      key,
+      this.withPrefix(key),
       this.encryptValue(safeStringify(value), compliance),
       { PX: ttlMilliseconds }
     );
+  }
+
+  /**
+   * Atomic set-if-absent with expiry (`SET key value NX PX ttl`). Answers
+   * `true` only for the first writer of the key.
+   */
+  async putRecordIfAbsent<T>(
+    { key, value, ttlMilliseconds = this.ttlMilliseconds }: TtlCacheRecord<T>,
+    compliance?: ComplianceContext
+  ): Promise<boolean> {
+    if (this.telemetryOptions.enabled.logging) {
+      this.openTelemetryCollector.info(
+        `Putting record into cache if absent: ${key}`
+      );
+    }
+    const result = await this.client.set(
+      this.withPrefix(key),
+      this.encryptValue(safeStringify(value), compliance),
+      { PX: ttlMilliseconds, NX: true }
+    );
+    return result === 'OK';
   }
 
   async putBatchRecords<T>(
@@ -162,7 +274,7 @@ export class RedisTtlCache implements TtlCache {
     const multiCommand = this.client.multi();
     for (const { key, value, ttlMilliseconds } of cacheRecords) {
       multiCommand.set(
-        key,
+        this.withPrefix(key),
         this.encryptValue(safeStringify(value), compliance),
         { PX: ttlMilliseconds || this.ttlMilliseconds }
       );
@@ -176,7 +288,7 @@ export class RedisTtlCache implements TtlCache {
     compliance?: ComplianceContext
   ): Promise<void> {
     await this.client.lPush(
-      queueName,
+      this.withPrefix(queueName),
       this.encryptValue(safeStringify(value), compliance)
     );
   }
@@ -189,7 +301,7 @@ export class RedisTtlCache implements TtlCache {
     const multiCommand = this.client.multi();
     for (const value of values) {
       multiCommand.lPush(
-        queueName,
+        this.withPrefix(queueName),
         this.encryptValue(safeStringify(value), compliance)
       );
     }
@@ -197,13 +309,13 @@ export class RedisTtlCache implements TtlCache {
   }
 
   async deleteRecord(cacheRecordKey: string): Promise<void> {
-    await this.client.del(cacheRecordKey);
+    await this.client.del(this.withPrefix(cacheRecordKey));
   }
 
   async deleteBatchRecords(cacheRecordKeys: string[]): Promise<void> {
     const multiCommand = this.client.multi();
     for (const key of cacheRecordKeys) {
-      multiCommand.del(key);
+      multiCommand.del(this.withPrefix(key));
     }
     await multiCommand.exec();
   }
@@ -212,7 +324,7 @@ export class RedisTtlCache implements TtlCache {
     queueName: string,
     compliance?: ComplianceContext
   ): Promise<T> {
-    const value = await this.client.rPop(queueName);
+    const value = await this.client.rPop(this.withPrefix(queueName));
     if (value === null) {
       throw new Error(`Queue is empty: ${queueName}`);
     }
@@ -226,11 +338,14 @@ export class RedisTtlCache implements TtlCache {
   ): Promise<T[]> {
     const multiCommand = this.client.multi();
     for (let i = 0; i < pageSize; i++) {
-      multiCommand.rPop(queueName);
+      multiCommand.rPop(this.withPrefix(queueName));
     }
     const values = await multiCommand.exec();
     return values
       .map((value) =>
+        // node-redis hands back `ReplyUnion`, while the parse/serialize helpers
+        // are typed against `RedisCommandRawReply`. The two unions describe the
+        // same wire values but share no member, so TypeScript sees no overlap.
         this.parseValue<T>(value as unknown as RedisCommandRawReply, compliance)
       )
       .filter(Boolean);
@@ -242,8 +357,8 @@ export class RedisTtlCache implements TtlCache {
   ): Promise<TtlCacheRecord<T>> {
     const [value, ttl] = await this.client
       .multi()
-      .get(cacheRecordKey)
-      .ttl(cacheRecordKey)
+      .get(this.withPrefix(cacheRecordKey))
+      .ttl(this.withPrefix(cacheRecordKey))
       .exec();
     if (value === null) {
       throw new Error(`Record not found for key: ${cacheRecordKey}`);
@@ -252,6 +367,9 @@ export class RedisTtlCache implements TtlCache {
     return {
       key: cacheRecordKey,
       value: this.parseValue<T>(
+        // node-redis hands back `ReplyUnion`, while the parse/serialize helpers
+        // are typed against `RedisCommandRawReply`. The two unions describe the
+        // same wire values but share no member, so TypeScript sees no overlap.
         value as unknown as RedisCommandRawReply,
         compliance
       ),
@@ -267,9 +385,7 @@ export class RedisTtlCache implements TtlCache {
     cacheRecordKeysOrPrefix: string[] | string,
     compliance?: ComplianceContext
   ): Promise<TtlCacheRecord<T>[]> {
-    const keys = Array.isArray(cacheRecordKeysOrPrefix)
-      ? cacheRecordKeysOrPrefix
-      : await this.client.keys(cacheRecordKeysOrPrefix + '*');
+    const keys = await this.resolveKeys(cacheRecordKeysOrPrefix);
     const multiCommand = this.client.multi();
     for (const key of keys) {
       multiCommand.get(key);
@@ -279,6 +395,8 @@ export class RedisTtlCache implements TtlCache {
     return values.reduce<TtlCacheRecord<T>[]>((acc, value, index) => {
       if (index % 2 === 0) {
         const maybeValue = this.parseValue<T>(
+          // `ReplyUnion` and `RedisCommandRawReply` name the same wire values
+          // through disjoint unions, so neither is assignable to the other.
           value as unknown as RedisCommandRawReply,
           compliance
         );
@@ -288,7 +406,7 @@ export class RedisTtlCache implements TtlCache {
         );
         if (maybeValue && ttl) {
           acc.push({
-            key: keys[index / 2],
+            key: this.withoutPrefix(keys[index / 2]),
             value: maybeValue,
             ttlMilliseconds: ttl * 1000
           });
@@ -299,20 +417,19 @@ export class RedisTtlCache implements TtlCache {
   }
 
   async listKeys(pattern_prefix: string): Promise<string[]> {
-    return this.client.keys(pattern_prefix + '*');
+    const keys = await this.scanKeys(this.withPrefix(pattern_prefix));
+    return keys.map((key) => this.withoutPrefix(key));
   }
 
   async peekRecord(cacheRecordKey: string): Promise<boolean> {
-    const result = await this.client.exists(cacheRecordKey);
+    const result = await this.client.exists(this.withPrefix(cacheRecordKey));
     return result === 1;
   }
 
   async peekBatchRecords(
     cacheRecordKeysOrPrefix: string[] | string
   ): Promise<boolean[]> {
-    const keys = Array.isArray(cacheRecordKeysOrPrefix)
-      ? cacheRecordKeysOrPrefix
-      : await this.client.keys(cacheRecordKeysOrPrefix + '*');
+    const keys = await this.resolveKeys(cacheRecordKeysOrPrefix);
     const multiCommand = this.client.multi();
     for (const key of keys) {
       multiCommand.exists(key);
@@ -328,7 +445,7 @@ export class RedisTtlCache implements TtlCache {
     // Queues use lPush + rPop, so the next item to dequeue lives at the
     // tail of the list, not the head. Reading lRange(0, 0) would return the
     // most-recently-pushed item — the opposite of dequeue order.
-    const value = await this.client.lRange(queueName, -1, -1);
+    const value = await this.client.lRange(this.withPrefix(queueName), -1, -1);
     return this.parseValue<T>(value[0], compliance);
   }
 
@@ -340,7 +457,11 @@ export class RedisTtlCache implements TtlCache {
     // Tail-relative range: the last `pageSize` items, where the very last
     // item is the next to be dequeued. Redis returns them in list order
     // (oldest-tail-end first), so reverse to put next-to-dequeue first.
-    const values = await this.client.lRange(queueName, -pageSize, -1);
+    const values = await this.client.lRange(
+      this.withPrefix(queueName),
+      -pageSize,
+      -1
+    );
     if (values.length === 0) return [];
     return values
       .reverse()
@@ -352,10 +473,19 @@ export class RedisTtlCache implements TtlCache {
     await this.client.quit();
   }
 
+  /** The prefix (with its trailing `:`) applied to every key, or ''. */
+  getKeyPrefix(): string {
+    return this.keyPrefix;
+  }
+
   getTtlMilliseconds(): number {
     return this.ttlMilliseconds;
   }
 
+  /**
+   * The raw node-redis client. Commands sent through it bypass the key
+   * prefix: on a shared Redis, prefix keys with `getKeyPrefix()` yourself.
+   */
   getClient(): typeof this.client {
     return this.client;
   }

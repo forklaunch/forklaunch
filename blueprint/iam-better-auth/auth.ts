@@ -1,41 +1,47 @@
-import { mikroOrmAdapter } from '@forklaunch/better-auth-mikro-orm-fork';
-import { PERMISSIONS, ROLES } from '@forklaunch/blueprint-core';
+import { resolveBetterAuthBaseUrl } from './domain/utils/betterAuthBaseUrl.util';
+import { betterAuthMikroOrmAdapter } from './domain/utils/betterAuthAdapter.util';
+import {
+  ac,
+  adminRole,
+  editorRole,
+  ownerRole,
+  systemRole,
+  viewerRole
+} from './domain/utils/organizationAccessControl.util';
+import { withAuthEncryptionPolicy } from './domain/utils/authEncryptionPolicy.util';
+import { logBetterAuthApiError } from './domain/utils/betterAuthErrorLogging.util';
+import { ROLES } from '@forklaunch/blueprint-core';
 import { Metrics } from '@forklaunch/blueprint-monitoring';
 import { getEnvVar } from '@forklaunch/common';
 import { OpenTelemetryCollector } from '@forklaunch/core/http';
-import { MikroORM } from '@mikro-orm/core';
+import type { AnyMikroORM } from '@forklaunch/core/persistence';
 import { betterAuth, BetterAuthOptions } from 'better-auth';
-import { createAccessControl } from 'better-auth/plugins/access';
 import { jwt, openAPI, organization } from 'better-auth/plugins';
+import type { JWKOptions } from 'better-auth/plugins/jwt';
 
-const statement = {
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-} as const;
-
-const ac = createAccessControl(statement);
-
-const ownerRole = ac.newRole({
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-});
-
-const adminRole = ac.newRole({
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-});
-
-const editorRole = ac.newRole({
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-});
-
-const viewerRole = ac.newRole({
-  platform: [PERMISSIONS.PLATFORM_READ]
-});
-
-const systemRole = ac.newRole({
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-});
+/**
+ * Session JWTs are signed ES384 (ECDSA P-384). The 2026 NSA advisory keeps
+ * P-384/P-521 for classical signatures and flags Ed25519 (Better Auth's
+ * default) and P-256 for replacement. These tokens are published at the JWKS
+ * endpoint for any verifier, including third-party OAuth/OIDC clients that
+ * cannot verify ML-DSA, and Better Auth may carry them in a cookie (JWT cookie
+ * cache), where a ~5 KB ML-DSA-65 token does not fit. So: ES384 here, and
+ * ML-DSA-65 (`createAppTokenSigner` from `@forklaunch/core/http`) for tokens
+ * the app signs and verifies itself.
+ *
+ * Better Auth's types list EdDSA/ES256/ES512/PS256/RS256, but it generates
+ * and signs keys through jose, which supports ES384; the cast only widens the
+ * type. ES384 rather than ES512 because the Rust framework's verifier
+ * (`jsonwebtoken`) has no ES512. Apps generated earlier keep their own copy
+ * of this module (EdDSA); every ForkLaunch verifier still accepts EdDSA. An
+ * app that switches keeps signing with its newest stored key (its `alg` is
+ * recorded) until that key is rotated.
+ */
+const SESSION_JWT_KEY_PAIR = { alg: 'ES384' } as unknown as JWKOptions;
 
 const plugins = [
   jwt({
+    jwks: { keyPairConfig: SESSION_JWT_KEY_PAIR },
     jwt: {
       definePayload: async ({
         user,
@@ -45,8 +51,12 @@ const plugins = [
         session: Record<string, unknown>;
       }) => ({
         sub: user.id,
+        sessionId: session.id,
         email: user.email,
-        activeOrganizationId: (session.activeOrganizationId as string) ?? null
+        activeOrganizationId:
+          typeof session.activeOrganizationId === 'string'
+            ? session.activeOrganizationId
+            : null
       })
     }
   }),
@@ -57,7 +67,7 @@ const plugins = [
     allowUserToCreateOrganization: true,
     creatorRole: 'owner',
     membershipLimit: 100,
-    invitationExpiresIn: 48 * 60 * 60 * 1000,
+    invitationExpiresIn: 48 * 60 * 60, // Better Auth expects seconds.
     teams: { enabled: true },
     dynamicAccessControl: { enabled: true },
     ac,
@@ -114,10 +124,10 @@ export const betterAuthConfig = ({
 }: {
   BETTER_AUTH_BASE_PATH: string;
   CORS_ORIGINS: string[];
-  // relaxed type params: MikroORM.init() returns a readonly entities array,
-  // which a bare `MikroORM` annotation rejects
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  orm: MikroORM<any, any, any>;
+  // AnyMikroORM is derived from MikroORM.init's own return type, which is what
+  // makes it accept the readonly entities array a bare `MikroORM` annotation
+  // rejects — without the three `any`s that used to stand in for it.
+  orm: AnyMikroORM;
   openTelemetryCollector: OpenTelemetryCollector<Metrics>;
 }) => {
   const baseURL =
@@ -138,13 +148,20 @@ export const betterAuthConfig = ({
       google: {
         clientId: getEnvVar('GOOGLE_CLIENT_ID') ?? '',
         clientSecret: getEnvVar('GOOGLE_CLIENT_SECRET') ?? '',
-        redirectURI: `${baseURL}${BETTER_AUTH_BASE_PATH}/callback/google`,
+        redirectURI: `${resolveBetterAuthBaseUrl(baseURL, BETTER_AUTH_BASE_PATH)}/callback/google`,
+        mapProfileToUser: (profile) => ({
+          firstName:
+            typeof profile.given_name === 'string' ? profile.given_name : '',
+          lastName:
+            typeof profile.family_name === 'string' ? profile.family_name : ''
+        }),
         enabled: !!(
           getEnvVar('GOOGLE_CLIENT_ID') && getEnvVar('GOOGLE_CLIENT_SECRET')
         )
       }
     },
-    database: mikroOrmAdapter(orm, {
+    database: betterAuthMikroOrmAdapter(orm, {
+      operationContext: withAuthEncryptionPolicy,
       options: {
         advanced: {
           database: {
@@ -170,6 +187,17 @@ export const betterAuthConfig = ({
     advanced: {
       database: {
         generateId: false
+      }
+    },
+    // Better Auth owns /api/auth/* and handles its own failures, so nothing it
+    // throws passes through the middleware that logs everything else. Without
+    // this hook a 500 from sign-up, sign-in or callback reaches the caller and
+    // leaves NO trace — `logger` below is for Better Auth's own diagnostics,
+    // not for API errors. That combination cost a full day of production
+    // debugging before the hook existed.
+    onAPIError: {
+      onError: (error, ctx) => {
+        logBetterAuthApiError(openTelemetryCollector, error, ctx);
       }
     },
     logger: openTelemetryCollector

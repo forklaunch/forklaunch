@@ -20,13 +20,36 @@ This creates a new project with the basic structure including:
 - Development environment setup
 - Pre-configured linter, formatter, and Husky
 
-On first run, you'll need to run the following commands:
+### Application and package workspace
+
+This file sits in the **package workspace** — the directory holding its
+`package.json`, where every `{{#is_node}}pnpm{{/is_node}}{{#is_bun}}bun{{/is_bun}}`
+command below runs.
+
+The **application root** is above it: the directory holding
+`.forklaunch/manifest.toml`, where every `forklaunch` command runs.
+
+Adding a Rust project creates a Cargo workspace at the application root and may
+also create a root `package.json` for generated SDK packages. Run the commands
+below from this package workspace even when a root package manifest exists.
+The shared TypeScript Dockerfile uses this workspace's package-manager lockfile.
+
+For applications with Rust projects, first run `cargo build --workspace` from
+the application root to compile their contracts and generate the TypeScript
+declarations consumed by this workspace.
+
+On first run, from **this** directory:
 
 ```bash
 {{#is_node}}pnpm{{/is_node}}{{#is_bun}}bun{{/is_bun}} install
 {{#is_node}}pnpm{{/is_node}}{{#is_bun}}bun run{{/is_bun}} build
 {{#is_node}}pnpm{{/is_node}}{{#is_bun}}bun{{/is_bun}} database:setup
 ```
+
+For applications with Rust projects, then run `cargo generate-lockfile` from the
+application root to include any generated Rust SDKs. Commit `Cargo.lock` and this
+workspace's package-manager lockfile before building the shared Docker images;
+those builds use locked dependency installation.
 
 Now, you can run the project with:
 
@@ -37,6 +60,9 @@ Now, you can run the project with:
 ## Core Commands
 
 ### Adding Components
+
+> Every `forklaunch` command in this section runs from the **application root**
+> (the directory holding `.forklaunch/manifest.toml`), not from here.
 
 #### Add a Service
 
@@ -267,6 +293,7 @@ If you encounter issues:
 2. Rebuild the project: `{{#is_node}}pnpm{{/is_node}}{{#is_bun}}bun run{{/is_bun}} build`
 3. Check Docker services: `docker-compose ps`
 4. Review logs: `docker-compose logs -f`
+5. If a build or pull fails with `403 Forbidden`, `denied` or `unauthorized` for `public.ecr.aws`, Docker has an expired login for public.ecr.aws. The base images are public, so run `docker logout public.ecr.aws` and try again.
 
 
 More information can be found in [ForkLaunch documentation](https://forklaunch.com/docs).

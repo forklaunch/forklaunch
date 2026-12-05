@@ -1,3 +1,4 @@
+import type { CompliantField, ComplianceOptions } from './compliantField';
 export const ComplianceLevel = {
   pii: 'pii',
   phi: 'phi',
@@ -9,11 +10,44 @@ export type ComplianceLevel =
 
 export const COMPLIANCE_KEY = '~compliance' as const;
 
+/**
+ * The property type a classification produces. `none` leaves the value as
+ * it is; pii, phi and pci wrap it in a {@link CompliantField}, keeping
+ * `null`/`undefined` outside the wrapper so nullability reads naturally.
+ */
+export type CompliantValue<V, L, O = Record<never, never>> = L extends
+  'pii' | 'phi' | 'pci'
+  ? [V] extends [null | undefined]
+    ? V
+    : | CompliantField<
+          NonNullable<V>,
+          L,
+          O extends { readonly queryable: true } ? true : false
+        >
+      | Extract<V, null | undefined>
+  : V;
+
 // ---------------------------------------------------------------------------
 // Registry
 // ---------------------------------------------------------------------------
 
-const complianceRegistry = new Map<string, Map<string, ComplianceLevel>>();
+/**
+ * Registries live on `globalThis` under `Symbol.for` keys, not in module
+ * scope. The package is built with `--no-splitting`, so this module is
+ * inlined separately into the `persistence` and `services` bundles. With
+ * module-scoped Maps, `defineComplianceEntity` (persistence) and
+ * `RetentionService` (services) held two different registries, and retention
+ * enforcement always saw zero policies (forklaunch#197).
+ */
+function sharedRegistry<K, V>(key: string): Map<K, V> {
+  return ((globalThis as Record<symbol, unknown>)[
+    Symbol.for(`forklaunch.persistence.${key}`)
+  ] ??= new Map<K, V>()) as Map<K, V>;
+}
+
+const complianceRegistry = sharedRegistry<string, Map<string, ComplianceLevel>>(
+  'complianceRegistry'
+);
 
 export function registerEntityCompliance(
   entityName: string,
@@ -55,9 +89,39 @@ export const RetentionAction = {
 export type RetentionAction =
   (typeof RetentionAction)[keyof typeof RetentionAction];
 
-export interface RetentionPolicy {
+/**
+ * How long a row is kept, and what happens to it after that.
+ *
+ * The duration counts from `createdAt` unless `from` names another date
+ * property. Counting from a lifecycle date expresses "keep while active":
+ *
+ * ```ts
+ * retention: {
+ *   duration: RetentionDuration.days(30),
+ *   action: 'delete',
+ *   from: 'deletedAt' // due 30 days after the account is closed
+ * }
+ * ```
+ *
+ * A row whose `from` property is null is never due, so an open account (one
+ * with no `deletedAt`) is never deleted or anonymized by retention.
+ */
+export interface RetentionPolicy<TField extends string = string> {
+  /** ISO 8601 duration, e.g. `P30D`, `P7Y` (see {@link RetentionDuration}). */
   duration: string;
   action: RetentionAction;
+  /**
+   * Date property the duration counts from. Defaults to `createdAt`.
+   * Rows where this property is null are never due.
+   */
+  from?: TField;
+}
+
+/** The property a retention policy counts from (`createdAt` by default). */
+export const DEFAULT_RETENTION_FROM = 'createdAt';
+
+export function retentionFrom(policy: RetentionPolicy): string {
+  return policy.from ?? DEFAULT_RETENTION_FROM;
 }
 
 export const RetentionDuration = {
@@ -112,14 +176,18 @@ export function subtractDuration(from: Date, duration: ParsedDuration): Date {
   return result;
 }
 
-const retentionRegistry = new Map<string, RetentionPolicy>();
+const retentionRegistry = sharedRegistry<string, RetentionPolicy>(
+  'retentionRegistry'
+);
 
 // ---------------------------------------------------------------------------
 // User ID field registry — maps entity name to the field linking records to a user
 // ---------------------------------------------------------------------------
 
 const DEFAULT_USER_ID_FIELD = 'userId';
-const userIdFieldRegistry = new Map<string, string>();
+const userIdFieldRegistry = sharedRegistry<string, string>(
+  'userIdFieldRegistry'
+);
 
 export function registerEntityUserIdField(
   entityName: string,
@@ -173,15 +241,88 @@ declare module '@mikro-orm/core' {
   }
 
   interface UniversalPropertyOptionsBuilder<Value, Options, IncludeKeys> {
-    compliance(
-      level: ComplianceLevel
+    /**
+     * The level is captured as a literal type parameter rather than widened to
+     * `ComplianceLevel`, so the marker records WHICH classification a property
+     * carries and not merely that it has one.
+     *
+     * That distinction is what makes {@link EncryptedKeysOf} possible: `pii`,
+     * `phi` and `pci` are encrypted at rest and `none` is not, and a `true`
+     * marker cannot tell them apart. See {@link RequiresEncryptionContext} for
+     * why the difference matters at a call site.
+     */
+    compliance<
+      const L extends ComplianceLevel,
+      const O extends ComplianceOptions = Record<never, never>
+    >(
+      level: L,
+      options?: L extends EncryptedComplianceLevel ? O : never
     ): Pick<
       UniversalPropertyOptionsBuilder<
-        Value,
-        Options & { readonly '~c': true },
+        CompliantValue<Value, L, O>,
+        Options & { readonly '~c': L },
         IncludeKeys
       >,
       IncludeKeys & keyof UniversalPropertyOptionsBuilder<never, never, never>
     >;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Type-level compliance introspection
+// ---------------------------------------------------------------------------
+
+/**
+ * The classifications that cause a column to be encrypted at rest by
+ * `EncryptedType`. `none` is deliberately excluded — it is a real, deliberate
+ * classification, just not an encrypting one.
+ */
+export type EncryptedComplianceLevel = Extract<
+  ComplianceLevel,
+  'pii' | 'phi' | 'pci'
+>;
+
+/**
+ * The property names of `TProperties` whose classification means the column is
+ * encrypted at rest.
+ *
+ * Reading such a column requires the same encryption context it was written
+ * under, because `FieldEncryptor` derives its key per tenant. When a read
+ * happens BEFORE that context is known — a lookup whose whole purpose is to
+ * discover which organisation a row belongs to — hydrating these columns cannot
+ * succeed, and fails with "ciphertext is corrupted or the wrong key was used".
+ *
+ * The remedy at such a call site is a partial select that omits these keys, so
+ * hydration never touches them. This type is what lets that be checked rather
+ * than remembered.
+ */
+export type EncryptedKeysOf<TProperties> = {
+  [K in keyof TProperties]: TProperties[K] extends {
+    '~options': { readonly '~c': infer L };
+  }
+    ? L extends EncryptedComplianceLevel
+      ? K
+      : never
+    : never;
+}[keyof TProperties];
+
+/**
+ * True when reading `TProperties` in full would decrypt something, and so
+ * requires an encryption context to already be established.
+ */
+export type RequiresEncryptionContext<TProperties> = [
+  EncryptedKeysOf<TProperties>
+] extends [never]
+  ? false
+  : true;
+
+/**
+ * True when `TFields` is a selection that provably avoids every encrypted
+ * column of `TProperties` — the shape that makes a context-free read safe.
+ */
+export type SelectionAvoidsEncryptedColumns<
+  TProperties,
+  TFields extends readonly PropertyKey[]
+> = [Extract<TFields[number], EncryptedKeysOf<TProperties>>] extends [never]
+  ? true
+  : false;

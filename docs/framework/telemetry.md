@@ -144,10 +144,23 @@ otelCollector.info('User login', {
 ### Data Retention
 
 ```yaml
-# Configure retention in prometheus.yaml
-global:
-  retention: 30d # Adjust based on storage capacity
+# Configure metric retention in monitoring/mimir.yaml
+limits:
+  compactor_blocks_retention_period: 30d # Adjust based on storage capacity
 ```
+
+Log retention is set separately, in `monitoring/loki.yaml`:
+
+```yaml
+limits_config:
+  retention_period: 720h
+```
+
+### Logs missing on @forklaunch/core 4.0.0 to 4.1.1
+
+On `@forklaunch/core` 4.0.0 through 4.1.1, TypeScript log lines did not reach the OpenTelemetry collector. They still showed in the container output, and traces and metrics were sent as usual, so nothing looked broken. Version 4.2.0 fixes this.
+
+To get your logs back, move `@forklaunch/core` to 4.2.0 or later and redeploy. New apps, and apps synced with CLI 1.41.1 or later, already use `~4.2.0`. Rust services were not affected.
 
 ## Default Instrumentation
 

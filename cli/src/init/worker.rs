@@ -13,6 +13,7 @@ use serde_json::to_string_pretty;
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 use toml::from_str;
 
+use super::rust_project;
 use crate::{
     CliCommand,
     constants::{
@@ -39,8 +40,9 @@ use crate::{
         manifest::{
             ApplicationInitializationMetadata, InitializableManifestConfig,
             InitializableManifestConfigMetadata, ManifestData, ProjectMetadata, ProjectType,
-            ResourceInventory, add_project_definition_to_manifest, next_available_redis_partition,
-            application::ApplicationManifestData, worker::WorkerManifestData,
+            ResourceInventory, add_project_definition_to_manifest,
+            application::ApplicationManifestData, next_available_redis_partition,
+            worker::WorkerManifestData,
         },
         name::validate_name,
         package_json::{
@@ -51,13 +53,13 @@ use crate::{
                 COMMON_VERSION, CORE_VERSION, DOTENV_VERSION, ESLINT_VERSION, EXPRESS_VERSION,
                 HYPER_EXPRESS_VERSION, INFRASTRUCTURE_REDIS_VERSION, INTERNAL_VERSION,
                 IOREDIS_VERSION, MIKRO_ORM_CLI_VERSION, MIKRO_ORM_CORE_VERSION,
-                MIKRO_ORM_DATABASE_VERSION, MIKRO_ORM_MIGRATIONS_VERSION,
-                MIKRO_ORM_SEEDER_VERSION, OXLINT_VERSION,
-                PINO_VERSION, PRETTIER_VERSION, PROJECT_BUILD_SCRIPT, PROJECT_DOCS_SCRIPT,
-                PROJECT_SEED_SCRIPT, SQLITE3_VERSION, TESTING_VERSION, TSX_VERSION,
-                TYPEBOX_VERSION, TYPEDOC_VERSION, TYPES_EXPRESS_SERVE_STATIC_CORE_VERSION,
-                TYPES_EXPRESS_VERSION, TYPES_JEST_VERSION, TYPES_QS_VERSION, TYPES_UUID_VERSION,
-                TYPESCRIPT_ESLINT_VERSION, UNIVERSAL_SDK_VERSION, UUID_VERSION, VALIDATOR_VERSION,
+                MIKRO_ORM_DATABASE_VERSION, MIKRO_ORM_MIGRATIONS_VERSION, MIKRO_ORM_SEEDER_VERSION,
+                OXLINT_TSGOLINT_VERSION, OXLINT_VERSION, PINO_VERSION, PRETTIER_VERSION,
+                PROJECT_BUILD_SCRIPT, PROJECT_DOCS_SCRIPT, PROJECT_SEED_SCRIPT, SQLITE3_VERSION,
+                TESTING_VERSION, TSX_VERSION, TYPEBOX_VERSION, TYPEDOC_VERSION,
+                TYPES_EXPRESS_SERVE_STATIC_CORE_VERSION, TYPES_EXPRESS_VERSION, TYPES_JEST_VERSION,
+                TYPES_QS_VERSION, TYPES_UUID_VERSION, TYPESCRIPT_ESLINT_VERSION,
+                UNIVERSAL_SDK_VERSION, UUID_VERSION, UWEBSOCKETS_VERSION, VALIDATOR_VERSION,
                 WORKER_BULLMQ_VERSION, WORKER_DATABASE_VERSION, WORKER_INTERFACES_VERSION,
                 WORKER_KAFKA_VERSION, WORKER_REDIS_VERSION, ZOD_VERSION, project_clean_script,
                 project_dev_local_worker_script, project_dev_server_script,
@@ -117,6 +119,7 @@ fn generate_basic_worker(
             "seeder.ts".to_string(),
             "compliance.controller.ts".to_string(),
             "compliance.routes.ts".to_string(),
+            "compliance.contract.ts".to_string(),
             "enforce-retention.ts".to_string(),
         ]
     } else {
@@ -125,7 +128,11 @@ fn generate_basic_worker(
     // compliance endpoints authenticate via IAM-issued JWTs
     // (JWKS_PUBLIC_KEY_URL is only registered when IAM is configured)
     if !manifest_data.is_iam_configured {
-        for file in ["compliance.controller.ts", "compliance.routes.ts"] {
+        for file in [
+            "compliance.controller.ts",
+            "compliance.routes.ts",
+            "compliance.contract.ts",
+        ] {
             if !ignore_files.iter().any(|f| f == file) {
                 ignore_files.push(file.to_string());
             }
@@ -164,7 +171,8 @@ fn generate_basic_worker(
         None,
     )?);
     rendered_templates.extend(
-        generate_project_tsconfig(&output_path, Some(&["express", "qs"])).with_context(|| ERROR_FAILED_TO_CREATE_TSCONFIG)?,
+        generate_project_tsconfig(&output_path, Some(&["express", "qs"]))
+            .with_context(|| ERROR_FAILED_TO_CREATE_TSCONFIG)?,
     );
     rendered_templates.extend(
         generate_gitignore(&output_path).with_context(|| ERROR_FAILED_TO_CREATE_GITIGNORE)?,
@@ -261,12 +269,16 @@ fn add_worker_to_artifacts(
             } else {
                 None
             },
+            capabilities: None,
+            voice_flows: None,
+            object_store_bucket: None,
+            object_store_prefixes: None,
         }),
         Some(vec![manifest_data.worker_name.clone()]),
         Some(ProjectMetadata {
             r#type: Some(manifest_data.worker_type_lowercase.clone()),
             hosting_type: None,
-            privileged: None,
+            ..ProjectMetadata::default()
         }),
     )
     .with_context(|| ERROR_FAILED_TO_ADD_PROJECT_METADATA_TO_MANIFEST)?;
@@ -469,14 +481,27 @@ pub(crate) fn generate_worker_package_json(
                 } else {
                     None
                 },
+                uwebsockets_js: if manifest_data.is_hyper_express {
+                    Some(UWEBSOCKETS_VERSION.to_string())
+                } else {
+                    None
+                },
                 forklaunch_implementation_billing_base: None,
                 forklaunch_implementation_billing_stripe: None,
                 forklaunch_interfaces_billing: None,
+                forklaunch_implementation_ecommerce_base: None,
+                forklaunch_implementation_ecommerce_stripe: None,
+                forklaunch_implementation_ecommerce_paypal: None,
+                forklaunch_interfaces_ecommerce: None,
                 forklaunch_implementation_iam_base: None,
                 forklaunch_interfaces_iam: None,
                 forklaunch_implementation_messaging_base: None,
                 forklaunch_implementation_messaging_twilio: None,
                 forklaunch_interfaces_messaging: None,
+                forklaunch_implementation_cac_base: None,
+                forklaunch_interfaces_cac: None,
+                forklaunch_implementation_mlse_base: None,
+                forklaunch_interfaces_mlse: None,
                 forklaunch_implementation_worker_bullmq: if manifest_data
                     .worker_type_lowercase
                     .parse::<WorkerType>()?
@@ -590,7 +615,7 @@ pub(crate) fn generate_worker_package_json(
                 },
                 pino: Some(PINO_VERSION.to_string()),
                 ioredis: Some(IOREDIS_VERSION.to_string()),
-                additional_deps: HashMap::new(),
+                additional_deps: indexmap::IndexMap::new(),
             }
         }),
         dev_dependencies: Some(if let Some(dev_dependencies) = dev_dependencies_override {
@@ -623,6 +648,11 @@ pub(crate) fn generate_worker_package_json(
                 } else {
                     None
                 },
+                oxlint_tsgolint: if manifest_data.is_oxlint {
+                    Some(OXLINT_TSGOLINT_VERSION.to_string())
+                } else {
+                    None
+                },
                 prettier: if manifest_data.is_prettier {
                     Some(PRETTIER_VERSION.to_string())
                 } else {
@@ -641,7 +671,7 @@ pub(crate) fn generate_worker_package_json(
                 types_ioredis: None,
                 pino: None,
                 ioredis: Some(IOREDIS_VERSION.to_string()),
-                additional_deps: HashMap::new(),
+                additional_deps: indexmap::IndexMap::new(),
             }
         }),
         mikro_orm: Some(ProjectMikroOrm {
@@ -672,6 +702,15 @@ impl CliCommand for WorkerCommand {
                     .long("path")
                     .help("The application path to initialize the worker in"),
             )
+            .arg(
+                Arg::new("language")
+                    .long("language")
+                    .help("Project language to generate")
+                    .value_parser(rust_project::PROJECT_LANGUAGE_VARIANTS)
+                    .default_value("typescript"),
+            )
+            .arg(Arg::new("consumer-only").long("consumer-only").action(ArgAction::SetTrue).help("Generate only the Rust worker consumer, without its producer HTTP/MCP service"))
+            .arg(Arg::new("worker-runtime").long("runtime").value_parser(["leased","apalis"]).help("Rust worker runtime; Apalis requires PostgreSQL"))
             .arg(
                 Arg::new("type")
                     .short('t')
@@ -708,11 +747,22 @@ impl CliCommand for WorkerCommand {
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
+        if matches.get_flag("consumer-only") && !rust_project::uses_rust_generation(matches) {
+            anyhow::bail!("--consumer-only is available for Rust worker generation only");
+        }
+        if matches.contains_id("worker-runtime") && !rust_project::uses_rust_generation(matches) {
+            anyhow::bail!("--runtime is available for Rust worker generation only");
+        }
+        if rust_project::uses_rust_generation(matches) {
+            return rust_project::generate_rust_worker(matches);
+        }
+
         let mut line_editor = Editor::<ArrayCompleter, DefaultHistory>::new()?;
         let mut stdout = StandardStream::stdout(ColorChoice::Always);
 
         let (app_root_path, _) = find_app_root_path(matches, RequiredLocation::Application)?;
         let manifest_path = app_root_path.join(".forklaunch").join("manifest.toml");
+        crate::init::rust_project::preflight_mixed_images(&app_root_path)?;
 
         let existing_manifest_data = from_str::<ApplicationManifestData>(
             &read_to_string(manifest_path).with_context(|| ERROR_FAILED_TO_READ_MANIFEST)?,
@@ -745,7 +795,7 @@ impl CliCommand for WorkerCommand {
             None,
             |input: &str| validate_name(input) && !manifest_data.app_name.contains(input),
             |_| {
-                "Worker name cannot be a substring of the application name, empty or include numbers or spaces. Please try again"
+                "Worker name cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -790,6 +840,13 @@ impl CliCommand for WorkerCommand {
 
         let mut manifest_data = WorkerManifestData {
             // Common fields from ApplicationManifestData
+            language: manifest_data.language.clone(),
+            application_language: manifest_data.application_language.clone(),
+            sdk_targets: manifest_data.sdk_targets.clone(),
+            cargo_workspace: manifest_data.cargo_workspace.clone(),
+            contract_artifact_path: manifest_data.contract_artifact_path.clone(),
+            openapi_path: manifest_data.openapi_path.clone(),
+            asyncapi_path: manifest_data.asyncapi_path.clone(),
             id: manifest_data.id.clone(),
             app_name: manifest_data.app_name.clone(),
             modules_path: manifest_data.modules_path.clone(),
@@ -855,6 +912,7 @@ impl CliCommand for WorkerCommand {
             is_database_worker: r#type == WorkerType::Database,
             platform_application_id: manifest_data.platform_application_id.clone(),
             platform_organization_id: manifest_data.platform_organization_id.clone(),
+            framework: manifest_data.framework.clone(),
             compliance: manifest_data.compliance.clone(),
 
             is_postgres: if let Some(database) = &database {
@@ -910,7 +968,10 @@ impl CliCommand for WorkerCommand {
                 &r#type,
                 &worker_name.to_case(Case::Pascal),
             ),
-            worker_producer_factory: get_worker_producer_factory(&r#type),
+            worker_producer_factory: get_worker_producer_factory(
+                &r#type,
+                &worker_name.to_case(Case::Pascal),
+            ),
 
             is_iam_configured: manifest_data.projects.iter().any(|project_entry| {
                 if project_entry.name == "iam" {
@@ -935,7 +996,9 @@ impl CliCommand for WorkerCommand {
             is_type_needed: true,
             with_mappers: matches.get_flag("mappers"),
 
-            redis_partition: if r#type == WorkerType::BullMQCache || r#type == WorkerType::RedisCache {
+            redis_partition: if r#type == WorkerType::BullMQCache
+                || r#type == WorkerType::RedisCache
+            {
                 next_available_redis_partition(&manifest_data.projects)
             } else {
                 0
@@ -943,12 +1006,16 @@ impl CliCommand for WorkerCommand {
 
             // These will be properly generated when initialized
             generated_better_auth_secret: String::new(),
-            generated_hmac_secret: String::new(),
+            // Workers' HTTP servers verify internal requests with the app's
+            // HMAC secret; share it with the projects that already have one.
+            generated_hmac_secret: crate::core::env_defaults::find_existing_hmac_secret(&base_path)
+                .unwrap_or_else(|| crate::core::manifest::service::generate_random_secret(32)),
             // Reuse the app's field-encryption key (services and workers share
             // encrypted cache records); mint one only for key-less apps.
-            generated_encryption_key:
-                crate::core::env_defaults::find_existing_encryption_key(&base_path)
-                    .unwrap_or_else(|| crate::core::manifest::service::generate_random_secret(32)),
+            generated_encryption_key: crate::core::env_defaults::find_existing_encryption_key(
+                &base_path,
+            )
+            .unwrap_or_else(|| crate::core::manifest::service::generate_random_secret(32)),
             otel_token: "OtelCollector".to_string(),
         };
 
@@ -964,6 +1031,13 @@ impl CliCommand for WorkerCommand {
         .with_context(|| "Failed to create worker")?;
 
         if !dryrun {
+            crate::sdk::typescript_build::prepare_default_service(
+                &app_root_path,
+                &worker_name,
+                &manifest_data.runtime,
+                manifest_data.is_iam_configured,
+            )?;
+            crate::init::rust_project::refresh_mixed_images(&app_root_path)?;
             log_ok!(stdout, "{} initialized successfully!", worker_name);
         }
 

@@ -1,6 +1,7 @@
 import { AnySchemaValidator } from '@forklaunch/validator';
 import { ParsedQs } from 'qs';
 import { parse } from './parse.middleware';
+import { isValidationDiagnostic } from '../internal/validationDiagnostic';
 
 import {
   isAsyncGenerator,
@@ -98,6 +99,11 @@ export function enrichExpressLikeSend<
     return;
   }
 
+  if (typeof data === 'string' && isValidationDiagnostic(res)) {
+    originalSend.call(instance, data);
+    return;
+  }
+
   let responses;
   if (
     req.contractDetails.responses == null &&
@@ -111,7 +117,7 @@ export function enrichExpressLikeSend<
     if (req.contractDetails.responses != null) {
       responses = req.contractDetails.responses;
     } else {
-      responses = req.contractDetails.versions[req.version].responses;
+      responses = req.contractDetails.versions[req.version]?.responses ?? {};
     }
   }
 
@@ -135,9 +141,9 @@ export function enrichExpressLikeSend<
       );
     }
     if (isNodeJsWriteableStream(res)) {
-      Readable.from(readableStreamToAsyncIterable(data.stream())).pipe(
-        res as unknown as NodeJS.WritableStream
-      );
+      // No cast: isNodeJsWriteableStream is a type predicate
+      // (`value is NodeJS.WritableStream`), so `res` is already narrowed here.
+      Readable.from(readableStreamToAsyncIterable(data.stream())).pipe(res);
     } else {
       res.type('text/plain');
       res.status(500);
@@ -239,7 +245,16 @@ export function enrichExpressLikeSend<
         errorSent = true;
       } else {
         if (typeof data === 'string') {
-          res.type('text/plain');
+          // A string body keeps the content type its contract declares
+          // (text/html, text/css, text/javascript, ...). Forcing text/plain here
+          // made browsers show a declared HTML page as source. A string sent from
+          // a JSON-declared response is not JSON, so it stays text/plain.
+          const declared = responseBodies?.[Number(res.statusCode)];
+          res.type(
+            declared != null && declared.parserType !== 'json'
+              ? declared.contentType
+              : 'text/plain'
+          );
           originalSend.call(instance, data);
         } else if (!(data instanceof File)) {
           res.sent = true;

@@ -48,6 +48,19 @@ export type StripeWebhookEventShape = {
   eventData: unknown;
 };
 
+/** Stripe statuses under which the subscription still grants access. */
+const isActiveStatus = (status: Stripe.Subscription.Status): boolean =>
+  status === 'active' || status === 'trialing';
+
+// Stripe's created timestamp is Unix seconds. Keep our five-minute application
+// expiry within four-digit RFC3339 years; this does not extend the provider URL.
+const portalExpiry = (created: number): Date => {
+  if (!Number.isSafeInteger(created) || created < 0 || created > 253402300499) {
+    throw new Error('Billing webhook payload is invalid');
+  }
+  return new Date((created + 300) * 1000);
+};
+
 export class StripeWebhookService<
   SchemaValidator extends AnySchemaValidator,
   StatusEnum,
@@ -55,12 +68,12 @@ export class StripeWebhookService<
   BillingPortalEntities extends
     StripeBillingPortalEntities = StripeBillingPortalEntities,
   CheckoutSessionEntities extends
-    StripeCheckoutSessionEntities<StatusEnum> = StripeCheckoutSessionEntities<StatusEnum>,
+    StripeCheckoutSessionEntities = StripeCheckoutSessionEntities,
   PaymentLinkEntities extends
-    StripePaymentLinkEntities<StatusEnum> = StripePaymentLinkEntities<StatusEnum>,
+    StripePaymentLinkEntities = StripePaymentLinkEntities,
   PlanEntities extends StripePlanEntities = StripePlanEntities,
   SubscriptionEntities extends
-    StripeSubscriptionEntities<PartyEnum> = StripeSubscriptionEntities<PartyEnum>,
+    StripeSubscriptionEntities = StripeSubscriptionEntities,
   WebhookEventEntity extends StripeWebhookEventShape = StripeWebhookEventShape
 > {
   protected readonly partyEnum: PartyEnum;
@@ -190,20 +203,36 @@ export class StripeWebhookService<
       .filter((f) => f.length > 0);
   }
 
+  /**
+   * Our row for a Stripe subscription. Stripe events carry Stripe's
+   * subscription id, which is our `externalId`, never our primary key.
+   */
+  protected findSubscriptionId(
+    stripeSubscriptionId: string
+  ): Promise<{ id: string } | null> {
+    return this.subscriptionService.baseSubscriptionService.findSubscriptionIdByExternalId(
+      { externalId: stripeSubscriptionId }
+    );
+  }
+
   async handleWebhookEvent(event: Stripe.Event): Promise<void> {
     if (this.openTelemetryCollector) {
       this.openTelemetryCollector.info('Handling webhook event', event);
     }
 
     if (
-      // querying through the structural shape with an internal cast, the same
-      // way the mapper services do (`mapper.entity as typeof Plan`)
+      // The Stripe event id is the idempotency key: `request.idempotency_key`
+      // is null for every event Stripe originates itself (renewals, failed
+      // payments, dashboard edits), and a null in the WHERE clause matched
+      // whatever row happened to have none. Only the id is selected, so the
+      // check never decrypts the recorded payload and works under any tenant.
+      // Querying through the structural shape with an internal cast, the same
+      // way the mapper services do (`mapper.entity as typeof Plan`).
       await this.em.findOne(
         this
           .webhookEventEntity as unknown as EntityName<StripeWebhookEventShape>,
-        {
-          idempotencyKey: event.request?.idempotency_key
-        }
+        { stripeId: event.id },
+        { fields: ['stripeId'] }
       )
     ) {
       this.openTelemetryCollector.info(
@@ -221,59 +250,102 @@ export class StripeWebhookService<
           {
             id: event.data.object.id,
             customerId: event.data.object.customer,
-            expiresAt: new Date(event.data.object.created + 5 * 60 * 1000),
+            expiresAt: portalExpiry(event.data.object.created),
             uri: event.data.object.url
           }
         );
         break;
       }
 
-      case 'checkout.session.expired': {
-        await this.checkoutSessionService.handleCheckoutFailure({
-          id: event.data.object.id
-        });
-        break;
-      }
-
+      case 'checkout.session.expired':
       case 'checkout.session.completed': {
-        await this.checkoutSessionService.handleCheckoutSuccess({
-          id: event.data.object.id
-        });
+        // Stripe names the session by its cs_ id; ours is keyed by a local id.
+        // A session this service did not create (a payment link's, the
+        // Dashboard's, the app's own) is not ours to settle.
+        const localId = await this.checkoutSessionService.localIdFor(
+          event.data.object.id
+        );
+        if (!localId) {
+          this.openTelemetryCollector.info(
+            `${event.type}: checkout session ${event.data.object.id} was not created by this service; skipped`
+          );
+          break;
+        }
+        if (event.type === 'checkout.session.completed') {
+          await this.checkoutSessionService.handleCheckoutSuccess({
+            id: localId
+          });
+        } else {
+          await this.checkoutSessionService.handleCheckoutFailure({
+            id: localId
+          });
+        }
         break;
       }
 
       case 'payment_link.created':
         {
-          await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
-            {
-              id: event.data.object.id,
-              amount:
-                event.data.object.line_items?.data.reduce<number>(
-                  (total, item) => total + item.amount_total,
-                  0
-                ) ?? 0,
-              paymentMethods: event.data.object
-                .payment_method_types as PaymentMethodEnum[],
-              status: 'CREATED' as StatusEnum[keyof StatusEnum],
-              currency: event.data.object.currency as CurrencyEnum
-            }
+          // links made through this service are already stored: this event
+          // is Stripe echoing our own create, and storing it again duplicates it
+          if (
+            await this.paymentLinkService.localIdFor(event.data.object.id)
+          ) {
+            break;
+          }
+          // A link made elsewhere (the Dashboard, the app's own Stripe
+          // calls). Stored with Stripe's object, as links made here are, and
+          // remembered by its plink_ id, so payment_link.updated finds it.
+          const stored =
+            await this.paymentLinkService.basePaymentLinkService.createPaymentLink(
+              {
+                id: event.data.object.id,
+                amount:
+                  event.data.object.line_items?.data.reduce<number>(
+                    (total, item) => total + item.amount_total,
+                    0
+                  ) ?? 0,
+                paymentMethods: event.data.object
+                  .payment_method_types as PaymentMethodEnum[],
+                status: 'CREATED' as StatusEnum[keyof StatusEnum],
+                currency: event.data.object.currency as CurrencyEnum
+              },
+              event.data.object
+            );
+          await this.paymentLinkService.rememberLocalId(
+            event.data.object.id,
+            stored.id
           );
         }
         break;
 
       case 'payment_link.updated': {
-        await this.paymentLinkService.basePaymentLinkService.updatePaymentLink({
-          id: event.data.object.id,
-          amount:
-            event.data.object.line_items?.data.reduce<number>(
-              (total, item) => total + item.amount_total,
-              0
-            ) ?? 0,
-          paymentMethods: event.data.object
-            .payment_method_types as PaymentMethodEnum[],
-          status: 'UPDATED' as StatusEnum[keyof StatusEnum],
-          currency: event.data.object.currency as CurrencyEnum
-        });
+        const localId = await this.paymentLinkService.localIdFor(
+          event.data.object.id
+        );
+        if (!localId) {
+          this.openTelemetryCollector.info(
+            `payment_link.updated: payment link ${event.data.object.id} was not created by this service; skipped`
+          );
+          break;
+        }
+        // With Stripe's object, as the service's own update passes it: the
+        // stored provider object stays Stripe's latest and keeps its plink_ id
+        // (mappers that require it reject an update without one).
+        await this.paymentLinkService.basePaymentLinkService.updatePaymentLink(
+          {
+            id: localId,
+            amount:
+              event.data.object.line_items?.data.reduce<number>(
+                (total, item) => total + item.amount_total,
+                0
+              ) ?? 0,
+            paymentMethods: event.data.object
+              .payment_method_types as PaymentMethodEnum[],
+            status: 'UPDATED' as StatusEnum[keyof StatusEnum],
+            currency: event.data.object.currency as CurrencyEnum
+          },
+          event.data.object
+        );
         break;
       }
 
@@ -468,16 +540,39 @@ export class StripeWebhookService<
             `Invalid subscription: missing items or plan ID for subscription ${event.data.object.id}`
           );
         }
+        const existing = await this.findSubscriptionId(event.data.object.id);
+        if (!existing) {
+          // An update for a subscription we never recorded (the created
+          // event was missed, or predates this integration): record it now.
+          await this.subscriptionService.baseSubscriptionService.createSubscription(
+            {
+              partyId:
+                typeof event.data.object.customer === 'string'
+                  ? event.data.object.customer
+                  : event.data.object.customer.id,
+              partyType: this.resolvePartyType(event),
+              description: event.data.object.description ?? undefined,
+              active: isActiveStatus(event.data.object.status),
+              productId: event.data.object.items.data[0].plan.id,
+              externalId: event.data.object.id,
+              billingProvider: BillingProviderEnum.STRIPE,
+              startDate: new Date(event.data.object.created * 1000),
+              endDate: event.data.object.cancel_at
+                ? new Date(event.data.object.cancel_at * 1000)
+                : undefined,
+              status: event.data.object.status
+            }
+          );
+          break;
+        }
+        // The party is the application's to assign (it maps Stripe customers
+        // onto its own users or organizations after the fact), so an update
+        // never rewrites it.
         await this.subscriptionService.baseSubscriptionService.updateSubscription(
           {
-            id: event.data.object.id,
-            partyId:
-              typeof event.data.object.customer === 'string'
-                ? event.data.object.customer
-                : event.data.object.customer.id,
-            partyType: this.resolvePartyType(event),
+            id: existing.id,
             description: event.data.object.description ?? undefined,
-            active: true,
+            active: isActiveStatus(event.data.object.status),
             externalId: event.data.object.id,
             billingProvider: BillingProviderEnum.STRIPE,
             startDate: new Date(event.data.object.created * 1000),
@@ -492,23 +587,32 @@ export class StripeWebhookService<
       }
 
       case 'customer.subscription.deleted': {
-        await this.subscriptionService.deleteSubscription({
-          id: event.data.object.id
-        });
+        const existing = await this.findSubscriptionId(event.data.object.id);
+        if (existing) {
+          await this.subscriptionService.baseSubscriptionService.deleteSubscription(
+            existing
+          );
+        }
         break;
       }
 
       case 'customer.subscription.paused': {
-        await this.subscriptionService.cancelSubscription({
-          id: event.data.object.id
-        });
+        const existing = await this.findSubscriptionId(event.data.object.id);
+        if (existing) {
+          await this.subscriptionService.baseSubscriptionService.cancelSubscription(
+            existing
+          );
+        }
         break;
       }
 
       case 'customer.subscription.resumed': {
-        await this.subscriptionService.resumeSubscription({
-          id: event.data.object.id
-        });
+        const existing = await this.findSubscriptionId(event.data.object.id);
+        if (existing) {
+          await this.subscriptionService.baseSubscriptionService.resumeSubscription(
+            existing
+          );
+        }
         break;
       }
 

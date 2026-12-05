@@ -310,12 +310,10 @@ export class TypeboxSchemaValidator implements SV<
     title: 'Undefined'
   });
   any: TAny = Type.Any({
-    type: 'object',
     example: 'any',
     title: 'Any'
   });
   unknown: TUnknown = Type.Unknown({
-    type: 'object',
     example: 'unknown',
     title: 'Unknown'
   });
@@ -447,7 +445,7 @@ export class TypeboxSchemaValidator implements SV<
       }
     });
 
-    return Type.Object(newSchema) as unknown as TResolve<T>;
+    return Type.Object(newSchema) as TResolve<T>;
   }
 
   /**
@@ -520,6 +518,11 @@ export class TypeboxSchemaValidator implements SV<
       }[keyof T]
     ]
   > {
+    // The hop through unknown is load-bearing. `union()` is typed for a fixed
+    // tuple, and mapping an enum's values produces an array whose length is not
+    // known statically, so the two union shapes never overlap enough for a
+    // direct assertion. The runtime value is correct — one literal per enum
+    // member — but that correspondence is not expressible here.
     return this.union(
       Object.values(schemaEnum).map((value) => this.literal(value))
     ) as unknown as TUnion<
@@ -715,6 +718,12 @@ export class TypeboxSchemaValidator implements SV<
             }
           })
         };
+  }
+
+  /** Optional markers describe presence; default annotations do not imply it. */
+  openapiRequestBody(schema: unknown): { required: boolean; schema: SchemaObject } {
+    const input = this.schemify(schema as TIdiomaticSchema);
+    return { required: !KindGuard.IsOptional(input), schema: this.openapi(input) };
   }
 
   /**

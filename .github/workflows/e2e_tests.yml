@@ -1,74 +1,213 @@
 name: E2E Tests
 
+# Runs on every pull request so the aggregate "E2E Tests" check always reports;
+# the `changes` job decides which suites a pull request actually needs. Pushes
+# to main, the nightly schedule and a dispatch with `full` run everything.
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: 'Run every suite regardless of which paths changed'
+        type: boolean
+        default: false
   push:
     branches:
       - main
-    paths:
-      - "cli/**"
   pull_request:
-    paths:
-      - "cli/**"
+  schedule:
+    - cron: '23 6 * * *'
+
+# actions: read lets the compiler-cache steps find and download earlier
+# runs' store artifacts.
+permissions:
+  contents: read
+  actions: read
+
+# A newer push to the same pull request supersedes the run in flight.
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # One place that decides which suites a pull request needs
+  # (.github/ci/impact.py, through the shared changes workflow). Every other
+  # job gates on its outputs; the aggregate `E2E Tests` job at the end turns
+  # the skipped ones into a single passing (or failing) status.
+  changes:
+    name: Changed paths
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      full: ${{ github.event_name == 'push' || github.event_name == 'schedule' || inputs.full == true || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+  # The path-to-suite map tests itself whenever it changes: its scenarios, and
+  # that every tracked file matches a rule.
+  impact-map:
+    name: CI impact map
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.impacts), 'impact-map')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the path-to-suite map
+        run: python3 .github/ci/test_impact.py
+
+  # The CLI is compiled once and shared. Previously all six test jobs ran
+  # `cargo build --release` themselves — around four minutes each, roughly
+  # twenty-five minutes of duplicated compute per run — and every one of the
+  # 207 `cargo run --release` calls inside the scripts re-checked that build.
+  #
+  # Compiled output comes from the shared sccache store (see
+  # .github/actions/rust-build-cache), which every Rust job in this and the
+  # other workflows reads and writes, so the target directory is no longer
+  # cached per job.
+  build-cli:
+    name: Build CLI
+    needs: changes
+    if: needs.changes.outputs.build-cli == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Rust build cache
+        uses: ./.github/actions/rust-build-cache
+        with:
+          family: cli
+
+      - name: Build CLI
+        working-directory: ./cli
+        # Not --locked: cli/Cargo.lock is gitignored, so there is no committed
+        # lock file to honour. That is also why the previous cache key,
+        # hashFiles('**/Cargo.lock'), hashed nothing.
+        run: cargo build --release
+
+      - name: Upload CLI binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: forklaunch-cli
+          path: cli/target/release/forklaunch
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Save compiler cache
+        if: always()
+        uses: ./.github/actions/rust-build-cache/save
+
+  # The packaged-install check used to run inside Build CLI, after the build,
+  # so every suite waited on it as well. It now runs beside Build CLI and,
+  # because it scaffolds and compiles a generated Rust service, worker and
+  # library, doubles as the pre-warm for the Rust suites: they start only once
+  # it has written that dependency graph into the compiler cache, instead of
+  # all compiling it cold at the same moment.
+  verify-packaged-cli:
+    name: Verify packaged CLI
+    needs: changes
+    if: needs.changes.outputs.packaged-cli == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Rust build cache
+        uses: ./.github/actions/rust-build-cache
+        with:
+          family: verify-packaged-cli
+          fallback-family: cli
+          size: 2G
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify packaged CLI installation and Rust generation
+        run: bash cli/tests/rust_packaged_install.sh
+
+      - name: Save compiler cache
+        if: always()
+        uses: ./.github/actions/rust-build-cache/save
+
   test:
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.typescript == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6]
-        include:
-          - group: 1
-            name: "Init Tests (heavy modules)"
-            pattern: "init_@(application|billing|iam|messaging)*.sh"
-          - group: 2
-            name: "Init Tests (components)"
-            pattern: "init_@(compile|library|module|router|service|worker)*.sh"
-          - group: 3
-            name: "Sync Tests"
-            pattern: "sync*.sh"
-          - group: 4
-            name: "Change Tests"
-            pattern: "change*.sh"
-          - group: 5
-            name: "Delete Tests"
-            pattern: "delete*.sh"
-          - group: 6
-            name: "Other Tests"
-            pattern: "!(init*|sync*|change*|delete*).sh"
+        include: ${{ fromJSON(needs.changes.outputs.typescript-matrix) }}
 
     name: ${{ matrix.name }}
 
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # Must equal BUN_VERSION in cli/src/constants.rs (the generated images'
+      # ForkLaunch bun image tag); a unit test in cli/src/core/github_configs.rs enforces it.
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      # Generated applications pin Node 26 (engines, .nvmrc, images) and
+      # pnpm 12 (packageManager). pnpm 10 cannot switch itself to pnpm 12's
+      # native executable, and Node 25+ ships no corepack, so install the
+      # pinned release with npm (PNPM_VERSION in cli/src/constants.rs). pnpm 12
+      # still switches to an older pin (HyperExpress apps use pnpm 10).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v2
-        with:
-          version: 10
+        run: npm install -g pnpm@12.23.0 && pnpm --version
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      # The scaffolded applications install the same dependency trees over and
+      # over. Nothing cached them before, so every install refetched everything
+      # from the registry — the single largest cost in these jobs.
+      # Pinned rather than read back from `pnpm store path`, which reported a
+      # directory that pnpm had not created yet — the save step then refused it
+      # with "Path(s) specified in the action for caching do(es) not exist".
+      # Creating it up front also guarantees every generated application shares
+      # one store instead of each resolving its own.
+      - name: Configure pnpm store
+        run: |
+          mkdir -p ~/.pnpm-store
+          pnpm config set store-dir ~/.pnpm-store --global
 
-      - name: Build project
-        working-directory: ./cli
-        run: cargo build --release
+      # Split restore/save rather than plain actions/cache, which skips its
+      # post-save step whenever the job fails. That is the wrong way round
+      # here: a red run still populates the store, and it is precisely while
+      # CI is failing that the next attempt most wants a warm cache.
+      - name: Restore pnpm store
+        id: pnpm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('cli/src/core/package_json/package_json_constants.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Download CLI binary
+        uses: actions/download-artifact@v8
+        with:
+          name: forklaunch-cli
+          path: cli-bin
 
       - name: Create .forklaunch directory
         run: mkdir -p ~/.forklaunch
@@ -83,21 +222,218 @@ jobs:
 
       - name: Run ${{ matrix.name }}
         working-directory: ./cli/tests
+        env:
+          # Scripts fall back to `cargo run --release` when this is unset, so
+          # they still work unchanged for anyone running them locally.
+          FORKLAUNCH_CLI: ${{ github.workspace }}/cli-bin/forklaunch
+          TSC_BIN: ${{ runner.temp }}/fl-rust-ts/node_modules/.bin/tsc
+          FORKLAUNCH_TEST_VALIDATOR_DEPENDENCIES: ${{ runner.temp }}/fl-rust-ts
+          FORKLAUNCH_TEST_WS_SDK_DEPENDENCIES: ${{ runner.temp }}/fl-rust-ts
+          ASYNCAPI_PARSER_PATH: ${{ runner.temp }}/fl-rust-ts/node_modules/@asyncapi/parser
+          # With a warm store there is no reason to go to the network first.
+          NPM_CONFIG_PREFER_OFFLINE: "true"
+          SHARDS: ${{ matrix.shards }}
+        # shards.sh runs every script of each shard, prints per-script
+        # timings and fails if any script failed.
         run: |
-          set -e
-          shopt -s extglob nullglob
-          test_count=0
-          failed_test=""
-          for test_script in ${{ matrix.pattern }}; do
-            if [ -f "$test_script" ]; then
-              echo "[INFO] Running test: $test_script"
-              test_count=$((test_count + 1))
-              if ! ./"$test_script"; then
-                failed_test="$test_script"
-                echo "[ERROR] Test failed: $test_script"
-                exit 1
-              fi
-              echo "[OK] Test passed: $test_script"
-            fi
-          done
-          echo "[SUCCESS] All $test_count tests passed in group: ${{ matrix.name }}"
+          chmod +x "$FORKLAUNCH_CLI"
+          # shellcheck disable=SC2086
+          bash shards.sh run $SHARDS
+
+      # A content-addressed store, so saving a partially populated one is safe:
+      # entries are immutable and keyed by hash, and the next run reuses
+      # whatever made it in.
+      - name: Save pnpm store
+        if: always() && steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('cli/src/core/package_json/package_json_constants.rs') }}
+
+  test-rust:
+    needs: [changes, build-cli]
+    if: ${{ !cancelled() && needs.build-cli.result == 'success' && needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      # Smaller debug info: less to compile, cache and store.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Loads .github/actions/rust-build-cache/stable-tmp/preload.cjs once the
+      # cache step has set FORKLAUNCH_STABLE_TMP_PRELOAD; a no-op before that.
+      # Set here because GitHub refuses NODE_OPTIONS through GITHUB_ENV.
+      NODE_OPTIONS: --import=data:text/javascript,if(process.env.FORKLAUNCH_STABLE_TMP_PRELOAD){(await(import(%22node:module%22))).createRequire(process.env.FORKLAUNCH_STABLE_TMP_PRELOAD)(process.env.FORKLAUNCH_STABLE_TMP_PRELOAD)}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.rust-matrix) }}
+
+    name: ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust for generated backend checks
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      # Its own store from an earlier run, else the Rust commands job's (the
+      # broadest scaffold graph), else Build CLI's; stable temporary paths so
+      # the scaffolds it compiles hash the same next time.
+      - name: Rust build cache
+        uses: ./.github/actions/rust-build-cache
+        with:
+          family: ${{ matrix.family }}
+          fallback-family: ${{ matrix.family == 'e2e-rust-commands' && 'cli' || 'e2e-rust-commands cli' }}
+          stable-tmp: 'true'
+          size: 2G
+
+      # rdkafka-sys (generated Kafka workers) builds librdkafka, which needs libcurl headers.
+      - name: Install native build dependencies for generated workers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsasl2-dev
+
+      # One target for every script in the job: they share third-party crates.
+      - name: Reuse Cargo artifacts across generated Rust workspaces
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/forklaunch-generated-target" >> "$GITHUB_ENV"
+
+      - name: Install TypeScript compiler for SDK checks
+        run: npm install --before="$(date -u -d '2 days ago' +%Y-%m-%dT%H:%M:%SZ)" --prefix "$RUNNER_TEMP/fl-rust-ts" --no-save --package-lock=false --ignore-scripts typescript@5.9.3 qs@6.16.0 @types/qs@6.15.1 @types/node@26 @types/ws@8.18.1 ws@8.22.0 ajv@8.20.0 ajv-draft-04@1.0.0 ajv-formats@3.0.1 @asyncapi/parser@3.6.3 stripe@22.6.2 bullmq@6.3.10 ioredis@6.0.0 zod@4.6.5 ts-deepmerge@8.0.0 cross-fetch@4.1.0 better-auth@1.7.6 esbuild@0.28.2
+
+      - name: Configure pinned worker and auth client fixtures
+        run: |
+          echo "BULLMQ_SDK_PATH=$RUNNER_TEMP/fl-rust-ts/node_modules/bullmq" >> "$GITHUB_ENV"
+          echo "FORKLAUNCH_TEST_BETTER_AUTH_DEPENDENCIES=$RUNNER_TEMP/fl-rust-ts" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Must equal BUN_VERSION in cli/src/constants.rs (the generated images'
+      # ForkLaunch bun image tag); a unit test in cli/src/core/github_configs.rs enforces it.
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      # Generated applications pin Node 26 (engines, .nvmrc, images) and
+      # pnpm 12 (packageManager). pnpm 10 cannot switch itself to pnpm 12's
+      # native executable, and Node 25+ ships no corepack, so install the
+      # pinned release with npm (PNPM_VERSION in cli/src/constants.rs). pnpm 12
+      # still switches to an older pin (HyperExpress apps use pnpm 10).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@12.23.0 && pnpm --version
+
+      # The scaffolded applications install the same dependency trees over and
+      # over. Nothing cached them before, so every install refetched everything
+      # from the registry — the single largest cost in these jobs.
+      # Pinned rather than read back from `pnpm store path`, which reported a
+      # directory that pnpm had not created yet — the save step then refused it
+      # with "Path(s) specified in the action for caching do(es) not exist".
+      # Creating it up front also guarantees every generated application shares
+      # one store instead of each resolving its own.
+      - name: Configure pnpm store
+        run: |
+          mkdir -p ~/.pnpm-store
+          pnpm config set store-dir ~/.pnpm-store --global
+
+      # Split restore/save rather than plain actions/cache, which skips its
+      # post-save step whenever the job fails. That is the wrong way round
+      # here: a red run still populates the store, and it is precisely while
+      # CI is failing that the next attempt most wants a warm cache.
+      - name: Restore pnpm store
+        id: pnpm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('cli/src/core/package_json/package_json_constants.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Download CLI binary
+        uses: actions/download-artifact@v8
+        with:
+          name: forklaunch-cli
+          path: cli-bin
+      # The Rust scripts ran with it in their former native-suite job.
+      - name: Skip formatting
+        run: echo "FORKLAUNCH_SKIP_FORMAT=1" >> "$GITHUB_ENV"
+
+      - name: Create .forklaunch directory
+        run: mkdir -p ~/.forklaunch
+
+      - name: Create token file
+        run: |
+          cat > ~/.forklaunch/token << 'EOF'
+          access_token = "mock_access_token_for_e2e_tests"
+          refresh_token = "mock_refresh_token_for_e2e_tests"
+          expires_at = 9999999999
+          EOF
+
+      - name: Run ${{ matrix.name }}
+        working-directory: ./cli/tests
+        env:
+          # Scripts fall back to `cargo run --release` when this is unset, so
+          # they still work unchanged for anyone running them locally.
+          FORKLAUNCH_CLI: ${{ github.workspace }}/cli-bin/forklaunch
+          TSC_BIN: ${{ runner.temp }}/fl-rust-ts/node_modules/.bin/tsc
+          FORKLAUNCH_TEST_VALIDATOR_DEPENDENCIES: ${{ runner.temp }}/fl-rust-ts
+          FORKLAUNCH_TEST_WS_SDK_DEPENDENCIES: ${{ runner.temp }}/fl-rust-ts
+          ASYNCAPI_PARSER_PATH: ${{ runner.temp }}/fl-rust-ts/node_modules/@asyncapi/parser
+          # With a warm store there is no reason to go to the network first.
+          NPM_CONFIG_PREFER_OFFLINE: "true"
+          SHARDS: ${{ matrix.shards }}
+        # shards.sh runs every script of each shard, prints per-script
+        # timings and fails if any script failed.
+        run: |
+          chmod +x "$FORKLAUNCH_CLI"
+          # shellcheck disable=SC2086
+          bash shards.sh run $SHARDS
+
+      # A content-addressed store, so saving a partially populated one is safe:
+      # entries are immutable and keyed by hash, and the next run reuses
+      # whatever made it in.
+      - name: Save pnpm store
+        if: always() && steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('cli/src/core/package_json/package_json_constants.rs') }}
+
+      - name: Save compiler cache
+        if: always()
+        uses: ./.github/actions/rust-build-cache/save
+
+  # The one status to require. It passes when every suite this change needed
+  # passed, and when a suite was skipped only because `changes` ruled it out;
+  # a suite skipped because something it depends on failed fails it.
+  e2e-ok:
+    name: E2E Tests
+    needs: [changes, impact-map, build-cli, verify-packaged-cli, test, test-rust]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check every needed suite passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ['RESULTS'])
+          outputs = needs['changes'].get('outputs', {})
+          wanted = {
+              'changes': True,
+              'impact-map': 'impact-map' in json.loads(outputs.get('impacts') or '["impact-map"]'),
+              'build-cli': outputs.get('build-cli') == 'true',
+              'verify-packaged-cli': outputs.get('packaged-cli') == 'true',
+              'test': outputs.get('typescript') == 'true',
+              'test-rust': outputs.get('rust') == 'true',
+          }
+          failed = False
+          for job, need in needs.items():
+              result = need['result']
+              required = wanted.get(job, True)
+              ok = result == 'success' or (result == 'skipped' and not required)
+              print(f"{job}: {result}{'' if required else ' (not needed)'}")
+              failed |= not ok
+          sys.exit(1 if failed else 0)
+          PY

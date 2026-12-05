@@ -14,6 +14,7 @@ import { hasScopeChecks } from '../../guards/hasScopeChecks';
 import { hasSubscriptionChecks } from '../../guards/hasSubscriptionChecks';
 import { isHmacMethod } from '../../guards/isHmacMethod';
 import { meta } from '../../telemetry/pinoLogger';
+import { authLogContext, jwtFailureReason } from './authLogContext';
 import {
   ForklaunchNextFunction,
   ForklaunchRequest,
@@ -219,15 +220,50 @@ async function checkAuthorizationToken<
         return invalidAuthorizationTokenFormat;
       }
 
-      const verificationResult = await auth.verificationFunction({
-        method: req?.method ?? '',
-        path: req?.path ?? '',
-        body: req?._rawBody ?? req?.body,
-        timestamp: new Date(parsedTimestamp),
-        nonce: parsedNonce,
-        signature: parsedSignature,
-        secretKey: collapsedAuthorizationMethod.hmac.secretKeys[parsedKeyId]
-      });
+      // A missing or malformed timestamp is rejected before anything is
+      // computed; the freshness window itself is enforced by the verifier.
+      const requestTimestamp = new Date(parsedTimestamp);
+      if (Number.isNaN(requestTimestamp.getTime())) {
+        return invalidAuthorizationTokenFormat;
+      }
+
+      // Only keys the app configured: an unknown key id (or an inherited
+      // property name such as `constructor`) is a rejection, not a crash.
+      const secretKeys = collapsedAuthorizationMethod.hmac.secretKeys;
+      const secretKey = Object.prototype.hasOwnProperty.call(
+        secretKeys,
+        parsedKeyId
+      )
+        ? secretKeys[parsedKeyId]
+        : undefined;
+      if (typeof secretKey !== 'string' || secretKey.length === 0) {
+        return invalidAuthorizationSignature;
+      }
+
+      // The signed path is the full wire path without the query string, as the
+      // Rust verifiers and the universal-sdk signers use. The router-relative
+      // `req.path` that older callers signed is deprecated but still accepted
+      // unless HMAC_ACCEPT_MOUNT_RELATIVE_PATHS=false (it is not bound to a mount).
+      // The verifier also enforces the timestamp window and claims the nonce
+      // (once, for the path whose signature matched) to reject replays.
+      let verificationResult = false;
+      const signedPaths = hmacSignedPaths(req);
+      for (const path of signedPaths) {
+        verificationResult = Boolean(await auth.verificationFunction({
+          method: req?.method ?? '',
+          path,
+          body: req?._rawBody ?? req?.body,
+          timestamp: requestTimestamp,
+          nonce: parsedNonce,
+          signature: parsedSignature,
+          secretKey,
+          keyId: parsedKeyId
+        }));
+        if (verificationResult) {
+          if (path !== signedPaths[0]) warnMountRelativeHmacPath();
+          break;
+        }
+      }
 
       if (!verificationResult) {
         return invalidAuthorizationSignature;
@@ -268,13 +304,14 @@ async function checkAuthorizationToken<
             Extract<keyof VersionedReqs, string>,
             SessionSchema
           >
-        )?.openTelemetryCollector?.error(
+        )?.openTelemetryCollector?.warn(
           'JWT Verification Failed',
           meta({
-            error,
+            reason: jwtFailureReason(error),
+            error: error instanceof Error ? error.message : String(error),
             method: req.method,
             path: req.path,
-            token
+            ...authLogContext(token)
           })
         );
         return invalidAuthorizationToken;
@@ -360,10 +397,10 @@ async function checkAuthorizationToken<
         if (collapsedAuthorizationMethod.requiredScope) {
           if (
             !resourceScopes.has(collapsedAuthorizationMethod.requiredScope) ||
-            Array.from(resourceScopes).every(
+            !Array.from(resourceScopes).every(
               (scope) =>
-                collapsedAuthorizationMethod.scopeHeirarchy?.indexOf(scope) ??
-                -1 > -1
+                (collapsedAuthorizationMethod.scopeHeirarchy?.indexOf(scope) ??
+                  -1) > -1
             )
           ) {
             return invalidScope;
@@ -536,6 +573,37 @@ async function checkAuthorizationToken<
  * @param {Response} res - The response object.
  * @param {NextFunction} [next] - The next middleware function.
  */
+/** Deprecated router-relative HMAC paths stay accepted unless `HMAC_ACCEPT_MOUNT_RELATIVE_PATHS=false`. */
+function acceptMountRelativeHmacPaths(): boolean {
+  const value =
+    typeof process === 'undefined'
+      ? undefined
+      : process.env?.HMAC_ACCEPT_MOUNT_RELATIVE_PATHS;
+  return value == null || !['false', '0'].includes(value.trim().toLowerCase());
+}
+
+let warnedMountRelativeHmacPath = false;
+function warnMountRelativeHmacPath() {
+  if (warnedMountRelativeHmacPath) return;
+  warnedMountRelativeHmacPath = true;
+  console.warn(
+    'Accepted an HMAC signature over the router-relative path. Sign the full request path instead; set HMAC_ACCEPT_MOUNT_RELATIVE_PATHS=false to reject the deprecated form.'
+  );
+}
+
+/** Candidate signed paths: the full wire path first, then the deprecated relative form. */
+function hmacSignedPaths(req: {
+  path?: string;
+  originalUrl?: string;
+  url?: string;
+}): string[] {
+  const relative = req?.path ?? '';
+  const wire = (req?.originalUrl ?? req?.url ?? relative).split('?')[0] || relative;
+  const paths = [wire];
+  if (relative !== wire && acceptMountRelativeHmacPaths()) paths.push(relative);
+  return paths;
+}
+
 export async function parseRequestAuth<
   SV extends AnySchemaValidator,
   ContractMethod extends Method,
@@ -604,13 +672,15 @@ export async function parseRequestAuth<
       unknown
     >(req, auth, token, req._globalOptions?.()?.auth, access)) ?? [];
   if (error != null) {
-    req.openTelemetryCollector?.error(
+    // Warn, not error: an expired or missing token is normal traffic. The
+    // credential itself is never logged; see authLogContext.
+    req.openTelemetryCollector?.warn(
       message || 'Authorization Failed',
       meta({
         statusCode: error,
         method: req.method,
         path: req.path,
-        token
+        ...authLogContext(token)
       })
     );
     res.type('text/plain');

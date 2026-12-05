@@ -4,10 +4,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::ArgMatches;
 use serde::Deserialize;
 
-use super::base_path::{RequiredLocation, find_app_root_path};
-use super::hmac::AuthMode;
-use super::manifest::application::ApplicationManifestData;
-use super::token::get_token;
+use super::{
+    base_path::{RequiredLocation, find_app_root_path},
+    hmac::AuthMode,
+    manifest::application::ApplicationManifestData,
+    token::get_token,
+};
 use crate::constants::{get_billing_api_url, is_dev_build};
 
 /// Validates user is authenticated. Returns the auth token.
@@ -25,9 +27,7 @@ pub(crate) fn resolve_auth() -> Result<AuthMode> {
 }
 
 /// Validates manifest exists and parses it. Returns (app_root, manifest).
-pub(crate) fn require_manifest(
-    matches: &ArgMatches,
-) -> Result<(PathBuf, ApplicationManifestData)> {
+pub(crate) fn require_manifest(matches: &ArgMatches) -> Result<(PathBuf, ApplicationManifestData)> {
     let (app_root, _) = find_app_root_path(matches, RequiredLocation::Application)?;
     let manifest_path = app_root.join(".forklaunch").join("manifest.toml");
     let content = std::fs::read_to_string(&manifest_path)
@@ -44,6 +44,8 @@ struct TrialStatusResponse {
     is_active: bool,
     #[serde(rename = "hasSubscription")]
     has_subscription: bool,
+    #[serde(default, rename = "planName")]
+    plan_name: Option<String>,
 }
 
 /// Validates that the account has an active trial or subscription.
@@ -67,15 +69,28 @@ pub(crate) fn require_active_account(auth_mode: &AuthMode) -> Result<()> {
         .header("Authorization", format!("Bearer {}", token))
         .send();
 
+    // This is a courtesy pre-check so the user hears "upgrade" before a long
+    // release upload, not the enforcement point: the release and deploy
+    // endpoints check the plan themselves. So it blocks ONLY on a clean
+    // answer that says no, and proceeds on anything it cannot read.
     match response {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(status) = resp.json::<TrialStatusResponse>() {
-                if status.is_active || status.has_subscription {
-                    return Ok(());
-                }
+        Ok(resp) if resp.status().is_success() => match resp.json::<TrialStatusResponse>() {
+            Ok(status) if status.is_active || status.has_subscription => Ok(()),
+            Ok(status) => {
+                let plan = status
+                    .plan_name
+                    .map(|p| format!(" (current plan: {})", p))
+                    .unwrap_or_default();
+                bail!(
+                    "Your free trial has expired{}. Please upgrade at https://forklaunch.com/checkout?plan=pro to continue using the CLI.",
+                    plan
+                );
             }
-            bail!("Your free trial has expired. Please upgrade at https://forklaunch.com/checkout?plan=pro to continue using the CLI.");
-        }
+            Err(_) => {
+                eprintln!("Warning: Could not read account status response. Proceeding.");
+                Ok(())
+            }
+        },
         Ok(resp) => {
             // Non-success status — allow through to avoid blocking on transient errors
             eprintln!(
@@ -94,10 +109,9 @@ pub(crate) fn require_active_account(auth_mode: &AuthMode) -> Result<()> {
 
 /// Validates app is integrated with platform. Returns the application ID.
 pub(crate) fn require_integration(manifest: &ApplicationManifestData) -> Result<String> {
-    manifest
-        .platform_application_id
-        .clone()
-        .ok_or_else(|| {
-            anyhow!("Application not integrated with platform.\nRun: forklaunch integrate --app <app-id>")
-        })
+    manifest.platform_application_id.clone().ok_or_else(|| {
+        anyhow!(
+            "Application not integrated with platform.\nRun: forklaunch integrate --app <app-id>"
+        )
+    })
 }

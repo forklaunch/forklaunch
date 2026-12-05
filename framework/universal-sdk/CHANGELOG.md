@@ -1,5 +1,180 @@
 # @forklaunch/universal-sdk
 
+## 1.4.2
+
+### Patch Changes
+
+- `safeStringify` now JSON-encodes strings (`safeStringify('123')` is `'"123"'`)
+  instead of returning them as-is, so `safeParse(safeStringify(s))` gives back the
+  same string. Before, a string that looked like a number, boolean or JSON came
+  back as that type; Redis cache values were affected.
+
+  New `toPlainString` for headers, form fields and query values, where a string
+  should stay unquoted. The express and hyper-express `setHeader` wrappers, the
+  universal SDK and the MCP generator use it, so header, form and query values
+  are unchanged on the wire. Mixed-type enum columns keep storing strings
+  unquoted, so existing rows still match queries.
+
+  Two outputs do change for strings:
+  - A string passed as `body.json` to the universal SDK is now sent as a JSON
+    string (quoted). If you were passing pre-serialized JSON text, pass the
+    object instead, or it is encoded twice.
+  - An MCP tool whose JSON response is a top-level string now shows it quoted,
+    as the Rust MCP server already did.
+
+  Cached string values written before this change were stored unquoted. They
+  still read back, but one that looks like JSON (`'123'`) reads as that type
+  until it is written again. The Rust `JsonRecordCodec` in TypeScript-compatible
+  mode now also writes strings as JSON, so both sides agree.
+
+  hyper-express `setHeader` changes for arrays and newlines, to match express:
+  - An array value is now sent as one header line per item instead of one value
+    joined with `\n`.
+  - A header value containing CR, LF or NUL now throws a `TypeError` instead of
+    being written to the response, where it could add headers of its own.
+
+  If you call `safeStringify` on a string and expect the raw string back, switch
+  to `toPlainString`.
+
+  This is a major version of `@forklaunch/common` so that already published
+  packages, which depend on `@forklaunch/common` `^1`, keep the old
+  `safeStringify`. Their code still passes header, query and enum values through
+  it and would send them quoted. Every package that depends on common is released
+  with this change and depends on `^2`.
+
+- Updated dependencies
+  - @forklaunch/common@2.0.0
+
+## 1.4.1
+
+### Patch Changes
+
+- 78d65e2: Typed SDK calls accept a `content-type` header on bodyless responses (HEAD, 204, 205, 304) when the operation declares an empty response. Real servers commonly label these; the client previously rejected them as an undeclared content type.
+- 48a22be: `hmacSignedFetch` stays assignable to Bun's `typeof fetch`: the signed wrapper now carries `preconnect` and forwards it to the underlying fetch when that fetch has one.
+- 303eb29: The portable runtime type-checks its `qs` import with or without `esModuleInterop`, and SSE events whose data is not JSON are delivered as text again.
+- 1d79034: `universalSdk({ registryOptions: { raw } })` rejects an invalid in-process registry document at creation again. 1.4.0 deferred every registry error to the first call so an unreachable registry would not fail creation; a supplied document is always reachable.
+
+## 1.4.0
+
+### Minor Changes
+
+- d2319b3: Per-request HMAC signing for internal (`access: 'internal'`) routes. Pass `hmac: { secretKey, keyId? }` to `universalSdk` (or the portable runtime config) and every API request is signed with a fresh timestamp and random nonce over the final method, full URL path (no query) and body bytes. Registry discovery stays unsigned. `createHmacAuthorization` and `hmacSignedFetch` (with the `HmacSigningOptions` type) expose the same signer for hand-written calls; they use Web Crypto, so they run in browsers, Node and Bun. The signed path is the full wire path that `@forklaunch/core` now verifies by default.
+
+  Also: response validation accepts the native integer formats Rust services emit (`int8` to `uint128`, `uint`, `int`) as bounds checks instead of warning about unknown formats, and versioned multipart bodies iterate `FormData` with `forEach` so they work in runtimes without `FormData` iterators.
+
+  Two 1.3.0 regressions are fixed. Creating an SDK no longer fails when the registry is not reachable yet; it loads on the first call, as it did before 1.3.0. Two routes sharing an `operationId` resolve to the last one again, instead of throwing "Duplicate SDK operation path".
+
+## 1.3.0
+
+### Minor Changes
+
+- Shared Rust and TypeScript SDK runtime: portable operations (`x-forklaunch-operation`), response dialects, SSE and multipart transports, registry refresh and query/mutation helpers, used by SDKs generated for Rust services.
+- Dependency refresh (from 1.2.30): `@types/node`, `prettier`, `tsup` 9.
+
+## 1.2.31
+
+### Patch Changes
+
+- Dependency refresh: every third-party dependency moved to its latest version at least a day old.
+- Updated dependencies
+  - @forklaunch/common@1.2.32
+
+## 1.2.30
+
+### Patch Changes
+
+- Dependency refresh: MikroORM 7.2.5, OpenTelemetry 0.223 / 2.12, AWS SDK 3.1152 and other minor updates.
+- Updated dependencies
+  - @forklaunch/common@1.2.31
+
+## 1.2.29
+
+### Patch Changes
+
+- Refresh every framework dependency to its current release.
+
+  A routine sweep (`pnpm run up:packages`), taken as one wave rather than a
+  package at a time. `workspace:^` is frozen into a concrete range at publish,
+  so a package published ahead of its siblings pins the PREVIOUS version of
+  them and consumers resolve two copies — which is the whole class of bug
+  #311 and #331 existed to clear. Releasing the set together is what keeps
+  that from coming back.
+
+  `@mikro-orm/*` is deliberately NOT moved: framework and blueprint are both
+  on 7.2.1 exactly, and they only stay that way if they move together.
+
+- Updated dependencies
+  - @forklaunch/common@1.2.28
+
+## 1.2.28
+
+### Patch Changes
+
+- Refresh dependencies to their latest published versions.
+
+  `@mikro-orm/*` moves from 7.1.15 to 7.2.1 in every package that pins it,
+  as one step: the framework, the blueprint and the CLI's scaffold constants
+  all agree on a single MikroORM version, so a freshly generated app resolves
+  exactly one copy (the duplicate-package type errors from mixed pins are the
+  reason it is pinned exactly). `@aws-sdk/client-s3` 3.1131 → 3.1136 in
+  infrastructure-s3. The rest is devDependency movement; `@types/node` 26.6
+  added `Socket.server`, which the Bun socket shim in express now declares.
+
+  Packages with only devDependency changes release too, so the whole
+  framework carries one MikroORM version on npm.
+
+- Updated dependencies
+  - @forklaunch/common@1.2.27
+
+## 1.2.27
+
+### Patch Changes
+
+- Release the framework set together so every package depends on the same
+  `@forklaunch/core`.
+
+  `core` was bumped to pin `@mikro-orm/*` exactly, but `express`, `hyper-express`,
+  `ws` and the `infrastructure-*` packages were still published against the
+  previous `core`. A consumer therefore resolved two copies of
+  `@forklaunch/core`, and through them two copies of `@mikro-orm/core` — which is
+  the duplication the `core` bump exists to remove. `EntityManager` and
+  `EntitySchema` carry a `#private` brand, so two copies are structurally
+  incompatible and the consumer stops compiling.
+
+  No source changes here; these packages move so the set stays internally
+  consistent.
+
+- Updated dependencies
+  - @forklaunch/common@1.2.26
+
+## 1.2.26
+
+### Patch Changes
+
+- Release the rest of the workspace alongside the dependency refresh, so every
+  published package moves together on this pass.
+
+  `up:packages` reached these differently than the five that changed runtime
+  dependencies: `universal-sdk`, `ws` and `infrastructure-redis` picked up
+  devDependency movement only (`jest` 30.4.2 → 30.5.0), and `bunrun`, `common`,
+  `internal` and `testing` saw no manifest change at all. Their emitted output is
+  therefore unchanged.
+
+  They are released regardless to keep the whole set on one refresh, rather than
+  leaving consumers to work out which packages a given update did and did not
+  touch.
+
+- Updated dependencies
+  - @forklaunch/common@1.2.25
+
+## 1.2.25
+
+### Patch Changes
+
+- Update internal package versions
+- Updated dependencies
+  - @forklaunch/common@1.2.24
+
 ## 1.2.20
 
 ### Patch Changes

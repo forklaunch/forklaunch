@@ -30,6 +30,7 @@ import {
 } from '../interfaces/expressLikeRouter.interface';
 import { createContext } from '../middleware/request/createContext.middleware';
 import { OpenTelemetryCollector } from '../telemetry/openTelemetryCollector';
+import { createProcessErrorHandlers } from '../telemetry/processErrorPolicy';
 import {
   ExpressLikeHandler,
   ExpressLikeSchemaHandler,
@@ -276,6 +277,59 @@ export function extractRouteHandlers<
 /**
  * A class that represents an Express-like router.
  */
+/**
+ * Process-level signal handlers belong to the process, not to each router.
+ *
+ * These used to be registered inside the router constructor, so every router an
+ * application created added four more listeners to `process`. A service with
+ * eleven routers therefore tripped Node's warning at startup:
+ *
+ *   MaxListenersExceededWarning: Possible EventEmitter memory leak detected.
+ *   11 unhandledRejection listeners added to [process].
+ *
+ * The warning was the visible half. The rest: the listener array grew with
+ * router count, and on a single unhandled rejection EVERY registered handler
+ * ran — logging the same error once per router and each calling
+ * `process.exit(1)`.
+ *
+ * Installing once keeps the behaviour identical from the outside: the first
+ * router to be constructed provides the collector, and there is exactly one
+ * handler per signal no matter how many routers follow.
+ */
+let processHandlersInstalled = false;
+
+function installProcessHandlers(
+  openTelemetryCollector: OpenTelemetryCollector<MetricsDefinition>
+): void {
+  if (processHandlersInstalled) {
+    return;
+  }
+  processHandlersInstalled = true;
+
+  // Exit on every uncaught error except a broken network connection, which
+  // is logged with its stack and survives (capped at 20 a minute). See
+  // processErrorPolicy.ts.
+  const handlers = createProcessErrorHandlers(openTelemetryCollector);
+  process.on('uncaughtException', handlers.uncaughtException);
+  process.on('unhandledRejection', handlers.unhandledRejection);
+
+  process.on('exit', () => {
+    openTelemetryCollector.info('Shutting down application');
+  });
+  process.on('SIGINT', () => {
+    openTelemetryCollector.info('Shutting down application');
+    process.exit(0);
+  });
+}
+
+/**
+ * Test-only. Lets a suite assert the handlers install exactly once across many
+ * routers without leaking state into the next test.
+ */
+export function resetProcessHandlersForTesting(): void {
+  processHandlersInstalled = false;
+}
+
 export class ForklaunchExpressLikeRouter<
   SV extends AnySchemaValidator,
   BasePath extends `/${string}`,
@@ -310,22 +364,7 @@ export class ForklaunchExpressLikeRouter<
       !process.env.VITEST &&
       process.env.FORKLAUNCH_MODE !== 'openapi'
     ) {
-      process.on('uncaughtException', (err) => {
-        this.openTelemetryCollector.error(`Uncaught exception: ${err}`);
-        process.exit(1);
-      });
-      process.on('unhandledRejection', (reason) => {
-        this.openTelemetryCollector.error(`Unhandled rejection: ${reason}`);
-        process.exit(1);
-      });
-
-      process.on('exit', () => {
-        this.openTelemetryCollector.info('Shutting down application');
-      });
-      process.on('SIGINT', () => {
-        this.openTelemetryCollector.info('Shutting down application');
-        process.exit(0);
-      });
+      installProcessHandlers(this.openTelemetryCollector);
     }
 
     this.internal.use(createContext(this.schemaValidator) as RouterHandler);
@@ -568,14 +607,28 @@ export class ForklaunchExpressLikeRouter<
           span: undefined
         },
         _rawBody: undefined as unknown,
-        _parsedVersions: undefined as unknown
+        _parsedVersions: undefined as unknown,
+        // hyper-express's content parser reads the body through its Request's
+        // body readers; serve the body the call was given.
+        buffer: async () =>
+          Buffer.from(
+            typeof req.body === 'string' ? req.body : JSON.stringify(req.body)
+          ),
+        json: async () => req.body,
+        text: async () =>
+          typeof req.body === 'string' ? req.body : JSON.stringify(req.body)
       };
 
       const res = {
         statusCode: 200,
+        // hyper-express's response enrichment reads the status and headers
+        // from these fields, which its own Response keeps.
+        _status_code: 200,
+        _headers: responseHeaders,
         status: (code: number) => {
           statusCode = code;
           res.statusCode = code;
+          res._status_code = code;
           return res;
         },
         send: (message: string) => {
@@ -595,6 +648,8 @@ export class ForklaunchExpressLikeRouter<
           return res;
         },
         getHeader: (key: string) => responseHeaders[key],
+        getHeaders: () => ({ ...responseHeaders }),
+        locals: {} as Record<string, unknown>,
         type: (contentType: string) => {
           responseHeaders['content-type'] = contentType;
           return res;
@@ -617,45 +672,73 @@ export class ForklaunchExpressLikeRouter<
 
       const executeMiddlewares = request?.executeMiddlewares ?? false;
 
-      if (executeMiddlewares && middlewares.length > 0) {
-        const allHandlers = [...middlewares];
-        let cursor = allHandlers.shift() as unknown as (
-          req_: typeof req,
-          resp_: typeof res,
-          next: (err?: Error) => Promise<void> | void
-        ) => Promise<void> | void;
-
-        if (cursor) {
-          for (const fn of allHandlers) {
-            await cursor(req, res, (err?: Error) => {
-              if (err) {
-                throw err;
-              }
-              cursor = fn as unknown as (
-                req_: typeof req,
-                resp_: typeof res,
-                next: (err?: Error) => Promise<void> | void
-              ) => Promise<void> | void;
-            });
-          }
-          await cursor(req, res, async (err?: Error) => {
-            if (err) {
-              throw err;
-            }
-          });
-        }
-      }
-
-      const cHandler = controllerHandler as unknown as (
+      type Step = (
         req_: typeof req,
         resp_: typeof res,
         next: (err?: Error) => Promise<void> | void
-      ) => void;
-      await cHandler(req, res, (err?: Error) => {
-        if (err) {
-          throw err;
-        }
-      });
+      ) => Promise<void> | void;
+      const cHandler = controllerHandler as Step;
+
+      if (executeMiddlewares && middlewares.length > 0) {
+        // Run the chain the way a server does: each middleware runs when the
+        // previous one calls next() (some do so only after their own async
+        // work) or, for an async middleware that takes no next, resolves; the
+        // controller runs last. A middleware that sends the
+        // response itself (an auth middleware's 401/403) ends the request
+        // before the controller runs.
+        const chain = middlewares as Step[];
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          let responded = false;
+          let controllerStarted = false;
+          const finish = (error?: unknown) => {
+            if (settled) return;
+            settled = true;
+            if (error) reject(error);
+            else resolve();
+          };
+          res.on('finish', () => {
+            responded = true;
+            if (!controllerStarted) finish();
+          });
+          const run = async (index: number): Promise<void> => {
+            try {
+              if (index === chain.length) {
+                controllerStarted = true;
+                await cHandler(req, res, (err?: Error) => {
+                  if (err) {
+                    throw err;
+                  }
+                });
+                finish();
+                return;
+              }
+              let calledNext = false;
+              await chain[index](req, res, (err?: Error) => {
+                calledNext = true;
+                if (err) {
+                  throw err;
+                }
+                return run(index + 1);
+              });
+              // hyper-express middlewares may take no `next` and continue
+              // by resolving, unless they answered the request themselves.
+              if (!calledNext && chain[index].length < 3 && !responded) {
+                await run(index + 1);
+              }
+            } catch (error) {
+              finish(error);
+            }
+          };
+          void run(0);
+        });
+      } else {
+        await cHandler(req, res, (err?: Error) => {
+          if (err) {
+            throw err;
+          }
+        });
+      }
 
       return {
         code: Number(statusCode),

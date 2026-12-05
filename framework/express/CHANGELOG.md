@@ -1,5 +1,315 @@
 # @forklaunch/express
 
+## 2.2.3
+
+### Patch Changes
+
+- b0e9b4c: A broken network connection no longer exits the service. The framework's `uncaughtException` / `unhandledRejection` handlers (installed with the first router, and in cluster workers) now keep the process alive for an `Error` whose own `code` is a broken-connection code (`ERR_HTTP2_SESSION_ERROR`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `UND_ERR_SOCKET`, ...; see `TRANSIENT_NETWORK_ERROR_CODES`), logging it at error level with its stack. More than 20 of them within a minute is fatal. Everything else still exits 1, now logged with its stack. This is the crash where Node 26's fetch (undici 8) negotiated HTTP/2 and one peer GOAWAY surfaced as `ERR_HTTP2_SESSION_ERROR` with no listener. New exports from `@forklaunch/core/http`: `createProcessErrorHandlers`, `isTransientNetworkError`, `TRANSIENT_NETWORK_ERROR_CODES`, and the opt-in `useHttp1ForOutboundFetch()`, which pins outbound global fetch to HTTP/1.1 (call once at startup; nothing calls it by default).
+- Updated dependencies [b0e9b4c]
+  - @forklaunch/core@4.5.0
+
+## 2.2.2
+
+### Patch Changes
+
+- e55f5f8: Security: MCP tools never take credentials from the model, and the MCP endpoint is no longer open in front of authenticated routes.
+
+  - Tool input schemas no longer include the `authorization` header, or the route's own `auth.headerName`. A route called through a tool sees only the credential on the MCP request; a tool argument can neither supply nor override it. Other declared request headers stay tool inputs.
+  - When any exposed tool calls a route that needs a credential and `mcp.authenticate` is not set, the MCP endpoint now requires a credential and verifies it the way those routes do (same header, prefix, keys, issuer and audience). Requests without a valid one get `401` with `WWW-Authenticate: Bearer`. An app whose exposed routes are all public keeps an open endpoint. A startup log line says when this check is in effect; set `mcp.authenticate` to replace it.
+  - HMAC credentials cannot pass that default check (a signature covers one request, not the MCP request), so tools for HMAC routes need an `mcp.authenticate` hook to be reachable.
+  - New export `createRouteMcpAuthenticate(routeAuths)` builds that default check.
+
+- a0ac7d2: MCP authorization (MCP spec 2026-07-28), resource-server side: set `mcp.oauth` (or `MCP_AUTHORIZATION_SERVERS`, `MCP_RESOURCE_URL`, `MCP_JWKS_URL`, `MCP_SCOPES_SUPPORTED`, `MCP_REQUIRED_SCOPES`) and the MCP endpoint publishes OAuth 2.0 Protected Resource Metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and its path-inserted URL, answers 401 with `WWW-Authenticate: Bearer resource_metadata="…"` (plus `scope`, and `error="invalid_token"` when a token was sent), and accepts only JWTs issued for it: signed by the authorization server, from an accepted issuer, with `aud` containing the canonical resource (RFC 8707). A token missing a required scope gets 403 `insufficient_scope`. New exports: `resolveMcpOAuth`, `createMcpOAuthAuthenticate`, `mcpProtectedResourceMetadata`, `mcpBearerChallenge`, `canonicalMcpResource`, `McpInsufficientScopeError`.
+- Updated dependencies [e55f5f8]
+- Updated dependencies [a0ac7d2]
+- Updated dependencies [f29ee2e]
+- Updated dependencies [540f15b]
+  - @forklaunch/core@4.3.0
+
+## 2.2.1
+
+### Patch Changes
+
+- `safeStringify` now JSON-encodes strings (`safeStringify('123')` is `'"123"'`)
+  instead of returning them as-is, so `safeParse(safeStringify(s))` gives back the
+  same string. Before, a string that looked like a number, boolean or JSON came
+  back as that type; Redis cache values were affected.
+
+  New `toPlainString` for headers, form fields and query values, where a string
+  should stay unquoted. The express and hyper-express `setHeader` wrappers, the
+  universal SDK and the MCP generator use it, so header, form and query values
+  are unchanged on the wire. Mixed-type enum columns keep storing strings
+  unquoted, so existing rows still match queries.
+
+  Two outputs do change for strings:
+  - A string passed as `body.json` to the universal SDK is now sent as a JSON
+    string (quoted). If you were passing pre-serialized JSON text, pass the
+    object instead, or it is encoded twice.
+  - An MCP tool whose JSON response is a top-level string now shows it quoted,
+    as the Rust MCP server already did.
+
+  Cached string values written before this change were stored unquoted. They
+  still read back, but one that looks like JSON (`'123'`) reads as that type
+  until it is written again. The Rust `JsonRecordCodec` in TypeScript-compatible
+  mode now also writes strings as JSON, so both sides agree.
+
+  hyper-express `setHeader` changes for arrays and newlines, to match express:
+  - An array value is now sent as one header line per item instead of one value
+    joined with `\n`.
+  - A header value containing CR, LF or NUL now throws a `TypeError` instead of
+    being written to the response, where it could add headers of its own.
+
+  If you call `safeStringify` on a string and expect the raw string back, switch
+  to `toPlainString`.
+
+  This is a major version of `@forklaunch/common` so that already published
+  packages, which depend on `@forklaunch/common` `^1`, keep the old
+  `safeStringify`. Their code still passes header, query and enum values through
+  it and would send them quoted. Every package that depends on common is released
+  with this change and depends on `^2`.
+
+- Updated dependencies [8c17154]
+- Updated dependencies
+  - @forklaunch/core@4.1.1
+  - @forklaunch/common@2.0.0
+  - @forklaunch/validator@1.3.1
+
+## 2.2.0
+
+### Minor Changes
+
+- 5fd1341: `forklaunchExpress` is now a constant typed by the exported `ForklaunchExpressFactory` interface, and the deprecation for calls without a `cors` option sits on that interface's call signature. A no-deprecated lint rule now reports only those calls. Before, it also reported every import, re-export and `typeof forklaunchExpress`, so an application's `core/registrations.ts` re-export failed lint. Calling the factory is unchanged.
+
+## 2.1.0
+
+### Minor Changes
+
+- 8dc54d6: The `cors` application option accepts `'environment'`, which states that the application takes its allowed origins from `CORS_ORIGINS` (the same behaviour as leaving the option out). Creating an application with no `cors` option is now marked `@deprecated`, so a linter with a no-deprecated rule (`typescript/no-deprecated` in oxlint, `@typescript-eslint/no-deprecated`) points at every application that has not said how it answers cross-origin browser requests since the 4.0 default changed. To clear it, pass `cors: 'environment'` or `cors: { origin: [...] }`. Nothing changes at runtime.
+
+### Patch Changes
+
+- Updated dependencies [8dc54d6]
+  - @forklaunch/core@4.1.0
+
+## 2.0.0
+
+### Major Changes
+
+- d612dd6: BREAKING: cross-origin browser access is now denied unless the application names its origins. An application created without a `cors` option used to answer every origin with `Access-Control-Allow-Origin: *`; it now allows only the origins in the comma separated `CORS_ORIGINS` environment variable, and when that is unset it allows no origin when `NODE_ENV=production` and only `localhost` / `127.0.0.1` / `[::1]` otherwise (one startup warning explains this). Who is affected: any service with a browser frontend on a different origin that passes no `cors` option and has no `CORS_ORIGINS` set. Fix: set `CORS_ORIGINS=https://your-ui` (several: `CORS_ORIGINS=https://app.example.com,https://admin.example.com`), or pass `cors: { origin: ['https://your-ui'] }` in the application options. Server-to-server, curl and same-origin callers are unaffected. An explicit `cors` option is still used exactly as given, which means an object without `origin`, including an empty `cors: {}`, still allows every origin; a startup warning now says so. `Access-Control-Allow-Credentials: true` is never sent together with a wildcard origin (browsers already rejected that pair): name the origins to use credentials.
+
+### Patch Changes
+
+- Updated dependencies [d612dd6]
+- Updated dependencies [d612dd6]
+- Updated dependencies [d612dd6]
+- Updated dependencies [e9d7bdd]
+  - @forklaunch/core@4.0.0
+
+## 1.3.0
+
+### Minor Changes
+
+- f047dec: Serve MCP at `/mcp` (or `mcp.path`) on the application port, the way Rust services do, instead of a second listener on `MCP_PORT` / `PORT + 2000`. A separate listener is still used when `mcp.port`, `MCP_PORT` or `MCP_LISTENER=separate` is set; set `MCP_LISTENER=separate` to keep MCP clients that point at `PORT + 2000` working. Sessions are stateless by default so any worker or task can answer; `mcp.sessions: 'stateful'` keeps in-memory sessions (single worker only) that close after `sessionIdleTimeoutMs` (default 15 minutes) idle. A failed `authenticate` returns 401 with `WWW-Authenticate: Bearer`, and hyper-express now applies `authenticate`. Tools forward the caller's `Authorization`, `x-correlation-id` and trace headers to the routes they call; a header the tool supplies wins.
+
+### Patch Changes
+
+- 856ed17: Depend on multer 2.5.0, so apps no longer need a pnpm override to get it
+- Updated dependencies [f047dec]
+- Updated dependencies [eb7c292]
+  - @forklaunch/core@3.5.0
+
+## 1.2.53
+
+### Patch Changes
+
+- ea72223: The Bun cluster shim's last-resort 500 response no longer stringifies non-Error throws in development; it shows an Error's message in development and `Internal Server Error` otherwise.
+
+## 1.2.52
+
+### Patch Changes
+
+- d2319b3: The final error handler sends its plain-text diagnostic with Express's own `send`, so it is no longer validated against the failing route's contract (which could throw again and return Express's HTML stack trace). `res.setHeader` with an array value now sets repeated header values instead of joining them with newlines.
+- Updated dependencies [d2319b3]
+- Updated dependencies [d2319b3]
+- Updated dependencies [d2319b3]
+- Updated dependencies [cf365df]
+- Updated dependencies [f868861]
+- Updated dependencies [d2319b3]
+  - @forklaunch/core@3.3.0
+  - @forklaunch/validator@1.3.0
+
+## 1.2.51
+
+### Patch Changes
+
+- Dependency refresh: every third-party dependency moved to its latest version at least a day old.
+- Updated dependencies [de09443]
+- Updated dependencies [ec6f0f5]
+- Updated dependencies
+- Updated dependencies [7c27cfb]
+  - @forklaunch/core@3.2.0
+  - @forklaunch/common@1.2.32
+  - @forklaunch/validator@1.2.33
+
+## 1.2.50
+
+### Patch Changes
+
+- Dependency refresh: MikroORM 7.2.5, OpenTelemetry 0.223 / 2.12, AWS SDK 3.1152 and other minor updates.
+- Updated dependencies [e36cfd2]
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @forklaunch/core@3.1.0
+  - @forklaunch/common@1.2.31
+  - @forklaunch/validator@1.2.32
+
+## 1.2.49
+
+### Patch Changes
+
+- Preserve HTTP client-error statuses from request parsing. Invalid JSON, oversized bodies, and unsupported encodings now return their intended 4xx responses instead of HTTP 500, without exposing request bodies or internal error details.
+
+## 1.2.48
+
+### Patch Changes
+
+- Refresh dependencies to their latest versions, including @mikro-orm 7.2.3, so apps resolve a single copy of MikroORM with core.
+- Updated dependencies
+  - @forklaunch/common@1.2.30
+  - @forklaunch/core@3.0.1
+  - @forklaunch/validator@1.2.31
+
+## 1.2.47
+
+### Patch Changes
+
+- Refresh dependencies to their latest versions (`pnpm up:packages`).
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies [f2b6357]
+  - @forklaunch/core@3.0.0
+  - @forklaunch/common@1.2.29
+  - @forklaunch/validator@1.2.30
+
+## 1.2.46
+
+### Patch Changes
+
+- Refresh every framework dependency to its current release.
+
+  A routine sweep (`pnpm run up:packages`), taken as one wave rather than a
+  package at a time. `workspace:^` is frozen into a concrete range at publish,
+  so a package published ahead of its siblings pins the PREVIOUS version of
+  them and consumers resolve two copies — which is the whole class of bug
+  #311 and #331 existed to clear. Releasing the set together is what keeps
+  that from coming back.
+
+  `@mikro-orm/*` is deliberately NOT moved: framework and blueprint are both
+  on 7.2.1 exactly, and they only stay that way if they move together.
+
+- Updated dependencies
+  - @forklaunch/common@1.2.28
+  - @forklaunch/core@2.1.1
+  - @forklaunch/validator@1.2.29
+
+## 1.2.44
+
+### Patch Changes
+
+- Refresh dependencies to their latest published versions.
+
+  `@mikro-orm/*` moves from 7.1.15 to 7.2.1 in every package that pins it,
+  as one step: the framework, the blueprint and the CLI's scaffold constants
+  all agree on a single MikroORM version, so a freshly generated app resolves
+  exactly one copy (the duplicate-package type errors from mixed pins are the
+  reason it is pinned exactly). `@aws-sdk/client-s3` 3.1131 → 3.1136 in
+  infrastructure-s3. The rest is devDependency movement; `@types/node` 26.6
+  added `Socket.server`, which the Bun socket shim in express now declares.
+
+  Packages with only devDependency changes release too, so the whole
+  framework carries one MikroORM version on npm.
+
+- Updated dependencies
+  - @forklaunch/core@1.6.2
+  - @forklaunch/validator@1.2.28
+  - @forklaunch/common@1.2.27
+
+## 1.2.43
+
+### Patch Changes
+
+- Release the framework set together so every package depends on the same
+  `@forklaunch/core`.
+
+  `core` was bumped to pin `@mikro-orm/*` exactly, but `express`, `hyper-express`,
+  `ws` and the `infrastructure-*` packages were still published against the
+  previous `core`. A consumer therefore resolved two copies of
+  `@forklaunch/core`, and through them two copies of `@mikro-orm/core` — which is
+  the duplication the `core` bump exists to remove. `EntityManager` and
+  `EntitySchema` carry a `#private` brand, so two copies are structurally
+  incompatible and the consumer stops compiling.
+
+  No source changes here; these packages move so the set stays internally
+  consistent.
+
+- Updated dependencies
+  - @forklaunch/common@1.2.26
+  - @forklaunch/validator@1.2.27
+
+## 1.2.42
+
+### Patch Changes
+
+- Refresh dependencies to their latest published versions.
+
+  Runtime dependency changes, which is why these five packages release rather
+  than the whole workspace: `zod` 4.4.3 → 4.5.4 (core, validator), `fastmcp`
+  4.16.10 → 4.17.1 (core, express), `qs` 6.15.3 → 6.16.0 and
+  `@scalar/express-api-reference` 0.10.16 → 0.10.17 (express, hyper-express),
+  `multer` 2.2.0 → 2.3.0 (express), and `@aws-sdk/client-s3` 3.1120.0 → 3.1121.0
+  (infrastructure-s3). All are patch or minor upstream releases with no API
+  change on our side; the build and test suites pass unmodified.
+
+  The remaining packages only saw devDependency movement (`jest` 30.4.2 → 30.5.0,
+  `tsx` 4.23.12 → 4.23.13), which no consumer installs, so they are not released.
+
+  `jest` 30.5.0 pulls in `@parcel/watcher` as a new transitive dependency, and
+  pnpm requires an explicit build decision for it. It is set to `false` in
+  `pnpm-workspace.yaml`: it arrives only through `jest-haste-map`, so it is
+  dev-only and never reaches a published package, and the platform prebuilt
+  binary is already resolved, so the native build script has nothing to add.
+  Without that entry `pnpm install` fails outright — pnpm writes a literal
+  `set this to true or false` placeholder into the file, which is not valid
+  configuration.
+
+- Updated dependencies
+  - @forklaunch/core@1.5.17
+  - @forklaunch/validator@1.2.26
+
+## 1.2.41
+
+### Patch Changes
+
+- Update internal package versions
+- Updated dependencies
+  - @forklaunch/common@1.2.24
+  - @forklaunch/core@1.5.16
+  - @forklaunch/validator@1.2.25
+
+## 1.2.40
+
+### Patch Changes
+
+- Match the setKeepAlive overloads @types/node 26.4 added.
+
+  Node's Socket type gained a `setKeepAlive(options: SetKeepAliveOptions)`
+  overload alongside the positional form. BunSocketShim implemented only the
+  positional one, so it stopped being assignable to Socket — which also cascaded
+  into `connect` returning a type that no longer structurally matched, failing the
+  build with TS2416 and TS2322.
+
 ## 1.2.34
 
 ### Patch Changes

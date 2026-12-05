@@ -3,38 +3,51 @@
 # This is an auto-generated file. Modifications are encouraged but may inhibit automated upgrades.
 
 packages:
-- core
-- monitoring
-- billing-base
-- billing-stripe
-- ecommerce-stripe
-- iam-base
-- iam-better-auth
-- messaging-base
-- messaging-twilio
-- sample-worker
-- interfaces/billing
-- interfaces/ecommerce
-- interfaces/iam
-- interfaces/messaging
-- interfaces/worker
-- implementations/billing/base
-- implementations/billing/stripe
-- implementations/messaging/base
-- implementations/messaging/twilio
-- implementations/ecommerce/base
-- implementations/ecommerce/stripe
-- implementations/ecommerce/paypal
-- implementations/iam/base
-- implementations/worker/bullmq
-- implementations/worker/database
-- implementations/worker/kafka
-- implementations/worker/redis
-- universal-sdk
+  - cac-base
+  - core
+  - monitoring
+  - billing-base
+  - billing-stripe
+  - ecommerce-stripe
+  - iam-base
+  - iam-better-auth
+  - messaging-base
+  - messaging-twilio
+  - mlse-base
+  - sample-worker
+  - interfaces/billing
+  - interfaces/cac
+  - interfaces/ecommerce
+  - interfaces/iam
+  - interfaces/messaging
+  - interfaces/mlse
+  - interfaces/worker
+  - implementations/billing/base
+  - implementations/billing/stripe
+  - implementations/messaging/base
+  - implementations/messaging/twilio
+  - implementations/cac/base
+  - implementations/mlse/base
+  - implementations/ecommerce/base
+  - implementations/ecommerce/stripe
+  - implementations/ecommerce/paypal
+  - implementations/iam/base
+  - implementations/worker/bullmq
+  - implementations/worker/database
+  - implementations/worker/kafka
+  - implementations/worker/redis
+  - client-sdk
 
 blockExoticSubdeps: false
 
+# First-party packages are released from this repo and consumed here right
+# after publishing; third-party packages keep the default release-age policy.
+minimumReleaseAgeExclude:
+  - '@forklaunch/*'
+
 allowBuilds:
+  '@biomejs/biome': false
+  '@parcel/watcher': false
   "@scarf/scarf": true
   better-sqlite3: true
   cpu-features: true
@@ -46,5 +59,14 @@ allowBuilds:
   tldjs: true
   unrs-resolver: true
 
-overrides:
-  "@forklaunch/core": ^1.5.15
+# Reviewed advisories with no fixed upstream release. Each entry names what
+# brings the package in; remove an entry as soon as that package ships a fix.
+# Do not add overrides or release-age exemptions here instead.
+auditConfig:
+  ignoreGhsas:
+    # glob <=14.0.1 (AbortSignal cancellation bypass). Via testcontainers ->
+    # archiver 7 -> archiver-utils, and jest -> test-exclude. Test tooling only.
+    - GHSA-3g3m-2fjr-6pw4
+    # minimatch <11.0.1 (pattern amplification denial of service). Via the
+    # same glob paths, plus typedoc and depcheck where they are installed.
+    - GHSA-g3hv-75wg-m249

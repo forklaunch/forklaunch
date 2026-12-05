@@ -6,7 +6,7 @@ import {
 } from '@forklaunch/hyper-express-fork';
 import LiveDirectory from 'live-directory';
 import { OpenAPIObject } from 'openapi3-ts/oas31';
-import getAbsoluteSwaggerFsPath from 'swagger-ui-dist/absolute-path';
+import getAbsoluteSwaggerFsPath from 'swagger-ui-dist/absolute-path.js';
 import swaggerUi from 'swagger-ui-express';
 
 /**
@@ -136,6 +136,9 @@ export function swagger(
     customfavIcon,
     swaggerUrl,
     customSiteTitle
+    // swagger-ui-express is typed for Express' `RequestHandler`. hyper-express
+    // calls handlers with its own request/response classes, so the signatures do
+    // not overlap even though the handler runs unchanged under both.
   ) as unknown as MiddlewareHandler;
 
   return [serve, staticAssets, ui];

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use crate::core::{
-    ast::infrastructure::env::EnvVarUsage,
+    ast::infrastructure::env::{EnvVarUsage, fold_optionality},
     manifest::{ProjectType, application::ApplicationManifestData},
 };
 
@@ -21,6 +21,9 @@ pub(crate) struct ScopedEnvVar {
     pub scope_id: Option<String>, // service/worker name if scoped
     pub used_by: Vec<String>,     // List of projects using this variable
     pub value: Option<String>,    // Captured value from docker-compose (if available)
+    /// Declared optionality folded across every project that uses this
+    /// variable. `None` means no project declared a type for it.
+    pub optional: Option<bool>,
 }
 
 impl EnvironmentVariableScope {
@@ -40,6 +43,10 @@ pub(crate) fn determine_env_var_scopes(
     manifest: &ApplicationManifestData,
 ) -> Result<Vec<ScopedEnvVar>> {
     let mut var_usage: HashMap<String, Vec<String>> = HashMap::new();
+    // Optionality is folded a second time here: a variable promoted to
+    // application scope is one variable, so a project declaring it required
+    // must win over another declaring it optional.
+    let mut var_optionality: HashMap<String, Vec<Option<bool>>> = HashMap::new();
 
     for (project_name, env_vars) in project_env_vars {
         for env_var in env_vars {
@@ -47,6 +54,10 @@ pub(crate) fn determine_env_var_scopes(
                 .entry(env_var.var_name.clone())
                 .or_insert_with(Vec::new)
                 .push(project_name.clone());
+            var_optionality
+                .entry(env_var.var_name.clone())
+                .or_insert_with(Vec::new)
+                .push(env_var.optional);
         }
     }
 
@@ -78,14 +89,22 @@ pub(crate) fn determine_env_var_scopes(
                     EnvironmentVariableScope::Service,
                     Some(project_name.clone()),
                 ),
-                Some(ProjectType::Worker) => {
-                    (EnvironmentVariableScope::Worker, Some(format!("{}-worker", project_name)))
-                }
+                Some(ProjectType::Worker) => (
+                    EnvironmentVariableScope::Worker,
+                    Some(format!("{}-worker", project_name)),
+                ),
                 _ => (EnvironmentVariableScope::Application, None),
             }
         } else {
             (EnvironmentVariableScope::Application, None)
         };
+
+        let optional = fold_optionality(
+            var_optionality
+                .get(&var_name)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]),
+        );
 
         scoped_vars.push(ScopedEnvVar {
             name: var_name,
@@ -93,6 +112,7 @@ pub(crate) fn determine_env_var_scopes(
             scope_id,
             used_by: unique_projects,
             value: None,
+            optional,
         });
     }
 
@@ -204,14 +224,14 @@ fn is_observability_var(var_name: &str) -> bool {
     upper.starts_with("OTEL_")
         || upper.starts_with("LOKI_")
         || upper.starts_with("TEMPO_")
+        || upper.starts_with("MIMIR_")
+        // Retained for back-compat: projects scaffolded before the Mimir
+        // migration may still carry PROMETHEUS_* vars.
         || upper.starts_with("PROMETHEUS_")
 }
 
 /// Auth/infrastructure URL vars that Pulumi computes at deploy time.
-const PULUMI_INJECTED_URL_VARS: &[&str] = &[
-    "JWKS_PUBLIC_KEY_URL",
-    "BETTER_AUTH_BASE_URL",
-];
+const PULUMI_INJECTED_URL_VARS: &[&str] = &["JWKS_PUBLIC_KEY_URL", "BETTER_AUTH_BASE_URL"];
 
 /// Check if a var is a Pulumi-injected URL var (auth/infrastructure URLs).
 pub(crate) fn is_pulumi_injected_url(var_name: &str) -> bool {
@@ -223,6 +243,29 @@ pub(crate) fn is_pulumi_injected_url(var_name: &str) -> bool {
 /// These are Pulumi-injected at deploy time and should not appear in .env.template files.
 pub(crate) fn is_inter_service_url(var_name: &str, project_names: &[String]) -> bool {
     is_inter_service_url_var(var_name, project_names)
+}
+
+/// App-internal random keys the deploy gate generates (once, persisted) when
+/// no value is stored, so nobody is ever asked for them. Mirrors the
+/// platform's `PLATFORM_GENERATED_SECRET_KEYS`
+/// (deployment-requirement-classification.ts).
+const PLATFORM_GENERATED_SECRET_KEYS: &[&str] = &[
+    "ENCRYPTION_KEY",
+    "BETTER_AUTH_SECRET",
+    "PASSWORD_ENCRYPTION_SECRET",
+    "HMAC_SECRET_KEY",
+    "CONFIG_ENCRYPTION_KEY",
+];
+
+pub(crate) fn is_platform_generated_secret(var_name: &str) -> bool {
+    let upper = var_name.to_ascii_uppercase();
+    PLATFORM_GENERATED_SECRET_KEYS.iter().any(|&v| v == upper)
+}
+
+/// Whether the platform supplies `var_name` itself at deploy time: injected
+/// (inter-service and auth URLs) or generated (app-internal secrets).
+pub(crate) fn is_platform_supplied(var_name: &str, project_names: &[String]) -> bool {
+    is_pulumi_injected(var_name, project_names) || is_platform_generated_secret(var_name)
 }
 
 /// Check if a var is Pulumi-injected at deploy time (inter-service URLs or auth URLs).
@@ -324,6 +367,13 @@ mod tests {
             app_description: "Test".to_string(),
             author: "Test".to_string(),
             license: "MIT".to_string(),
+            language: None,
+            application_language: None,
+            sdk_targets: Vec::new(),
+            cargo_workspace: None,
+            contract_artifact_path: None,
+            openapi_path: None,
+            asyncapi_path: None,
             projects: projects
                 .into_iter()
                 .map(|(name, r#type)| ProjectEntry {
@@ -337,9 +387,14 @@ mod tests {
                         queue: None,
                         object_store: None,
                         redis_partition: None,
+                        capabilities: None,
+                        voice_flows: None,
+                        object_store_bucket: None,
+                        object_store_prefixes: None,
                     }),
                     routers: None,
                     metadata: None,
+                    serves: None,
                 })
                 .collect(),
             project_peer_topology: HashMap::new(),
@@ -367,6 +422,7 @@ mod tests {
             is_jest: false,
             platform_application_id: None,
             platform_organization_id: None,
+            framework: None,
             compliance: None,
         }
     }
@@ -379,9 +435,11 @@ mod tests {
             vec![
                 EnvVarUsage {
                     var_name: "OTEL_EXPORTER_OTLP_ENDPOINT".to_string(),
+                    optional: None,
                 },
                 EnvVarUsage {
                     var_name: "PORT".to_string(),
+                    optional: None,
                 },
             ],
         );
@@ -404,6 +462,7 @@ mod tests {
     fn test_loki_tempo_prometheus_promoted() {
         assert!(is_observability_var("LOKI_URL"));
         assert!(is_observability_var("TEMPO_ENDPOINT"));
+        assert!(is_observability_var("MIMIR_URL"));
         assert!(is_observability_var("PROMETHEUS_PUSH_GATEWAY"));
         assert!(is_observability_var("OTEL_EXPORTER_OTLP_ENDPOINT"));
         assert!(!is_observability_var("DB_HOST"));
@@ -419,6 +478,7 @@ mod tests {
             "billing".to_string(),
             vec![EnvVarUsage {
                 var_name: "PLATFORM_MANAGEMENT_URL".to_string(),
+                optional: None,
             }],
         );
 
@@ -446,7 +506,10 @@ mod tests {
         ];
 
         assert!(is_inter_service_url_var("BILLING_URL", &projects));
-        assert!(is_inter_service_url_var("PLATFORM_MANAGEMENT_URL", &projects));
+        assert!(is_inter_service_url_var(
+            "PLATFORM_MANAGEMENT_URL",
+            &projects
+        ));
         assert!(is_inter_service_url_var("AUTH_URI", &projects));
         assert!(is_inter_service_url_var("BILLING_FQDN", &projects));
         assert!(is_inter_service_url_var("AUTH_HOST", &projects));
@@ -454,7 +517,10 @@ mod tests {
         assert!(is_inter_service_url_var("BILLING_SERVICE_URL", &projects));
         assert!(is_inter_service_url_var("BILLING_API_URL", &projects));
         assert!(is_inter_service_url_var("AUTH_SERVICE_URI", &projects));
-        assert!(is_inter_service_url_var("PLATFORM_MANAGEMENT_API_URL", &projects));
+        assert!(is_inter_service_url_var(
+            "PLATFORM_MANAGEMENT_API_URL",
+            &projects
+        ));
         // Non-matches
         assert!(!is_inter_service_url_var("UNKNOWN_URL", &projects));
         assert!(!is_inter_service_url_var("BILLING_PORT", &projects));

@@ -6,13 +6,13 @@ use crate::{
     CliCommand,
     core::{
         command::command,
-        validate::{require_integration, require_manifest, resolve_auth},
+        validate::{require_auth, require_integration, require_manifest},
     },
 };
 
 use super::{
     lifecycle::call_lifecycle_action,
-    resource_resolver::{fetch_resource_detail, require_jwt_mode, resolve},
+    resource_resolver::{fetch_resource_detail, resolve},
 };
 
 #[derive(Debug)]
@@ -58,8 +58,7 @@ impl CliCommand for DeleteCommand {
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
-        let auth_mode = resolve_auth()?;
-        require_jwt_mode(&auth_mode)?;
+        require_auth()?;
         let (_app_root, manifest) = require_manifest(matches)?;
         let application_id = require_integration(&manifest)?;
         let environment = matches
@@ -73,7 +72,6 @@ impl CliCommand for DeleteCommand {
         let skip_confirm = matches.get_flag("yes");
 
         let resolved = resolve(
-            &auth_mode,
             &manifest,
             &application_id,
             &environment,
@@ -81,28 +79,40 @@ impl CliCommand for DeleteCommand {
             resource_id_override,
         )?;
 
-        let detail = fetch_resource_detail(&auth_mode, &resolved.id)?;
+        let detail = fetch_resource_detail(&resolved.id)?;
 
         if !skip_confirm {
+            crate::core::interactive::require_interactive(
+                "--yes",
+                &format!("Permanently delete {}?", detail.name),
+            )?;
             println!(
                 "This will PERMANENTLY DELETE {} ({}) and its AWS infrastructure.",
                 detail.name, detail.r#type
             );
-            println!("This action cannot be undone — no snapshot is taken automatically before deletion.");
+            println!(
+                "This action cannot be undone — no snapshot is taken automatically before deletion."
+            );
             println!();
 
             let typed: String = Input::with_theme(&ColorfulTheme::default())
-                .with_prompt(format!("Type the resource name ({}) to confirm", detail.name))
+                .with_prompt(format!(
+                    "Type the resource name ({}) to confirm",
+                    detail.name
+                ))
                 .allow_empty(true)
                 .interact_text()
                 .with_context(|| "Failed to read confirmation")?;
 
             if typed != detail.name {
-                bail!("confirmation did not match '{}' — aborted, nothing was deleted", detail.name);
+                bail!(
+                    "confirmation did not match '{}' — aborted, nothing was deleted",
+                    detail.name
+                );
             }
         }
 
-        let result = call_lifecycle_action(&auth_mode, &resolved.id, "delete")?;
+        let result = call_lifecycle_action(&resolved.id, "delete")?;
         println!("{}", result.message);
 
         Ok(())

@@ -391,6 +391,8 @@ export function serveExpress(
         _sent100: false,
         _expect_continue: false,
         _maxRequestsPerSocket: 0,
+        // The shim builds the request object field by field below; this seeds the
+        // property Express' `Request` declares as required before it is filled in.
         req: undefined as unknown as ExpressRequest,
 
         writable: true,
@@ -877,6 +879,8 @@ export function serveExpress(
                 new Date(ifModifiedSince) >= lastModified
               ) {
                 res.status(304).end();
+                // Node's stream callbacks declare `Error` as required but are called with no
+                // argument on the success path; `undefined` is what the runtime passes.
                 if (callback) callback(undefined as unknown as Error);
                 return;
               }
@@ -911,6 +915,8 @@ export function serveExpress(
               } finally {
                 await writer.close();
                 resEE.emit('finish');
+                // Same as above: the callback declares `Error` but is invoked with no
+                // argument when the write succeeds.
                 if (callback) callback(undefined as unknown as Error);
               }
             } catch (error) {
@@ -1505,7 +1511,7 @@ export function serveExpress(
         }
 
         try {
-          app(req as unknown as ExpressRequest, res, next);
+          app(req as ExpressRequest, res, next);
         } catch (syncError) {
           openTelemetryCollector.error(
             'Synchronous Express application error:',
@@ -1515,9 +1521,12 @@ export function serveExpress(
         }
       } catch (error) {
         openTelemetryCollector.error('Request processing error:', error);
-        const message = development
-          ? (error as Error).message || String(error)
-          : 'Internal Server Error';
+        // Development shows the error message (never a stack or a stringified
+        // non-Error value); otherwise the generic text, as on Node.
+        const message =
+          development && error instanceof Error && error.message
+            ? error.message
+            : 'Internal Server Error';
         return new Response(message, {
           status: 500,
           headers: { 'content-type': 'text/plain' }

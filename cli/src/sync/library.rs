@@ -21,7 +21,8 @@ use crate::{
             resolvers::resolve_description,
         },
     },
-    prompt::{ArrayCompleter, prompt_for_confirmation},
+    init::rust_project::{self, RustProjectKind},
+    prompt::{ArrayCompleter, confirmed_by_flag, prompt_for_confirmation},
 };
 
 #[derive(Debug)]
@@ -51,16 +52,21 @@ pub(crate) fn sync_library_with_cache(
             .iter()
             .find(|p| p.name == library_name)
         {
-            log_warn!(stdout, "Library directory not found, but exists in manifest");
+            log_warn!(
+                stdout,
+                "Library directory not found, but exists in manifest"
+            );
 
             let mut line_editor = Editor::<ArrayCompleter, DefaultHistory>::new()?;
-            let should_cleanup = prompt_for_confirmation(
-                &mut line_editor,
-                &format!(
-                    "Remove library '{}' from all artifacts? (y/N) ",
-                    library_name
-                ),
-            )?;
+            let should_cleanup = confirmed_by_flag(matches)
+                || prompt_for_confirmation(
+                    &mut line_editor,
+                    &format!(
+                        "Remove library '{}' from all artifacts? (y/N) ",
+                        library_name
+                    ),
+                    "--confirm",
+                )?;
 
             if !should_cleanup {
                 log_warn!(stdout, "Skipping cleanup");
@@ -87,7 +93,11 @@ pub(crate) fn sync_library_with_cache(
             log_ok!(stdout, "Removed orphaned library '{}'", library_name);
             return Ok(());
         } else {
-            log_error!(stdout, "Library directory not found: {}", library_path.display());
+            log_error!(
+                stdout,
+                "Library directory not found: {}",
+                library_path.display()
+            );
             bail!("Library directory not found: {}", library_path.display());
         }
     }
@@ -134,8 +144,12 @@ pub(crate) fn sync_library_with_cache(
 
 impl CliCommand for LibrarySyncCommand {
     fn command(&self) -> clap::Command {
-        use clap::Arg;
-        command("library", "Sync a specific library to application artifacts").arg(
+        use clap::{Arg, ArgAction};
+        command(
+            "library",
+            "Sync a specific library to application artifacts",
+        )
+        .arg(
             Arg::new("name")
                 .help("The name of the library")
                 .required(true),
@@ -145,6 +159,16 @@ impl CliCommand for LibrarySyncCommand {
                 .short('p')
                 .long("path")
                 .help("The application path"),
+        )
+        .arg(
+            Arg::new("confirm")
+                .short('c')
+                .long("confirm")
+                .visible_alias("yes")
+                .action(ArgAction::SetTrue)
+                .help(
+                    "Remove a project whose directory is gone from every artifact without asking",
+                ),
         )
         .arg(
             Arg::new("prompts")
@@ -166,6 +190,20 @@ impl CliCommand for LibrarySyncCommand {
             };
 
         let (app_root_path, _) = find_app_root_path(matches, RequiredLocation::Application)?;
+        if crate::core::storefront::registered(&app_root_path, library_name)? {
+            crate::core::storefront::change(&app_root_path, library_name, None, None, true)?;
+            return Ok(());
+        }
+        if rust_project::is_rust_project(&app_root_path, library_name)? {
+            let mut stdout = StandardStream::stdout(ColorChoice::Always);
+            rust_project::sync_rust_project(
+                &app_root_path,
+                RustProjectKind::Library,
+                library_name,
+            )?;
+            log_ok!(stdout, "Library '{}' synced successfully", library_name);
+            return Ok(());
+        }
 
         let mut stdout = StandardStream::stdout(ColorChoice::Always);
         let mut rendered_templates_cache = RenderedTemplatesCache::new();

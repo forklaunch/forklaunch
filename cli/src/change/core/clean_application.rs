@@ -15,6 +15,10 @@ pub(crate) fn clean_application(
     let confirm = if confirm {
         true
     } else {
+        crate::core::interactive::require_interactive(
+            "--confirm",
+            "Performing changes will remove existing runtime files (clean:purge)",
+        )?;
         Confirm::new()
                 .default(true)
                 .with_prompt("Performing changes will remove existing runtime files (clean:purge). Are you sure you want to continue?")

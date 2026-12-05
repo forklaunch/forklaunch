@@ -7,7 +7,7 @@ use oxc_ast::ast::SourceType;
 use oxc_codegen::{Codegen, CodegenOptions};
 
 use crate::{
-    constants::{error_failed_to_read_file, WorkerType},
+    constants::{WorkerType, error_failed_to_read_file},
     core::{
         ast::{
             deletions::{
@@ -101,14 +101,30 @@ pub(crate) fn transform_registrations_ts_add_router(
               }}"
     );
 
-    let (dependency, em_setup, em_resolution, service_param) = match project_type {
-        ProjectType::Worker => ("WorkerProducer", "", "", "WorkerProducer"),
-        ProjectType::Service => (em_token, "resolve,", em_resolution_text.as_str(), "em"),
-        _ => unreachable!(),
-    };
+    // A service created with `--database none` registers no entity manager,
+    // and its routers' services take none.
+    let has_entity_manager = registrations_source_text.contains("EntityMgr:")
+        || registrations_source_text.contains("EntityManager:");
 
-    let config_injector_text = format!(
-        "const configInjector = createConfigInjector(SchemaValidator(), {{
+    let config_injector_text = match project_type {
+        ProjectType::Service if !has_entity_manager => format!(
+            "const configInjector = createConfigInjector(SchemaValidator(), {{
+            {router_name_pascal_case}Service: {{
+            lifetime: Lifetime.Scoped,
+            type: Base{router_name_pascal_case}Service,
+            factory: ({{ {otel_token} }}) =>
+                new Base{router_name_pascal_case}Service({otel_token})
+            }}
+        }})"
+        ),
+        _ => {
+            let (dependency, em_setup, em_resolution, service_param) = match project_type {
+                ProjectType::Worker => ("WorkerProducer", "", "", "WorkerProducer"),
+                ProjectType::Service => (em_token, "resolve,", em_resolution_text.as_str(), "em"),
+                _ => unreachable!(),
+            };
+            format!(
+                "const configInjector = createConfigInjector(SchemaValidator(), {{
             {router_name_pascal_case}Service: {{
             lifetime: Lifetime.Scoped,
             type: Base{router_name_pascal_case}Service,
@@ -125,7 +141,9 @@ pub(crate) fn transform_registrations_ts_add_router(
             }}
             }}
         }})"
-    );
+            )
+        }
+    };
 
     let mut config_injector_injection =
         parse_ast_program(&allocator, &config_injector_text, registrations_source_type);
@@ -479,7 +497,7 @@ pub(crate) fn transform_registrations_ts_worker_type(
                     }}
                 }})",
             worker_type,
-            get_worker_producer_factory(r#type),
+            get_worker_producer_factory(r#type, pascal_case_name),
             pascal_case_name,
             pascal_case_name,
             worker_type,
@@ -507,7 +525,7 @@ pub(crate) fn transform_registrations_ts_worker_type(
                         factory: {}
                     }}
                 }})",
-            get_worker_producer_factory(r#type),
+            get_worker_producer_factory(r#type, pascal_case_name),
             pascal_case_name,
             pascal_case_name,
             worker_type,
@@ -1061,6 +1079,30 @@ const serviceDependencies = runtimeDependencies.chain({
 
         let transformed_code = result.unwrap();
         assert!(!transformed_code.is_empty());
+        if std::env::var("PRINT_S3_CODEGEN").is_ok() {
+            println!("{transformed_code}");
+        }
+        // Keyless by default: credentials come from the task role when deployed.
+        assert!(transformed_code.contains("s3ClientConfig({"));
+        assert!(transformed_code.contains("S3ObjectStore, s3ClientConfig"));
+        for key in [
+            "S3_ACCESS_KEY_ID",
+            "S3_SECRET_ACCESS_KEY",
+            "S3_URL",
+            "S3_PREFIX",
+            "S3_PRESIGN_ROLE_ARN",
+        ] {
+            let at = transformed_code.find(&format!("{key}: {{")).expect(key);
+            assert!(
+                transformed_code[at..at + 120].contains("optional(string)"),
+                "{key} should be optional"
+            );
+        }
+        assert!(transformed_code.contains("prefix: S3_PREFIX"));
+        assert!(transformed_code.contains("maxUploadSeconds: S3_PRESIGN_MAX_UPLOAD_SECONDS"));
+        // Links are signed by the platform's narrow presign role when it is set.
+        assert!(transformed_code.contains("presignRoleArn: S3_PRESIGN_ROLE_ARN"));
+        assert!(!transformed_code.contains("credentials: {"));
     }
 
     #[test]

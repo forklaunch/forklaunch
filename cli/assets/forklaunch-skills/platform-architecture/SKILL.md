@@ -80,10 +80,12 @@ Core service managing applications, services, deployments, and infrastructure.
 **Routers:**
 
 - `application`: Application CRUD operations
+- `compute-pool`: Shared compute pool management (shared hosting tiers)
 - `controller`: Controller management
 - `deployment`: Deployment lifecycle
 - `eject`: Pulumi code ejection
 - `environment`: Environment management
+- `hosting-drift`: Hosting configuration drift detection
 - `instance-size`: EC2 instance sizing
 - `release`: Release management
 - `resource`: Infrastructure resources
@@ -166,6 +168,7 @@ Orchestrates deployments and infrastructure provisioning using Pulumi.
 - `rollback`: Rollback operations
 - `dlq`: Failed job recovery
 - `deployment-agent-worker`: Worker metadata
+- `substrate-migration`: Cross-tier substrate migrations
 
 **Infrastructure:** BullMQ (Redis-backed queue)
 **Location:** `src/modules/deployment-agent-worker/`
@@ -177,6 +180,17 @@ Orchestrates deployments and infrastructure provisioning using Pulumi.
 - `DeploymentProcessorService`: Orchestrates deployment flow
 - `RollbackProcessorService`: Handles rollback logic
 - `CheckpointProcessorService`: Manages deployment checkpoints
+- `SubstrateMigrationService`: Handles cross-tier substrate migrations
+- `SubstrateBootstrapService`: Bootstraps shared substrates
+- `ReleaseImageService`: Builds a release's images ahead of deploys. Groups
+  (one per Dockerfile) build two at a time, only one Rust image at a time; the
+  final stage is moved onto ForkLaunch hardened Wolfi images, and the committed
+  Dockerfile is built instead if that fails. See `docs/deployment-builds.md`.
+
+The worker image runs Pulumi through a wrapper at `/usr/local/bin/pulumi` that
+sets `OPENSSL_CONF=/dev/null`: the `awsx` provider plugin bundles OpenSSL 1.1.1,
+which cannot parse Wolfi's `openssl.cnf`. The image build checks that `awsx`
+starts.
 
 ## Domain-Driven Design Patterns
 
@@ -309,21 +323,48 @@ async generatePulumiCode(
 - VPC and networking (subnets, security groups, NAT gateways)
 - ECS clusters and services
 - Load balancers (ALB) and target groups
-- RDS databases (PostgreSQL, MySQL)
+- Databases, per engine (see *Database engines* below)
 - ElastiCache clusters (Redis)
 - MSK clusters (Kafka)
 - ECR repositories
 - CloudWatch log groups
 - IAM roles and policies
-- VPC endpoints (S3, ECR, ECS, Secrets Manager, etc.)
+- VPC endpoints (S3, ECR, ECS, Secrets Manager, etc.) - only for new VPCs; existing VPCs use shared endpoints provisioned by deployment preflight
 - Service Discovery (AWS Cloud Map)
 - Auto-scaling policies
-- DNS firewall rules
+- AWS Network Firewall (per-app domain egress control)
+- DNS firewall rules (legacy Route 53 Resolver)
 - CloudTrail audit logging
 
 **Location:** `src/modules/deployment-agent-worker/domain/services/pulumi-generator.service.ts`
 
-**Known bug (fix in PR #233, not yet merged): deploys with a dedicated-only cache resource crash with `error TS2304: Cannot find name 'centralizedRedis'`.** In `generateOutputs()`, the cache-export branching only checked `resourceAnalysis.sharedCaches.length > 0`; a service with a *dedicated* cache and no shared cache (`resourceAnalysis.dedicatedCaches.length > 0` only) falls through to a legacy fallback branch that hardcodes a reference to a `centralizedRedis` Pulumi resource that is never declared anywhere for that case — the real ElastiCache instance for dedicated-cache consumers is actually created under a different name (`distributedRedis`, via a "synthesize a shared-cache-like entry" step in `generateCache()`). The fallback branch's fix is to stop emitting those outputs rather than reference a name matching nothing: `} else if (hasCache && config.cache) { /* no resource named centralizedRedis is ever declared here — omit instead of referencing it */ }`. If you hit this on a deploy before the PR merges, there's no app-side workaround — it's a platform bug.
+**Database engines.** The engine is the component's MikroORM driver
+(`resource.technology`, else the app's `config.database.engine`).
+
+| Engine | AWS | Default version (family) | `DB_URL` scheme |
+|---|---|---|---|
+| postgresql | RDS `postgres` | 17 (`postgres17`) | `postgresql://` |
+| mysql | RDS `mysql` | 8.4 (`mysql8.4`) | `mysql://` |
+| mariadb | RDS `mariadb` | 11.4 (`mariadb11.4`) | `mysql://` |
+| mssql | RDS `sqlserver-ex` | 16.00 (`sqlserver-ex-16.0`) | `mssql://` |
+| mongodb | DocumentDB cluster (`templates/database-docdb.pulumi.ts`) | 5.0.0 (`docdb5.0`) | `mongodb://…?tls=true&replicaSet=rs0&readPreference=secondaryPreferred&retryWrites=false&authSource=admin` |
+| sqlite, better-sqlite, libsql | nothing provisioned, no `DB_*` injected | | |
+
+A version set on the resource is used as given (its family derived from it
+whole); the app-level `config.database.engineVersion` applies only to its own
+engine. SQL Server gets no `DBName` (RDS rejects it); each component creates
+its database on connect (MikroORM `ensureDatabase`). SQL Server Express has no
+Multi-AZ on RDS: `rdsMultiAzFor` forces it off and logs a `[Compliance]` note
+when Multi-AZ was asked for. DocumentDB: TLS enforced by its parameter group, KMS storage,
+`db.t4g.medium` minimum, Multi-AZ = a second instance.
+
+On a shared compute pool only Postgres lives in the pool's partition. Any
+other server engine gets its own instance in the pool VPC
+(`generatePoolOwnDatabases`), with an extra ingress rule for the pool hosts'
+security group (read from the pool output `ecsSecurityGroupId`; missing:
+`SHARED_POOL_OUTPUT_MISSING`). Tier moves and data wipes of an app with a
+non-Postgres engine are refused with `UNSUPPORTED_DATABASE_ENGINE_FOR_DATA_MOVE`.
+User docs: the ForkLaunch platform docs (Databases page).
 
 ### Pulumi Executor Service
 
