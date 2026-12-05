@@ -140,7 +140,7 @@ export interface TestSetupResult {
  * const setup = await harness.setup();
  * // Access containers via setup.kafkaContainer and setup.s3Container
  * // Kafka broker: process.env.KAFKA_BROKERS
- * // S3 endpoint: process.env.S3_ENDPOINT
+ * // S3 endpoint: process.env.S3_URL (also S3_ENDPOINT)
  * await harness.cleanup();
  * ```
  */
@@ -209,6 +209,7 @@ export class BlueprintTestHarness {
         redis: redisContainer,
         kafka: kafkaContainer,
         s3: s3Container,
+        s3Bucket: this.config.s3Bucket,
         jwksPublicKeyUrl: jwt?.jwksUrl,
         customVars: this.config.customEnvVars
       });
@@ -232,6 +233,7 @@ export class BlueprintTestHarness {
         redis: redisContainer,
         kafka: kafkaContainer,
         s3: s3Container,
+        s3Bucket: this.config.s3Bucket,
         jwksPublicKeyUrl: jwt?.jwksUrl,
         customVars: this.config.customEnvVars
       });
