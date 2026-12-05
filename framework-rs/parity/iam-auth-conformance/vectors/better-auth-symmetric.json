@@ -1,0 +1,37 @@
+{
+  "generator": "framework-rs/parity/iam-auth-conformance/vectors/generate-better-auth-vectors.mjs",
+  "betterAuthVersion": "1.7.29",
+  "generatedAt": "2026-12-04T07:36:02.481Z",
+  "format": "hex(nonce24 || XChaCha20-Poly1305(key=SHA-256(utf8 secret), utf8 data)); versioned keys: \"$ba$<version>$<hex>\"",
+  "vectors": [
+    {
+      "secret": "fixture-cookie-secret-32-characters",
+      "plaintext": "",
+      "ciphertext": "b6f0435ac9e837ce3e191f2abc07257587f50edf8eb2f399b6b7704537c397f769a56955e11d385f"
+    },
+    {
+      "secret": "fixture-cookie-secret-32-characters",
+      "plaintext": "0",
+      "ciphertext": "044cc8249e2fd1c045edb81bfaefe17058c69ccb41b419d28f47f8a657865de39f89efd30e35d4d118"
+    },
+    {
+      "secret": "fixture-cookie-secret-32-characters",
+      "plaintext": "012345",
+      "ciphertext": "f98207edaeb030b76bb3fa1e2934e9e46aeccf223b23ac273d080ec410cf25c9f8612ee1a24e3d662ca4351245ca"
+    },
+    {
+      "secret": "fixture-cookie-secret-32-characters",
+      "plaintext": "{\"a\":1}",
+      "ciphertext": "317a581a2bafea1e82bfe459b87d4d869e6a480eaaae21d87202f61fc3a9c0b7cd99ea7b1730c439cd9a1b63d5b969"
+    },
+    {
+      "versionedKeys": {
+        "1": "fixture-cookie-secret-32-characters",
+        "2": "fixture-cookie-secret-32-characters-v2"
+      },
+      "currentVersion": 2,
+      "plaintext": "hello",
+      "ciphertext": "$ba$2$eef8519394395049967b24af2163abedfe9453e212803a9827746cdfbe438661496cb0f0243cab331f3ed3a2d5"
+    }
+  ]
+}

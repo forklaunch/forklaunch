@@ -9,12 +9,17 @@ description = "{{{description}}}"
 [features]
 # FIPS 140-3 build (`cargo build --features fips`, which the Dockerfile runs when
 # FORKLAUNCH_FIPS is set): forklaunch-core and every crate it unifies with use
-# the validated AWS-LC module. Forwarded through forklaunch-axum, a runtime
-# dependency only: "forklaunch-core/fips" would also reach the build script's
-# forklaunch-core and put proc macros on the FIPS library, which is a shared
-# library on macOS that rustc cannot load them with.
-fips = ["forklaunch-axum/fips"]
-
+# the validated AWS-LC module. Forwarded through a runtime-only dependency:
+# "forklaunch-core/fips" would also reach the build script's forklaunch-core
+# and put proc macros on the FIPS library, which is a shared library on macOS
+# that rustc cannot load them with.
+{{#auth}}fips = ["forklaunch-iam-base/fips"]
+# The auth contract's test-only routes (`{base}/__conformance`), for the
+# conformance suite. Never enabled by the generated images; they also need
+# IAM_CONFORMANCE_HOOKS_TOKEN at runtime and refuse to start in production.
+conformance-hooks = ["forklaunch-iam-base/conformance-hooks"]
+{{/auth}}{{^auth}}fips = ["forklaunch-axum/fips"]
+{{/auth}}
 [dependencies]
 serde_json = {}
 axum = {}
@@ -23,5 +28,5 @@ tokio = { features = ["macros", "rt-multi-thread", "net", "signal"] }
 sqlx = { default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"] }
 forklaunch-core = {path = "../../.forklaunch/framework-rs/crates/core", features = ["openapi", "auth", "encryption", "oidc", "otlp", "postgres", "remote-jwks", "domain"] }
 forklaunch-iam-interface = { path = "../../.forklaunch/blueprint-rs/crates/interfaces/iam-interface" }
-forklaunch-iam-base = { path = "../../.forklaunch/blueprint-rs/crates/implementations/iam/iam-base", features = ["postgres", "jwt-sessions", "browser-sessions", "oidc-sessions", "http", "seed"] }
+forklaunch-iam-base = { path = "../../.forklaunch/blueprint-rs/crates/implementations/iam/iam-base", features = ["postgres", "jwt-sessions", "browser-sessions", "oidc-sessions", "http", "seed"{{#auth}}, "auth"{{/auth}}] }
 jsonwebtoken = {}

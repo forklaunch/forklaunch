@@ -193,12 +193,48 @@ fn rewrite_in_place(root: &Path, source: &str) -> Result<Option<String>> {
 /// `fips` feature. 0.5.2 was published without it.
 const FIPS_RELEASE: [u64; 3] = [0, 5, 3];
 
-fn release_has_fips(version: &str) -> bool {
+fn release_at_least(version: &str, release: [u64; 3]) -> bool {
     let parts: Vec<u64> = version
         .split('.')
         .map(|part| part.parse().unwrap_or(0))
         .collect();
-    parts.as_slice() >= FIPS_RELEASE.as_slice()
+    parts.as_slice() >= release.as_slice()
+}
+
+fn release_has_fips(version: &str) -> bool {
+    release_at_least(version, FIPS_RELEASE)
+}
+
+/// The first published blueprint release whose `forklaunch-iam-base` has the
+/// Better Auth wire-compatible `auth` feature. 0.5.2 was published without it.
+const IAM_AUTH_RELEASE: [u64; 3] = [0, 5, 3];
+
+/// Whether the application's selected blueprint crates serve `/api/auth`
+/// (iam-base's `auth` feature): a local checkout's sibling blueprint-rs when
+/// its iam-base declares it, otherwise the published blueprint release from
+/// [`IAM_AUTH_RELEASE`] on. Generated IAM modules mount it only then.
+pub(crate) fn blueprint_has_iam_auth(root: &Path) -> bool {
+    let Some(config) = forklaunch_state::framework(root) else {
+        return release_at_least(BLUEPRINT_RELEASE_VERSION, IAM_AUTH_RELEASE);
+    };
+    if let Some(path) = config.get("path").and_then(Value::as_str) {
+        let blueprint = local_blueprint(path);
+        if blueprint.is_dir() {
+            return read_to_string(blueprint.join("implementations/iam/iam-base/Cargo.toml"))
+                .ok()
+                .and_then(|source| toml::from_str::<Value>(&source).ok())
+                .is_some_and(|manifest| {
+                    manifest
+                        .get("features")
+                        .and_then(|features| features.get("auth"))
+                        .is_some()
+                });
+        }
+    }
+    config
+        .get("blueprint_version")
+        .and_then(Value::as_str)
+        .is_some_and(|version| release_at_least(version, IAM_AUTH_RELEASE))
 }
 
 /// Whether the selected framework's `forklaunch-core` has the `fips` feature:

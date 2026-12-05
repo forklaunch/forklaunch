@@ -115,6 +115,8 @@ class Rule:
 INERT = [
     Rule(['docs/**', 'plan/**', 'assets/**', '.claude/**', '.vscode/**', '.husky/**',
           '*.md', '*.html', 'LICENSE', '.cursorrules', '.gitignore',
+          # Read by the GitGuardian app, not by any workflow.
+          '.gitguardian.yaml',
           # Root tooling: husky only.
           'package.json', 'package-lock.json', 'bun.lockb']),
     # Documentation everywhere, except where the CLI embeds it: templates are
