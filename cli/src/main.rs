@@ -145,7 +145,7 @@ fn main() -> Result<()> {
     let sync = SyncCommand::new();
     let worker = WorkerCommand::new();
 
-    let matches = command!()
+    let cli = command!()
         .propagate_version(true)
         .arg_required_else_help(true)
         .subcommand_required(true)
@@ -203,14 +203,14 @@ fn main() -> Result<()> {
         .subcommand(version.command())
         .subcommand(voice.command())
         .subcommand(sync.command())
-        .subcommand(worker.command())
-        .get_matches();
+        .subcommand(worker.command());
+    let matches = cli.clone().get_matches();
 
     if let Some((cmd, sub_matches)) = matches.subcommand() {
         // Before anything reads a token, and before a pinned binary is
         // re-executed with the account this invocation resolved.
         crate::core::accounts::init_selection(&matches, sub_matches)?;
-        crate::core::version_check::precheck_version(sub_matches, cmd)?;
+        crate::core::version_check::precheck_version_in(Some(&cli), sub_matches, cmd)?;
     }
 
     let result = match matches.subcommand() {
