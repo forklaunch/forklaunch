@@ -34,10 +34,14 @@ function layout(title: string, body: string, shop: string, brand?: Brand | null)
   const brandLabel = brand?.markSrc
     ? `<img src="${esc(brand.markSrc)}" alt="" style="height:28px;width:28px;border-radius:6px;object-fit:contain"><b>${esc(brand?.name ?? shop)}</b>`
     : `<b>${esc(brand?.name ?? shop)}</b>`;
-  const favicon = brand?.markSrc ? `<link rel="icon" href="${brand.markSrc}">` : '';
-  const fontLink = brand?.fontStylesheetHref ? `<link rel="stylesheet" href="${brand.fontStylesheetHref}">` : '';
-  const bodyFont = brand?.fontFamily
-    ? `"${brand.fontFamily}", -apple-system, Arial, sans-serif`
+  const favicon = brand?.markSrc ? `<link rel="icon" href="${esc(brand.markSrc)}">` : '';
+  const fontLink = brand?.fontStylesheetHref ? `<link rel="stylesheet" href="${esc(brand.fontStylesheetHref)}">` : '';
+  // The family name comes URL-decoded from the scraped Google Fonts link and
+  // lands in a CSS string inside <style>, where HTML escaping does not help.
+  // Only plain family names ("Inter", "Noto Sans JP") are allowed through.
+  const safeFont = brand?.fontFamily && /^[A-Za-z0-9 -]{1,64}$/.test(brand.fontFamily) ? brand.fontFamily : null;
+  const bodyFont = safeFont
+    ? `"${safeFont}", -apple-system, Arial, sans-serif`
     : '-apple-system, Arial, sans-serif';
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">

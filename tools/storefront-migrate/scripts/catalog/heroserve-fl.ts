@@ -110,8 +110,14 @@ let cartId: string | null = null;
 async function ensureCart(): Promise<string> {
   if (cartId) return cartId;
   const r = await mod('POST', '/cart', '/', { customerId: 'fl-demo-customer' });
-  cartId = r.body?.id;
+  cartId = r.code >= 200 && r.code < 300 && r.body?.id ? r.body.id : null;
   return cartId!;
+}
+
+// The module's own reason for refusing a cart write (out of stock, bad
+// variant), so the shopper is told the add failed rather than shown success.
+function addError(r: { code: number; body: any }): string {
+  return (r.body && typeof r.body === 'object' && (r.body.message || r.body.error)) || `module answered ${r.code}`;
 }
 
 // Map a source-platform variant id (from the captured page) to the module's
@@ -144,8 +150,13 @@ async function resolveVariantUncached(handle: string, shopifyVariantId?: string)
   if (shopifyVariantId) {
     const hit = vs.body.find((v: any) => String(v.externalId) === String(shopifyVariantId));
     if (hit) return hit.id;
+    // The caller named a variant this product does not have. Falling back to
+    // the first variant would order a different size or pack, so report no
+    // match — unless the import carried no external IDs at all, in which case
+    // the first variant is the only reasonable answer.
+    if (vs.body.some((v: any) => v.externalId != null)) return null;
   }
-  return vs.body[0].id; // fall back to the first variant
+  return vs.body[0].id; // no variant named: fall back to the first variant
 }
 
 /**
@@ -201,6 +212,7 @@ const MIME: Record<string, string> = {
 // The rules are no-ops on any other platform.
 const SQS_STYLE = `<style>.preFade,.preSlide,.preScale,[data-animation-role]{opacity:1!important;visibility:visible!important;transform:none!important}html body .sqs-add-to-cart-button-wrapper,html body .sqs-add-to-cart-button{display:flex!important;opacity:1!important;visibility:visible!important}html body .sqs-add-to-cart-button{align-items:center;justify-content:center}.cookie-banner-mount-point,.gdpr-cookie-banner{display:none!important}</style>`;
 const SHIM = `<script>(function(){
+  var FL_HAS_MODULE=${MODULE_CONFIGURED ? 'true' : 'false'};
   // Presentation, for a store being shown to a client. commerce.js is built
   // for a standalone offline demo, so it labels its own controls — a
   // "FORKLAUNCH COMMERCE" caption on the buy button and a "Secured by
@@ -477,11 +489,15 @@ const SHIM = `<script>(function(){
   window.fetch=function(u,o){
     try{
       var url=(''+((u&&u.url)||u));
-      if(/\\/cart\\/add(\\.js)?/.test(url)){
-        var id='';try{var b=o&&o.body;if(b instanceof FormData){id=b.get('id')}else if(typeof b==='string'){var mm=b.match(/[?&]?id=([^&]+)/);id=mm?decodeURIComponent(mm[1]):(JSON.parse(b).id||'')}}catch(e){}
-        return of('/__fl/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handle:handle(),variantExternalId:String(id||'')})}).then(function(r){return r.json()}).then(function(c){flToast();flSyncCount(c&&c.item_count||0);return new Response(JSON.stringify(c),{headers:{'content-type':'application/json'}})});
+      // Browse-only (no module): leave /cart/add.js and /cart.js alone. The
+      // server answers them from the same local cart that /cart renders, so
+      // routing them to the module bridge would add to a cart nobody sees.
+      if(FL_HAS_MODULE&&/\\/cart\\/add(\\.js)?/.test(url)){
+        var id='',qty=1;try{var b=o&&o.body;if(b instanceof FormData){id=b.get('id');qty=b.get('quantity')}else if(typeof b==='string'){var mm=b.match(/[?&]?id=([^&]+)/);if(mm){id=decodeURIComponent(mm[1]);var mq=b.match(/[?&]quantity=([^&]+)/);qty=mq?decodeURIComponent(mq[1]):1}else{var jb=JSON.parse(b);id=jb.id||'';qty=jb.quantity}}}catch(e){}
+        qty=parseInt(qty,10);if(!(qty>0))qty=1;
+        return of('/__fl/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handle:handle(),variantExternalId:String(id||''),quantity:qty})}).then(function(r){return r.json().then(function(c){if(r.ok){flToast();flSyncCount(c&&c.item_count||0)}return new Response(JSON.stringify(c),{status:r.status,headers:{'content-type':'application/json'}})})});
       }
-      if(/\\/cart(\\.js|\\.json)(\\?|$)/.test(url))return of('/__fl/cart');
+      if(FL_HAS_MODULE&&/\\/cart(\\.js|\\.json)(\\?|$)/.test(url))return of('/__fl/cart');
     }catch(e){}
     return of(u,o);
   };
@@ -758,9 +774,19 @@ function compressFor(
   // exceed the saving on very small files.
   if (body.length < 1024) return null;
 
-  const accepts = acceptEncoding ?? '';
-  const wantsBrotli = accepts.includes('br');
-  const wantsGzip = accepts.includes('gzip');
+  // Parse codings with their q-values: `gzip, br;q=0` explicitly refuses
+  // Brotli, which a substring check would miss.
+  const q = new Map<string, number>();
+  for (const part of (acceptEncoding ?? '').split(',')) {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    if (!name) continue;
+    const qp = params.map((x) => x.trim()).find((x) => x.startsWith('q='));
+    const v = qp ? Number(qp.slice(2)) : 1;
+    q.set(name, Number.isFinite(v) ? v : 0);
+  }
+  const accepted = (c: string) => (q.has(c) ? q.get(c)! : (q.get('*') ?? 0)) > 0;
+  const wantsBrotli = accepted('br');
+  const wantsGzip = accepted('gzip');
   if (!wantsBrotli && !wantsGzip) return null;
 
   const cacheKey = `${key}:${wantsBrotli ? 'br' : 'gzip'}`;
@@ -896,7 +922,12 @@ function serveFile(fpIn: string, range?: string | null, ifNoneMatch?: string | n
   const fp = inside(fpIn);
   if (!fp || !existsSync(fp) || statSync(fp).isDirectory()) return null;
   const ext = extname(fp).toLowerCase();
-  let body: Buffer | string = readFileSync(fp);
+  const mime = sniffMime(fp, ext) || 'application/octet-stream';
+  // Media is served from file metadata and byte slices, never read whole: a
+  // player asking for several small ranges of a large video would otherwise
+  // load the entire file into memory on every request.
+  const isMedia = mime.startsWith('video/') || mime.startsWith('audio/');
+  let body: Buffer | string = isMedia ? Buffer.alloc(0) : readFileSync(fp);
   if (ext === '.html') {
     // Injected at the very top of <head>, deliberately. Two reasons, both
     // learned the hard way: body-level inline scripts are reconciled away by
@@ -924,7 +955,7 @@ function serveFile(fpIn: string, range?: string | null, ifNoneMatch?: string | n
   // holding a heuristically-cached copy silently serves markup from before the
   // last edit — which is indistinguishable from the injection not working.
   const headers: Record<string, string> = {
-    'content-type': sniffMime(fp, ext) || 'application/octet-stream'
+    'content-type': mime
   };
   if (ext === '.html') {
     headers['cache-control'] = 'no-store, must-revalidate';
@@ -976,24 +1007,33 @@ function serveFile(fpIn: string, range?: string | null, ifNoneMatch?: string | n
   }
 
   const type = headers['content-type'];
-  if (type.startsWith('video/') || type.startsWith('audio/')) {
+  if (isMedia) {
     headers['accept-ranges'] = 'bytes';
-    const total = (body as Buffer).length;
+    const file = Bun.file(fp);
+    const total = file.size;
     if (range) {
       const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-      if (m) {
-        const start = m[1] ? Number(m[1]) : 0;
-        const end = m[2] ? Math.min(Number(m[2]), total - 1) : total - 1;
+      if (m && (m[1] || m[2])) {
+        let start: number, end: number;
+        if (!m[1]) {
+          // Suffix form: bytes=-100 is the LAST 100 bytes, not bytes 0-100.
+          start = Math.max(total - Number(m[2]), 0);
+          end = total - 1;
+        } else {
+          start = Number(m[1]);
+          end = m[2] ? Math.min(Number(m[2]), total - 1) : total - 1;
+        }
         if (start <= end && start < total) {
           headers['content-range'] = `bytes ${start}-${end}/${total}`;
           headers['content-length'] = String(end - start + 1);
-          return new Response((body as Buffer).subarray(start, end + 1), {
+          return new Response(file.slice(start, end + 1), {
             status: 206,
             headers
           });
         }
       }
     }
+    return new Response(file, { headers });
   }
   const encoded = compressFor(fp, body as Buffer, type, acceptEncoding ?? null);
   if (encoded) {
@@ -1049,22 +1089,37 @@ Bun.serve({
           const variantId = await resolveVariant(handle, variantExternalId);
           if (!variantId) return { item_count: 0, error: 'variant not found' };
           const cid = await ensureCart();
-          await mod('POST', '/cart/items', '/items', { cartId: cid, variantId, quantity });
+          if (!cid) return { item_count: 0, error: 'cart could not be created' };
+          const added = await mod('POST', '/cart/items', '/items', { cartId: cid, variantId, quantity });
+          if (added.code < 200 || added.code >= 300) return { ...(await shopifyCart()), error: addError(added) };
           return shopifyCart();
         },
         // The module has remove and add, not "set quantity": a change is a
         // remove followed by an add of the new quantity. `line` is Shopify's
         // 1-based position; `id` is the variant id or line key.
         change: async (idOrLine, quantity) => {
-          if (!cartId) return shopifyCart();
+          // Read the cart id once: a concurrent `clear` can null the shared
+          // value between the awaits below.
+          const cid = cartId;
+          if (!cid) return shopifyCart();
           const cart = await shopifyCart();
           const line = typeof idOrLine === 'number'
             ? cart.items[idOrLine - 1]
             : cart.items.find((l: any) => String(l.id) === String(idOrLine) || String(l.key) === String(idOrLine));
-          if (!line) return cart;
-          const removed = await mod('DELETE', `/cart/${cartId}/items/${line.fl_variant_id}`, `/${cartId}/items/${line.fl_variant_id}`);
-          if (removed.code >= 200 && removed.code < 300 && quantity > 0) {
-            await mod('POST', '/cart/items', '/items', { cartId, variantId: line.fl_variant_id, quantity });
+          if (!line || cartId !== cid) return cart;
+          const removed = await mod('DELETE', `/cart/${cid}/items/${line.fl_variant_id}`, `/${cid}/items/${line.fl_variant_id}`);
+          if (removed.code < 200 || removed.code >= 300) return { ...(await shopifyCart()), error: addError(removed) };
+          // Zero is an intentional removal. The cart was cleared meanwhile:
+          // re-adding would write into a cart that no longer exists.
+          if (quantity > 0 && cartId === cid) {
+            const added = await mod('POST', '/cart/items', '/items', { cartId: cid, variantId: line.fl_variant_id, quantity });
+            if (added.code < 200 || added.code >= 300) {
+              // The original line is already gone. Put the old quantity back
+              // so a rejected increase does not silently empty the line, and
+              // report the failure instead of returning success.
+              await mod('POST', '/cart/items', '/items', { cartId: cid, variantId: line.fl_variant_id, quantity: line.quantity });
+              return { ...(await shopifyCart()), error: addError(added) };
+            }
           }
           return shopifyCart();
         },
@@ -1080,11 +1135,19 @@ Bun.serve({
 
       // ---- storefront -> module bridge ----
       if (p === '/__fl/add' && req.method === 'POST') {
-        const { handle, variantExternalId } = await req.json();
+        // Browse-only clone: there is no module to add to, and the default
+        // module URL proves nothing. Say so rather than adding to a cart the
+        // shopper's /cart page never reads.
+        if (!MODULE_CONFIGURED) return Response.json({ item_count: 0, error: 'no module configured' }, { status: 503 });
+        const { handle, variantExternalId, quantity: rawQty } = await req.json();
+        const quantity = rawQty == null ? 1 : Number(rawQty);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) return Response.json({ item_count: 0, error: 'invalid quantity' }, { status: 400 });
         const variantId = await resolveVariant(handle, variantExternalId);
         if (!variantId) return Response.json({ item_count: 0, error: 'variant not found' }, { status: 404 });
         const cid = await ensureCart();
-        await mod('POST', '/cart/items', '/items', { cartId: cid, variantId, quantity: 1 });
+        if (!cid) return Response.json({ item_count: 0, error: 'cart could not be created' }, { status: 502 });
+        const added = await mod('POST', '/cart/items', '/items', { cartId: cid, variantId, quantity });
+        if (added.code < 200 || added.code >= 300) return Response.json({ ...(await shopifyCart()), error: addError(added) }, { status: added.code >= 400 ? added.code : 502 });
         return Response.json(await shopifyCart());
       }
       if (p === '/__fl/cart') return Response.json(await shopifyCart());
@@ -1128,9 +1191,14 @@ Bun.serve({
           } catch {
             // No /health on the module is fine — any answer at all proves it is
             // there. Fall back to a request we know the module implements.
+            // Bounded like the first probe: an unresponsive module must not
+            // hold this route open past the deadline.
             try {
-              const r = await mod('GET', '/product/handle/__fl_probe__', '/handle/__fl_probe__');
-              reachable = r.code > 0 && r.code !== 0;
+              const r = await Promise.race([
+                mod('GET', '/product/handle/__fl_probe__', '/handle/__fl_probe__'),
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
+              ]);
+              reachable = r.code > 0;
             } catch { reachable = false; }
           }
         }
@@ -1151,6 +1219,12 @@ Bun.serve({
       if (p === '/__fl/checkout') {
         if (!MODULE_CONFIGURED) return new Response(browseCartPage(getLocalCart()), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
         if (!STRIPE_PK && !PAYPAL_CLIENT_ID) {
+          // Opening or refreshing the cart is a GET and must not create an
+          // order. Show the basket with an explicit "place order" form; only
+          // that POST reaches the module's /checkout.
+          if (req.method !== 'POST') {
+            return new Response(demoConfirmPage(await shopifyCart()), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+          }
           const cid = await ensureCart();
           const r = await mod('POST', '/checkout', '/', { cartId: cid, provider: 'stripe', shippingAddress: DEMO_ADDRESS });
           // The cart is deliberately kept. The module empties it when the
@@ -1280,8 +1354,16 @@ Bun.serve({
       // migrated site.
       const handle = productHandleFromPath(p);
       if (handle) {
-        const page = await productFallbackPage(handle);
-        if (page) return new Response(page, { headers: { 'content-type': 'text/html' } });
+        const nonce = randomUUID().replace(/-/g, '');
+        const page = await productFallbackPage(handle, nonce);
+        // The description is imported HTML rendered as-is. A nonce-only
+        // script policy keeps any active markup in it (script tags, inline
+        // handlers) from running in the same origin as the cart and checkout;
+        // only this page's own script carries the nonce.
+        if (page) return new Response(page, { headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': `script-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'; form-action 'self'`,
+        } });
       }
       return new Response('not found', { status: 404 });
     } catch (e: any) {
@@ -1371,7 +1453,7 @@ function browseCartPage(cart: any): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Your cart</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font:16px/1.4 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px"><h1 style="font-size:24px">Your cart</h1>${rows ? `<ul style="padding:0">${rows}</ul><p style="text-align:right;font-size:18px"><strong>Subtotal ${money(cart.total_price)}</strong></p>` : '<p>Your cart is empty.</p>'}<p style="background:#f6f6f6;padding:12px 14px;border-radius:8px;color:#444">This is a browse-only clone: the cart works, checkout is not wired. Run the migration with <code>--server</code> to connect the ForkLaunch ecommerce module and take real orders.</p><p><a href="/">← Continue shopping</a></p></body></html>`;
 }
 
-async function productFallbackPage(handle: string): Promise<string | null> {
+async function productFallbackPage(handle: string, nonce: string): Promise<string | null> {
   const p = await mod('GET', `/product/handle/${handle}`, `/handle/${handle}`);
   if (p.code !== 200 || !p.body?.id) return null;
   const vs = await mod('GET', `/variant/product/${p.body.id}`, `/product/${p.body.id}`);
@@ -1411,12 +1493,12 @@ async function productFallbackPage(handle: string): Promise<string | null> {
   <div class=d>${p.body.descriptionHtml ?? ''}</div>
   <p style="margin-top:24px"><a href="/">&larr; Back to the store</a></p>
  </div></div>
-<script>
+<script nonce="${nonce}">
 document.getElementById('add').onclick=async()=>{
  const b=document.getElementById('add');b.disabled=true;b.textContent='Adding...';
  try{
   const r=await fetch('/__fl/add',{method:'POST',headers:{'content-type':'application/json'},
-   body:JSON.stringify({handle:${JSON.stringify(handle)},variantExternalId:document.getElementById('v').value})});
+   body:JSON.stringify({handle:${JSON.stringify(handle).replace(/</g, '\\u003c')},variantExternalId:document.getElementById('v').value})});
   if(!r.ok) throw new Error('add failed');
   b.textContent='Added - go to checkout';
   b.onclick=()=>location.href='/__fl/checkout';b.disabled=false;
@@ -1559,6 +1641,28 @@ function done(title,msg){
  }).catch(function(e){$('err').textContent=String(e&&e.message||e);});
 })();
 
+// The order already exists once this runs, so a failure here must not send
+// the shopper back to "Continue" (that would create a second order). Offer a
+// retry in the payment panel that reuses the same PayPal order id.
+async function renderPaypal(ref){
+ try{
+  await loadPaypal();
+  paypal.Buttons({
+   // The order already exists in the module; hand its id straight to the SDK
+   // rather than creating a second one.
+   createOrder:()=>ref,
+   // Deliberately no actions.order.capture(): the module captures when
+   // PayPal's approval webhook arrives. Capturing here would double-charge.
+   onApprove:()=>{$('pp').innerHTML='<p style="color:#888">Approved. Waiting for PayPal to confirm the capture...</p>';return waitForPaid('PayPal');},
+   onError:(e)=>{$('err').textContent=String(e&&e.message||e);}
+  }).render('#pp');
+ }catch(e){
+  $('err').textContent=String(e&&e.message||e);
+  $('pp').innerHTML='<button type=button id=pp-retry>Retry PayPal</button>';
+  $('pp-retry').onclick=()=>{$('err').textContent='';$('pp').innerHTML='';renderPaypal(ref);};
+ }
+}
+
 $('go').onclick=async()=>{
  const b=$('go');b.disabled=true;b.textContent='Creating order...';
  try{
@@ -1582,16 +1686,7 @@ $('go').onclick=async()=>{
    if(!d.providerRef) throw new Error('no PayPal order id - are PAYPAL_CLIENT_ID/SECRET set on the module?');
    $('pay').style.display='none';
    $('hint').style.display='none';
-   await loadPaypal();
-   paypal.Buttons({
-    // The order already exists in the module; hand its id straight to the SDK
-    // rather than creating a second one.
-    createOrder:()=>d.providerRef,
-    // Deliberately no actions.order.capture(): the module captures when
-    // PayPal's approval webhook arrives. Capturing here would double-charge.
-    onApprove:()=>{$('pp').innerHTML='<p style="color:#888">Approved. Waiting for PayPal to confirm the capture...</p>';return waitForPaid('PayPal');},
-    onError:(e)=>{$('err').textContent=String(e&&e.message||e);}
-   }).render('#pp');
+   renderPaypal(d.providerRef);
   }else{
    if(!d.clientSecret) throw new Error('no client secret - is STRIPE_API_KEY set on the module?');
    elements=stripe.elements({clientSecret:d.clientSecret});
@@ -1613,6 +1708,22 @@ $('pay').onclick=async()=>{
   'when the webhook arrives, and the worker adjusts inventory.');
 };
 </script></body></html>`;
+}
+
+// Keyless checkout's confirmation step: the cart, and a POST form that
+// places the demo order with the prefilled address.
+function demoConfirmPage(cart: { items: any[]; total_price: number }): string {
+  const lines = (cart.items || [])
+    .map((i) => `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee"><span>${esc(i.title)} x${esc(i.quantity)}</span><span>${money(i.line_price)}</span></div>`)
+    .join('');
+  return `<!doctype html><html><head><meta charset=utf-8><title>Checkout</title><meta name=viewport content="width=device-width,initial-scale=1"></head>
+<body style="font:16px/1.6 system-ui;max-width:640px;margin:60px auto;padding:0 24px;color:#111">
+  <h1>Checkout</h1>
+  ${lines ? `${lines}<p style="text-align:right"><b>Subtotal ${money(cart.total_price)}</b></p>` : '<p>Your cart is empty.</p>'}
+  <p style="color:#666">No payment keys are configured, so this places a demo order with a prefilled address.</p>
+  <form method="post" action="/__fl/checkout"><button id="go" type="submit" style="font:600 16px system-ui;padding:12px 22px;border-radius:8px;border:0;background:#111;color:#fff;cursor:pointer">Place demo order</button></form>
+  <p><a href="/">&larr; Continue shopping</a></p>
+</body></html>`;
 }
 
 function orderPage(r: { code: number; body: any }): string {
