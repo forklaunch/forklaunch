@@ -26,8 +26,11 @@ checkout stops at a page that says so. That is the seam everything below fills.
 ## 1. Stand up a ForkLaunch app with the ecommerce module
 
 ```bash
+# Two paths every later step uses, so each block runs from wherever you are.
+SKILL=/path/to/forklaunch/tools/storefront-migrate   # this directory
 forklaunch init application my-store -m ecommerce-stripe
-cd my-store
+APP=$PWD/my-store
+cd "$APP"
 ```
 
 Then follow the ecommerce skill that ships with the CLI (it is in your skills
@@ -39,22 +42,20 @@ skill docs gets through this step on its own.
 
 ## 2. Import the catalog into the module
 
+The module secret is read from `HMAC_SECRET_KEY` in the environment and is
+refused on the command line, where a process listing would show it. The
+module's `.env.local` already holds it, with the `DB_*` values the purchase
+gate needs, so export that file first, once, in the shell you run steps 2 and
+3 from:
+
 ```bash
-cd tools/storefront-migrate/scripts/catalog
+set -a; source "$APP/src/modules/ecommerce/.env.local"; set +a
+cd "$SKILL/scripts/catalog"
 bun cli.ts import data/the-store-com/normalized.json http://localhost:<PORT>
 ```
 
 Pulled catalogs always land in `scripts/catalog/data/<shop-domain-with-dashes>/`,
 whichever directory you run `cli.ts` from.
-
-The module secret is read from `HMAC_SECRET_KEY` in the environment and is
-refused on the command line, where a process listing would show it. The
-module's `.env.local` already holds it, with the `DB_*` values the purchase
-gate needs, so export that file once in the shell you run these from:
-
-```bash
-set -a; source my-store/src/modules/ecommerce/.env.local; set +a
-```
 
 Every product and variant lands in the module with `initialStock` set, so it is
 sellable. `externalId` on each variant is the source platform's variant id (Shopify's,
@@ -75,7 +76,7 @@ swaticouture.com (379 products).
 ## 3. Serve the clone against the module
 
 ```bash
-cd tools/storefront-migrate/scripts
+cd "$SKILL/scripts"   # same shell as step 2, so HMAC_SECRET_KEY is still exported
 STRIPE_PUBLISHABLE_KEY=<pk_...> bun catalog/heroserve-fl.ts output/the-store.com/site 4173 http://localhost:<PORT>
 ```
 
@@ -118,15 +119,19 @@ Proven with real Stripe test payments: graza.co, gorillamind.com and the
 Squarespace clone of swaticouture.com each pass all 13 `check-purchase` checks
 — including a declined card leaving stock untouched and the return URL
 verified with Stripe rather than trusted — the Squarespace one through its own
-theme's Add to Cart button. PayPal is wired in the module; carrying it through
-this server is next.
+theme's Add to Cart button. PayPal checkout runs through this server too: with
+`PAYPAL_CLIENT_ID` set it offers the PayPal button, hands the module's PayPal
+order to it, and waits for the module to mark the order paid. That last part
+needs PayPal's webhook set up (step 5); without it an approved PayPal payment
+stays pending. The 13 checks above use Stripe only.
 
 ## 4. Register the clone as a ForkLaunch project
 
 Run this from inside the ForkLaunch app from step 1:
 
 ```bash
-forklaunch init module storefront --from ../forklaunch/tools/storefront-migrate/scripts/output/the-store.com/manifest.json
+cd "$APP"
+forklaunch init module storefront --from "$SKILL/scripts/output/the-store.com/manifest.json"
 ```
 
 `--from` takes the path to the `manifest.json` written beside `site/`; it

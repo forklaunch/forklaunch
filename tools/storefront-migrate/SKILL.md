@@ -506,11 +506,15 @@ bun ${CLAUDE_SKILL_DIR}/scripts/catalog/cli.ts import $D/<slug>/normalized.json 
 ```
 
 With merchant access, `pull-admin` replaces step 1 and pulls real inventory and
-SKUs. The Admin API token is read from `SHOPIFY_ADMIN_TOKEN` in the
-environment; `--token` is refused:
+SKUs. It takes the shop's `<name>.myshopify.com` domain (not the public
+storefront domain) and skips draft and archived products, which are not for
+sale. The Admin API token is read from `SHOPIFY_ADMIN_TOKEN` in the
+environment; `--token` is refused. Read it with a prompt that does not echo,
+so it never lands in shell history either:
 
 ```bash
-SHOPIFY_ADMIN_TOKEN=<token> bun ${CLAUDE_SKILL_DIR}/scripts/catalog/cli.ts pull-admin https://thestore.com
+read -rs SHOPIFY_ADMIN_TOKEN && export SHOPIFY_ADMIN_TOKEN   # paste the token, press Enter
+bun ${CLAUDE_SKILL_DIR}/scripts/catalog/cli.ts pull-admin https://thestore.myshopify.com
 ```
 
 The module secret is read from `HMAC_SECRET_KEY` in the environment and is
@@ -527,8 +531,8 @@ Every catalog command writes to
 (`raw.json`, `normalized.json`), whatever directory you run it from and
 whether `migrate.mjs` ran the pull or you did; `--out` does not move it. Look
 there, not in the capture's output directory. `normalize` takes the slug from
-the shop URL you pass and falls back to `unknown-shop/` without one, so pass
-it, and check the path it prints.
+the shop URL you pass, or from the one `pull` recorded in `raw.json`, and
+stops with an error if it has neither; check the path it prints.
 
 **Squarespace stores** have no `/products.json`; phase `2/4` prints `catalog
 step failed` and that is expected. Pull the catalog from the store's own JSON

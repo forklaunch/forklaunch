@@ -112,7 +112,7 @@ the verify phase to take 30 to 55 minutes on top of the crawl.
 
 | Exit | Meaning | What to do |
 |---|---|---|
-| **0** | Every feature on the live site is present and working on the clone. | Open the URL it prints. Show the client. |
+| **0** | Every feature found on the four sampled pages (see "Knobs" below) is present and working on the clone, apart from third-party features left out by policy. Pages it did not sample were not checked. | Open the URL it prints. Show the client. |
 | **1** | Some features are still missing. The report names each one and its repair. | Read the list. Most are fixable; some are policy (below). |
 | **2** | The tools could not run, so **nothing was proved**. | Fix what it names (usually a missing prerequisite) and re-run. Do not treat this as a fidelity result. |
 
@@ -140,10 +140,13 @@ it captures only the product pages the navigation links to directly (a
 handful) and the rest of the shop grid opens on a plain module-rendered page:
 still buyable, not the merchant's design. Capture the grid's own product pages
 before showing anyone. This takes the first 30 links from the captured shop
-page and fetches exactly those (about ten seconds each):
+page and fetches exactly those (about ten seconds each). The links may be
+root-relative (`/shop/p/...`, a `--clean` capture) or absolute on the store's
+own domain (`https://www.the-store.com/shop/p/...`); both are matched and
+reduced to the path `--only` needs:
 
 ```bash
-links=$(grep -oE 'href="/shop/p/[^"]+"' scripts/output/the-store.com/site/shop.html | cut -d'"' -f2 | awk '!s[$0]++' | head -30 | paste -sd, -)
+links=$(grep -oE 'href="(https?://(www\.)?the-store\.com)?/shop/p/[^"]+"' scripts/output/the-store.com/site/shop.html | cut -d'"' -f2 | sed -E 's#^https?://[^/]+##' | awk '!s[$0]++' | head -30 | paste -sd, -)
 node scripts/crawl.js the-store.com scripts/output/the-store.com --clean --only "$links"
 ```
 
