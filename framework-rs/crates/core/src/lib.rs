@@ -14,6 +14,11 @@ pub mod http;
 #[cfg(feature = "encryption")]
 pub mod encryption;
 
+#[cfg(feature = "crypto")]
+pub mod crypto;
+
+pub mod fips;
+
 #[cfg(feature = "openapi")]
 pub mod openapi;
 

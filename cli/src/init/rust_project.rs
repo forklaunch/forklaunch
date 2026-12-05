@@ -235,6 +235,8 @@ pub(crate) fn refresh_unedited_images(root: &Path) -> Result<()> {
     if !path.is_file() {
         return Ok(());
     }
+    // Generated Dockerfiles build `--features fips` on FIPS platforms.
+    ensure_fips_features(root)?;
     if refresh_rust_dockerfile(root)? {
         return Ok(());
     }
@@ -2987,6 +2989,31 @@ fn rust_dockerfile_with_stages(builder_stage: &str, runtime_stage: &str) -> Stri
     )
 }
 
+/// The build step of the current template: `FORKLAUNCH_FIPS` selects the
+/// `fips` feature.
+const RUST_DOCKERFILE_FIPS_BUILD: &str = "# FORKLAUNCH_FIPS=1 (the platform sets it for FIPS environments, building on\n# the FIPS Rust image) builds every crate on the FIPS 140-3 validated module.\nARG FORKLAUNCH_FIPS\nRUN cargo build --release --workspace --bins ${FORKLAUNCH_FIPS:+--features fips}\n";
+/// The build step every rendering before FIPS support had.
+const RUST_DOCKERFILE_PRE_FIPS_BUILD: &str = "RUN cargo build --release --workspace --bins\n";
+
+/// A rendering of the template as it was before FIPS support: same stages,
+/// the plain build step.
+fn rust_dockerfile_pre_fips(builder_stage: &str, runtime_stage: &str) -> String {
+    rust_dockerfile_with_stages(builder_stage, runtime_stage).replacen(
+        RUST_DOCKERFILE_FIPS_BUILD,
+        RUST_DOCKERFILE_PRE_FIPS_BUILD,
+        1,
+    )
+}
+
+/// The template on the ForkLaunch base images before FIPS support. Unedited
+/// applications generated from it are refreshed to the current template.
+pub(super) fn rust_dockerfile_hardened_pre_fips() -> String {
+    rust_dockerfile_pre_fips(
+        &crate::core::runtime_image::rust_template_builder_stage(),
+        &crate::core::runtime_image::rust_template_runtime_stage(),
+    )
+}
+
 /// The Debian builder stage `rust/application/Dockerfile` had before it moved
 /// to the ForkLaunch base images.
 const RUST_DOCKERFILE_BOOKWORM_BUILDER: &str = "FROM rust:1.98.0-slim-bookworm AS builder\n\nARG FRAMEWORK_ROOT=/forklaunch\nWORKDIR /app\nRUN apt-get update \\\n    && apt-get install -y --no-install-recommends pkg-config libssl-dev libcurl4-openssl-dev ca-certificates cmake make g++ perl \\\n    && rm -rf /var/lib/apt/lists/*\n";
@@ -3009,7 +3036,7 @@ const RUST_DOCKERFILE_UPGRADE_LINE: &str = "    && apt-get upgrade -y \\\n";
 /// `rust/application/Dockerfile` as the CLI rendered it on Debian, before it
 /// moved to the ForkLaunch base images.
 pub(super) fn rust_dockerfile_bookworm() -> String {
-    rust_dockerfile_with_stages(
+    rust_dockerfile_pre_fips(
         RUST_DOCKERFILE_BOOKWORM_BUILDER,
         RUST_DOCKERFILE_BOOKWORM_RUNTIME,
     )
@@ -3031,6 +3058,7 @@ pub(super) fn is_generated_rust_dockerfile(actual: &str) -> bool {
     let actual = actual.trim_end();
     let current = render_static_rust_template(RUST_DOCKERFILE_TEMPLATE);
     without_pins(actual) == without_pins(current.trim_end())
+        || without_pins(actual) == without_pins(rust_dockerfile_hardened_pre_fips().trim_end())
         || actual == rust_dockerfile_bookworm().trim_end()
         || actual == rust_dockerfile_previous().trim_end()
 }
@@ -3608,6 +3636,121 @@ fn edit_cargo_members(root: &Path, update: impl FnOnce(&mut toml_edit::Array)) -
         write(path, updated)?;
     }
     Ok(())
+}
+
+/// The features that `fips` forwards to, in the order they are tried: the
+/// first ForkLaunch dependency a crate declares carries FIPS to every
+/// ForkLaunch crate it unifies with. forklaunch-axum comes first: it is never
+/// a build-dependency, while a `forklaunch-core/fips` entry also reaches a
+/// build script's forklaunch-core and puts the host graph (sqlx's proc
+/// macros) on the FIPS library, a shared library on macOS that rustc cannot
+/// load proc macros against.
+const FIPS_FORWARDS: [&str; 2] = ["forklaunch-axum", "forklaunch-core"];
+
+/// The forward generated before forklaunch-axum was preferred.
+const LEGACY_FIPS_FORWARD: &str = "forklaunch-core/fips";
+
+/// Give every workspace member that depends on ForkLaunch a `fips` feature,
+/// as generated crates now have, so `cargo build --features fips` (the
+/// Dockerfile's FIPS build) resolves in applications generated before it. A
+/// member that already declares `fips` is the user's and is left alone.
+/// Returns the members that changed.
+pub(crate) fn ensure_fips_features(root: &Path) -> Result<Vec<String>> {
+    // A framework selection before `fips` would reject the forward.
+    if dependencies::configured(root) && !dependencies::framework_has_fips(root) {
+        return Ok(Vec::new());
+    }
+    let Ok(workspace) = read_to_string(root.join("Cargo.toml")) else {
+        return Ok(Vec::new());
+    };
+    let workspace: toml_edit::DocumentMut = workspace.parse()?;
+    let Some(members) = workspace
+        .get("workspace")
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml_edit::Item::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut changed = Vec::new();
+    for member in members.iter().filter_map(toml_edit::Value::as_str) {
+        if member.contains('*') || is_generated_artifact_crate(root, member) {
+            continue;
+        }
+        let path = root.join(member).join("Cargo.toml");
+        let Ok(original) = read_to_string(&path) else {
+            continue;
+        };
+        let mut cargo: toml_edit::DocumentMut = original.parse()?;
+        let Some(forward) = FIPS_FORWARDS.into_iter().find(|name| {
+            cargo
+                .get("dependencies")
+                .and_then(|deps| deps.get(name))
+                .is_some()
+        }) else {
+            continue;
+        };
+        if let Some(existing) = cargo
+            .get("features")
+            .and_then(|features| features.get("fips"))
+        {
+            // The forward earlier releases generated moves to forklaunch-axum
+            // when the crate has it; anything else is the user's.
+            let legacy = existing.as_array().is_some_and(|forwards| {
+                forwards.len() == 1
+                    && forwards.get(0).and_then(toml_edit::Value::as_str)
+                        == Some(LEGACY_FIPS_FORWARD)
+            });
+            if !legacy || forward == "forklaunch-core" {
+                continue;
+            }
+            let mut forwards = toml_edit::Array::new();
+            forwards.push(format!("{forward}/fips"));
+            if let Some(item) = cargo["features"].get_mut("fips")
+                && let Some(value) = item.as_value_mut()
+            {
+                let decor = value.decor().clone();
+                *value = toml_edit::Value::Array(forwards);
+                *value.decor_mut() = decor;
+            }
+            write(&path, cargo.to_string())?;
+            changed.push(member.to_owned());
+            continue;
+        }
+        let line = format!("fips = [\"{forward}/fips\"]\n");
+        let updated = match original.find("\n[dependencies]\n") {
+            // Place [features] before [dependencies], as the templates do.
+            Some(at) if cargo.get("features").is_none() => format!(
+                "{}[features]\n{line}\n{}",
+                &original[..=at],
+                &original[at + 1..]
+            ),
+            _ => {
+                let mut forwards = toml_edit::Array::new();
+                forwards.push(format!("{forward}/fips"));
+                cargo["features"]["fips"] = toml_edit::value(forwards);
+                cargo.to_string()
+            }
+        };
+        updated.parse::<toml_edit::DocumentMut>()?;
+        write(&path, updated)?;
+        changed.push(member.to_owned());
+    }
+    Ok(changed)
+}
+
+/// Crates the CLI renders from a service or worker rather than from a project
+/// template: contracts hosts under `.forklaunch/`, the generated Rust SDK and
+/// event crates, and generated SDK consumers. Their templates have no `fips`
+/// feature and they are compared with them before being regenerated; the
+/// project crates' `fips` reaches them through feature unification.
+fn is_generated_artifact_crate(root: &Path, member: &str) -> bool {
+    let member = Path::new(member);
+    member
+        .components()
+        .any(|component| component.as_os_str() == ".forklaunch")
+        || member.ends_with("sdk/rust")
+        || member.ends_with("events/rust")
+        || root.join(member).join(".forklaunch-sdk-consumer").is_file()
 }
 
 fn add_cargo_member(app_root: &Path, member: &str, dryrun: bool) -> Result<()> {
@@ -5287,11 +5430,16 @@ mod dockerfile_template_tests {
         assert!(!current.contains("{{") && !current.contains("debian"));
         assert!(!current.contains("apt-get") && !current.contains("bookworm"));
         assert!(current.contains(&format!(
-            "RUN cargo build --release --workspace --bins\n\n{}\nCOPY --from=builder /app/target/release /app/target/release\n",
+            "ARG FORKLAUNCH_FIPS\nRUN cargo build --release --workspace --bins ${{FORKLAUNCH_FIPS:+--features fips}}\n\n{}\nCOPY --from=builder /app/target/release /app/target/release\n",
             rust_template_runtime_stage()
         )));
-        // The Debian-era rendering differs only in its two stage headers.
-        let bookworm = rust_dockerfile_bookworm();
+        // The Debian-era rendering differs only in its two stage headers and
+        // the build step, which predates FIPS.
+        let bookworm = rust_dockerfile_bookworm().replacen(
+            RUST_DOCKERFILE_PRE_FIPS_BUILD,
+            RUST_DOCKERFILE_FIPS_BUILD,
+            1,
+        );
         assert_eq!(
             bookworm
                 .replace(RUST_DOCKERFILE_BOOKWORM_BUILDER, "<builder>")
@@ -5301,6 +5449,241 @@ mod dockerfile_template_tests {
                 .replace(&rust_template_runtime_stage(), "<runtime>")
         );
         assert!(bookworm.contains("FROM rust:1.98.0-slim-bookworm AS builder\n"));
+    }
+
+    /// `FORKLAUNCH_FIPS` is a builder-stage build argument: set, the build
+    /// selects the `fips` feature; unset, it is the plain release build.
+    #[test]
+    fn template_selects_fips_feature_from_build_arg() {
+        let current = render_static_rust_template(RUST_DOCKERFILE_TEMPLATE);
+        let builder = &current[..current.find(" AS runtime").unwrap()];
+        assert!(builder.contains("\nARG FORKLAUNCH_FIPS\n"));
+        assert!(builder.contains(
+            "RUN cargo build --release --workspace --bins ${FORKLAUNCH_FIPS:+--features fips}\n"
+        ));
+        assert!(!current.contains("RUN cargo build --release --workspace --bins\n"));
+    }
+
+    /// An unedited Dockerfile from before FIPS support is still CLI-owned, so
+    /// `forklaunch sync` brings it to the FIPS-aware template.
+    #[test]
+    fn pre_fips_dockerfile_is_refreshed() {
+        let old = rust_dockerfile_hardened_pre_fips();
+        assert!(old.contains("RUN cargo build --release --workspace --bins\n"));
+        assert!(is_generated_rust_dockerfile(&old));
+        let root = rust_app(&old);
+        assert!(refresh_rust_dockerfile(root.path()).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("Dockerfile")).unwrap(),
+            render_static_rust_template(RUST_DOCKERFILE_TEMPLATE)
+        );
+    }
+
+    /// Sync adds `fips` to members on ForkLaunch, before their dependencies,
+    /// and leaves a member's own `fips` and non-ForkLaunch members alone.
+    #[test]
+    fn sync_adds_fips_feature_to_existing_crates() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        write(
+            r.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\n    \"src/api\",\n    \"src/own\",\n    \"src/plain\",\n    \"src/routes\",\n]\n",
+        )
+        .unwrap();
+        for (dir, body) in [
+            (
+                "api",
+                "[package]\nname = \"api\"\n\n[dependencies]\nforklaunch-core = { path = \"x\" }\n",
+            ),
+            (
+                "own",
+                "[package]\nname = \"own\"\n\n[features]\nfips = [\"mine\"]\n\n[dependencies]\nforklaunch-core = { path = \"x\" }\n",
+            ),
+            (
+                "plain",
+                "[package]\nname = \"plain\"\n\n[dependencies]\nserde = \"1\"\n",
+            ),
+            (
+                "routes",
+                "[package]\nname = \"routes\"\n\n[features]\ndefault = []\n\n[dependencies]\nforklaunch-axum = { path = \"x\" }\n",
+            ),
+        ] {
+            create_dir_all(r.join("src").join(dir)).unwrap();
+            write(r.join("src").join(dir).join("Cargo.toml"), body).unwrap();
+        }
+        assert_eq!(
+            ensure_fips_features(r).unwrap(),
+            vec!["src/api".to_owned(), "src/routes".to_owned()]
+        );
+        assert_eq!(
+            read_to_string(r.join("src/api/Cargo.toml")).unwrap(),
+            "[package]\nname = \"api\"\n\n[features]\nfips = [\"forklaunch-core/fips\"]\n\n[dependencies]\nforklaunch-core = { path = \"x\" }\n"
+        );
+        assert!(
+            read_to_string(r.join("src/routes/Cargo.toml"))
+                .unwrap()
+                .contains("[features]\ndefault = []\nfips = [\"forklaunch-axum/fips\"]\n")
+        );
+        assert!(
+            read_to_string(r.join("src/own/Cargo.toml"))
+                .unwrap()
+                .contains("fips = [\"mine\"]")
+        );
+        assert!(
+            !read_to_string(r.join("src/plain/Cargo.toml"))
+                .unwrap()
+                .contains("fips")
+        );
+        // Idempotent.
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+    }
+
+    /// A crate with forklaunch-axum forwards `fips` through it, never through
+    /// forklaunch-core, which a build script also depends on (on macOS the
+    /// FIPS library is shared and the build script's proc macros cannot load
+    /// against it). The forward earlier releases generated moves to axum; a
+    /// user's own `fips` stays.
+    #[test]
+    fn sync_forwards_fips_through_axum_and_moves_the_legacy_forward() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        write(
+            r.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"src/new\", \"src/old\", \"src/own\", \"src/lib\"]\n",
+        )
+        .unwrap();
+        let deps = "[dependencies]\nforklaunch-axum = { path = \"x\" }\nforklaunch-core = { path = \"y\" }\n\n[build-dependencies]\nforklaunch-core = { path = \"y\", features = [\"build\"] }\n";
+        for (dir, features) in [
+            ("new", ""),
+            (
+                "old",
+                "[features]\n# FIPS\nfips = [\"forklaunch-core/fips\"]\n\n",
+            ),
+            (
+                "own",
+                "[features]\nfips = [\"forklaunch-core/fips\", \"mine\"]\n\n",
+            ),
+        ] {
+            create_dir_all(r.join("src").join(dir)).unwrap();
+            write(
+                r.join("src").join(dir).join("Cargo.toml"),
+                format!("[package]\nname = \"{dir}\"\n\n{features}{deps}"),
+            )
+            .unwrap();
+        }
+        // forklaunch-core only, no build script: core is the only forward.
+        create_dir_all(r.join("src/lib")).unwrap();
+        let lib = "[package]\nname = \"lib\"\n\n[features]\nfips = [\"forklaunch-core/fips\"]\n\n[dependencies]\nforklaunch-core = { path = \"y\" }\n";
+        write(r.join("src/lib/Cargo.toml"), lib).unwrap();
+        assert_eq!(
+            ensure_fips_features(r).unwrap(),
+            vec!["src/new".to_owned(), "src/old".to_owned()]
+        );
+        let read = |dir: &str| read_to_string(r.join("src").join(dir).join("Cargo.toml")).unwrap();
+        for dir in ["new", "old"] {
+            let manifest: toml::Value = toml::from_str(&read(dir)).unwrap();
+            assert_eq!(
+                manifest["features"]["fips"].as_array().unwrap(),
+                &vec![toml::Value::from("forklaunch-axum/fips")],
+                "{dir}"
+            );
+        }
+        assert!(read("old").contains("# FIPS\nfips = [\"forklaunch-axum/fips\"]"));
+        assert!(read("own").contains("fips = [\"forklaunch-core/fips\", \"mine\"]"));
+        assert_eq!(read("lib"), lib);
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        // Generated crates forward through forklaunch-axum.
+        for kind in ["project", "billing", "cac", "ecommerce", "iam"] {
+            let template = crate::core::rendered_template::TEMPLATES_DIR
+                .get_file(format!("rust/{kind}/Cargo.toml.template"))
+                .unwrap()
+                .contents_utf8()
+                .unwrap();
+            assert!(
+                template.contains("fips = [\"forklaunch-axum/fips\"]"),
+                "{kind}"
+            );
+            assert!(
+                !template.contains("fips = [\"forklaunch-core/fips\""),
+                "{kind}"
+            );
+        }
+    }
+
+    /// Generated contracts, SDK and event crates are regenerated from their
+    /// own templates, which carry no `fips`; sync leaves them as rendered.
+    #[test]
+    fn sync_leaves_generated_artifact_crates_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let members = [
+            "src/jobs/.forklaunch/contracts",
+            "src/jobs/sdk/rust",
+            "src/jobs/events/rust",
+            "src/consumer",
+        ];
+        write(
+            r.join("Cargo.toml"),
+            format!("[workspace]\nmembers = {members:?}\n"),
+        )
+        .unwrap();
+        let body =
+            "[package]\nname = \"x\"\n\n[dependencies]\nforklaunch-core = { path = \"x\" }\n";
+        for member in members {
+            create_dir_all(r.join(member)).unwrap();
+            write(r.join(member).join("Cargo.toml"), body).unwrap();
+        }
+        write(
+            r.join("src/consumer/.forklaunch-sdk-consumer"),
+            "forklaunch.sdk.consumer.v2\n",
+        )
+        .unwrap();
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        for member in members {
+            assert_eq!(
+                read_to_string(r.join(member).join("Cargo.toml")).unwrap(),
+                body
+            );
+        }
+    }
+
+    /// An application on a published framework before `fips` gets no
+    /// forward Cargo would reject.
+    #[test]
+    fn sync_adds_no_fips_feature_before_the_framework_has_it() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        create_dir_all(r.join(".forklaunch")).unwrap();
+        write(
+            r.join(".forklaunch/manifest.toml"),
+            "[framework]\nversion = \"0.5.1\"\nblueprint_version = \"0.5.1\"\n",
+        )
+        .unwrap();
+        write(
+            r.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"src/api\"]\n",
+        )
+        .unwrap();
+        create_dir_all(r.join("src/api")).unwrap();
+        write(
+            r.join("src/api/Cargo.toml"),
+            "[package]\nname = \"api\"\n\n[dependencies]\nforklaunch-core = { version = \"=0.5.1\" }\n",
+        )
+        .unwrap();
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        write(
+            r.join(".forklaunch/manifest.toml"),
+            "[framework]\nversion = \"0.5.2\"\nblueprint_version = \"0.5.2\"\n",
+        )
+        .unwrap();
+        // 0.5.2 was published without the feature.
+        assert!(ensure_fips_features(r).unwrap().is_empty());
+        write(
+            r.join(".forklaunch/manifest.toml"),
+            "[framework]\nversion = \"0.5.3\"\nblueprint_version = \"0.5.3\"\n",
+        )
+        .unwrap();
+        assert_eq!(ensure_fips_features(r).unwrap(), vec!["src/api".to_owned()]);
     }
 
     #[test]

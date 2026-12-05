@@ -1,8 +1,7 @@
 //! Raw-body Stripe signature verification with the SDK's 300-second replay tolerance.
+use crate::crypto::HmacSha256;
 use crate::domain::BlueprintError;
 use crate::domain::BlueprintResult;
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -65,9 +64,7 @@ impl StripeWebhookVerifier {
         if now.saturating_sub(timestamp) > 300 {
             return false;
         }
-        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes()) else {
-            return false;
-        };
+        let mut mac = HmacSha256::new(self.secret.as_bytes());
         mac.update(timestamp.to_string().as_bytes());
         mac.update(b".");
         mac.update(raw_body);
@@ -75,7 +72,7 @@ impl StripeWebhookVerifier {
             let Some(bytes) = decode_signature(signature) else {
                 return false;
             };
-            mac.clone().verify_slice(&bytes).is_ok()
+            mac.clone().verify(&bytes)
         })
     }
 }

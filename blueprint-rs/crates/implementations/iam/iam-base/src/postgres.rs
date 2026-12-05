@@ -7,7 +7,8 @@ mod async_service;
 mod directory_identities;
 mod provider_identities;
 
-use super::credentials::{hash_password, verify_password};
+use super::credentials::{hash_password, needs_rehash, verify_password};
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_core::domain::Page;
@@ -16,7 +17,6 @@ use forklaunch_core::persistence::{TenantContext, begin_tenant_transaction};
 use forklaunch_iam_interface::{
     Credentials, Organization, Permission, Role, Session, User, invalid_credentials,
 };
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction, types::Json};
 use std::sync::Arc;
 
@@ -418,13 +418,29 @@ impl PostgresIamService {
             .transpose()
             .map_err(storage_error)?
             .unwrap_or_else(|| (*self.dummy_hash).clone());
-        let valid =
-            tokio::task::spawn_blocking(move || verify_password(&credentials.password, &hash))
-                .await
-                .map_err(storage_error)?;
+        // A FIPS build replaces a verified Argon2 hash with PBKDF2 (see
+        // credentials::needs_rehash); a non-FIPS build never rehashes.
+        let (valid, rehashed) = tokio::task::spawn_blocking(move || {
+            let valid = verify_password(&credentials.password, &hash);
+            let rehashed = (valid && needs_rehash(&hash))
+                .then(|| hash_password(&credentials.password))
+                .transpose();
+            (valid, rehashed)
+        })
+        .await
+        .map_err(storage_error)?;
         let user = user
             .filter(|user| !user.disabled && valid)
             .ok_or_else(invalid_credentials)?;
+        if let Some(rehashed) = rehashed? {
+            sqlx::query("UPDATE fl_iam_users SET password_hash=$3 WHERE tenant_id=$1 AND id=$2")
+                .bind(self.tenant.id())
+                .bind(&user.id)
+                .bind(rehashed)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+        }
         let (token, expiry) = self.persist_session(&mut tx, &user).await?;
         tx.commit().await.map_err(storage_error)?;
         Ok(Session {

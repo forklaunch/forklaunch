@@ -19,8 +19,10 @@ typescript-routing = ["adapter", "forklaunch-common/zod-regex"]
 zod-regex = ["dep:forklaunch-validator", "forklaunch-validator/zod-regex", "forklaunch-core/zod-regex", "forklaunch-ws?/zod-regex"]
 zod-checks = ["forklaunch-core/zod-checks", "forklaunch-ws?/zod-checks"]
 default = ["adapter"]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 zod-uri = ["dep:forklaunch-validator", "forklaunch-validator/zod-uri", "forklaunch-core/zod-uri", "forklaunch-ws?/zod-uri"]
-cookie-session = ["adapter", "dep:tower-sessions", "dep:subtle", "dep:rand", "dep:url"]
+cookie-session = ["adapter", "dep:tower-sessions", "dep:subtle", "forklaunch-core/crypto", "dep:url"]
 multipart = ["adapter", "axum/multipart", "dep:forklaunch-validator"]
 sse = ["adapter", "dep:futures-util", "dep:forklaunch-validator"]
 websocket = ["adapter", "axum/ws", "dep:forklaunch-ws", "dep:futures-util"]
@@ -33,7 +35,6 @@ serde_urlencoded = { version = "0.7", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 tower-sessions = { version = "0.15", optional = true }
 subtle = { version = "2", optional = true }
-rand = { version = "0.10", optional = true }
 url = { version = "2", optional = true }
 forklaunch-validator = { version = "0.5.2", path = "../validator", optional = true }
 forklaunch-ws = { version = "0.5.2", path = "../ws", features = ["transport"], optional = true }
