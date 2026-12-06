@@ -15,9 +15,18 @@ rmcp-server = ["mcp", "schema-validation", "dep:rmcp", "dep:axum", "dep:tokio", 
 validator = ["http", "dep:forklaunch-validator"]
 openapi = ["json-schema", "typescript"]
 default = []
+# SHA-256, HMAC, HKDF, AES-256-GCM, PBKDF2 and random bytes over AWS-LC
+# (crate::crypto). Every runtime cryptographic operation goes through it.
+crypto = ["dep:aws-lc-rs"]
+# FIPS 140-3: crate::crypto, every TLS connection (rustls, through sqlx, reqwest
+# and redis) and JWT signing use the validated AWS-LC module (aws-lc-fips-sys,
+# which needs Go, CMake and a C compiler to build). Enable it in the
+# application with `cargo build --features fips`; the server refuses to start
+# when the module is not in FIPS mode.
+fips = ["crypto", "aws-lc-rs/fips", "dep:rustls", "rustls/fips", "jsonwebtoken?/aws_lc_rs"]
 schema-validation = ["json-schema", "dep:jsonschema", "dep:regex"]
 http = ["schema-validation", "dep:serde", "dep:serde_json", "dep:multer", "dep:mime", "dep:encoding_rs", "dep:percent-encoding", "dep:flate2", "dep:brotli", "dep:futures-util"]
-auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "dep:aws-lc-rs", "dep:hmac", "dep:sha2", "dep:subtle", "dep:chrono", "dep:base64"]
+auth = ["http", "forklaunch-common/javascript-date", "dep:jsonwebtoken", "crypto", "dep:subtle", "dep:chrono", "dep:base64"]
 session-client = ["auth", "dep:reqwest", "dep:zeroize"]
 remote-jwks = ["auth", "dep:reqwest", "dep:tokio"]
 oidc = ["auth", "dep:oauth2", "dep:openidconnect", "dep:reqwest"]
@@ -29,7 +38,7 @@ postgres = ["dep:sqlx", "dep:tokio", "dep:url"]
 # Same as `postgres`; kept for applications that selected SQLx 0.9 by name.
 postgres09 = ["postgres"]
 compliance-artifact = ["dep:serde_json"]
-encryption = ["compliance-artifact", "dep:uuid", "dep:aes-gcm", "dep:hkdf", "dep:hmac", "dep:sha2", "dep:base64", "dep:getrandom", "dep:zeroize", "dep:serde", "dep:serde_json"]
+encryption = ["compliance-artifact", "dep:uuid", "crypto", "dep:base64", "dep:zeroize", "dep:serde", "dep:serde_json"]
 json-schema = ["dep:serde_json", "dep:serde", "dep:percent-encoding"]
 retention-calendar = ["dep:chrono"]
 mappers = ["typed-schema", "schema-validation"]
@@ -47,14 +56,14 @@ typescript-source = ["build", "dep:oxc_allocator", "dep:oxc_parser", "dep:oxc_as
 # them to TypeScript implementations.
 domain = ["dep:serde", "serde/derive", "dep:schemars", "dep:serde_json"]
 provider-http = ["http", "domain", "dep:reqwest", "dep:url"]
-stripe-webhook = ["domain", "dep:hmac", "dep:sha2", "dep:zeroize"]
+stripe-webhook = ["domain", "crypto", "dep:zeroize"]
 instance-gateway = ["provider-http", "auth", "dep:chrono", "chrono/clock", "dep:uuid", "dep:zeroize"]
 # Agent route shapes and contracts, host-compilable for contract crates.
 agent-contract = ["typed-schema", "dep:serde", "serde/derive", "dep:serde_json"]
 # Streamable HTTP MCP client (no stdio).
 mcp-client = ["mcp", "dep:reqwest", "dep:serde", "serde/derive", "dep:tokio", "tokio/time", "dep:url"]
 # Agents: tool registry, approvals, run loop over the managed model gateway.
-agent = ["agent-contract", "mcp-client", "instance-gateway", "dep:aes-gcm", "dep:sha2", "dep:base64", "dep:getrandom", "dep:tokio", "tokio/time", "tokio/sync", "tokio/macros", "dep:futures-util", "dep:url", "dep:percent-encoding"]
+agent = ["agent-contract", "mcp-client", "instance-gateway", "crypto", "dep:base64", "dep:tokio", "tokio/time", "tokio/sync", "tokio/macros", "dep:futures-util", "dep:url", "dep:percent-encoding"]
 
 [dependencies]
 syn = { version = "3", features = ["full", "visit-mut"], optional = true }
@@ -84,12 +93,13 @@ tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"], optional = true }
 url = { version = "2", optional = true }
 
-aes-gcm = { version = "0.11", optional = true }
-hkdf = { version = "0.13", optional = true }
-hmac = { version = "0.13", optional = true }
+# AWS-LC: crate::crypto, and ML-DSA (FIPS 204) JWS signing/verification
+# (jsonwebtoken has no ML-DSA algorithm).
+aws-lc-rs = { version = "1.19", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
+# Build-time artifact hashing (build/provenance.rs) only.
 sha2 = { version = "0.11", optional = true }
 base64 = { version = "0.23", optional = true }
-getrandom = { version = "0.4", optional = true }
 zeroize = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 # Generated artifacts (contracts, bindings, event packages) keep one key order
@@ -105,8 +115,6 @@ flate2 = { version = "1", optional = true }
 brotli = { version = "9", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
-# ML-DSA (FIPS 204) JWS signing/verification; jsonwebtoken has no ML-DSA algorithm.
-aws-lc-rs = { version = "1.19", optional = true }
 subtle = { version = "2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query"], optional = true }

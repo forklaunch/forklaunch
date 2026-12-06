@@ -301,7 +301,9 @@ pub(super) fn plan(root: &Path) -> Result<(String, Vec<String>, Vec<String>)> {
             serde_json::to_string(&vec![input.clone(), format!("/app/{input}")])?
         ));
     }
-    docker.push_str("ENV SQLX_OFFLINE=true\nARG CARGO_BUILD_JOBS=2\nRUN cargo build --locked --release --workspace --bins");
+    // FORKLAUNCH_FIPS=1 (set by the platform for FIPS environments) builds on
+    // the FIPS 140-3 validated module; see forklaunch-core's `fips` feature.
+    docker.push_str("ENV SQLX_OFFLINE=true\nARG CARGO_BUILD_JOBS=2\nARG FORKLAUNCH_FIPS\nRUN cargo build --locked --release --workspace --bins ${FORKLAUNCH_FIPS:+--features fips}");
     docker.push('\n');
     docker.push_str(&crate::core::runtime_image::rust_runtime_stage());
     // Deployed PostgreSQL URLs verify the server against the AWS RDS CA bundle.

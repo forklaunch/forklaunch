@@ -196,7 +196,7 @@ pub(super) fn seal(
 fn project(policy: DisclosurePolicy, plaintext: &[u8]) -> FrameworkResult<String> {
     if policy == DisclosurePolicy::RandomToken {
         let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|_| unavailable())?;
+        crate::crypto::random_fill(&mut random).map_err(|_| unavailable())?;
         return Ok(format!("tok_{}", URL_SAFE_NO_PAD.encode(random)));
     }
     let value = std::str::from_utf8(plaintext).map_err(|_| unavailable())?;

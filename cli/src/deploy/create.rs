@@ -257,18 +257,25 @@ fn print_refusal<W: Write>(
     }
     // The platform's own remediation names the redeploy; these lines stand in
     // for it on a platform that sends none.
-    if blocked.remediation.is_none() && requested_compute != Some("always-on") {
-        let hint = match blocked.refusal_code() {
-            Some(MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL) => Some(
-                "A compliance-scoped application cannot scale to zero on a shared pool. Run it again with --compute always-on, or with --cluster-type dedicated to keep scale to zero.",
-            ),
-            Some(MICROVM_NOT_ENABLED) => Some(
-                "Scale to zero is not enabled on this platform yet. Run it again with --compute always-on.",
-            ),
-            _ if blocked.is_compute_refusal() => Some(
-                "Scale to zero is not available for this deploy. Run it again with --compute always-on.",
-            ),
-            _ => None,
+    if blocked.remediation.is_none() {
+        let hint = if blocked.is_compute_refusal() {
+            match blocked.refusal_code() {
+                _ if requested_compute == Some("always-on") => None,
+                Some(
+                    code
+                    @ (MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL | MICROVM_NOT_ENABLED),
+                ) => refusal_next_step(code),
+                _ => Some(
+                    "Scale to zero is not available for this deploy. Run it again with --compute always-on.",
+                ),
+            }
+        } else {
+            // A refusal that reaches here with MISSING_CONFIGURATION had
+            // nothing left to fill in; its own lines below explain that.
+            blocked
+                .sent_code()
+                .filter(|code| *code != MISSING_CONFIGURATION)
+                .and_then(refusal_next_step)
         };
         if let Some(hint) = hint {
             writeln!(out)?;
@@ -289,6 +296,40 @@ fn print_refusal<W: Write>(
         )?;
     }
     Ok(reason)
+}
+
+/// Variables with a value in `config pull` output (comments and `KEY=` lines
+/// do not count).
+fn count_valued_lines(pulled: &str) -> usize {
+    pulled
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .filter(|(_, value)| !value.trim().trim_matches('"').trim_matches('\'').is_empty())
+        .count()
+}
+
+/// The warning for a deploy to a region with no configuration when the
+/// environment has some in another region: the region with the most, and the
+/// copy command. `None` when no other region has any.
+fn config_elsewhere_hint(
+    environment: &str,
+    region: &str,
+    elsewhere: &[(String, usize)],
+) -> Option<String> {
+    let (source, count) = elsewhere
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .max_by_key(|(_, count)| *count)?;
+    Some(format!(
+        "{} has no configuration in {} yet, but has {} variable(s) in {}. To copy them (every scope, AWS_REGION rewritten, secrets included), run first:\n  {}",
+        environment,
+        region,
+        count,
+        source,
+        crate::config::copy::copy_command(environment, source, region)
+    ))
 }
 
 /// NODE_ENV when nobody is there to choose it. Production is the safe side:
@@ -571,6 +612,182 @@ fn rejected_cluster_choice(code: Option<&str>, message: &str) -> bool {
         Some("CLUSTER_SELECTION_REQUIRED") => false,
         _ => message.starts_with("cluster_unavailable"),
     }
+}
+
+/// What a 428 from the deploy route asks of the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacementRefusal {
+    /// `DEDICATED_INFRASTRUCTURE_ACK_REQUIRED`: a yes to building dedicated
+    /// infrastructure (`--acknowledge-dedicated`).
+    AcknowledgeDedicated,
+    /// `CLUSTER_SELECTION_REQUIRED`: a first choice (`--cluster-type`).
+    ChooseFirst,
+    /// A chosen placement was refused: pick another.
+    RejectedChoice,
+    /// A code this CLI does not know: shown as the platform sent it.
+    Other,
+}
+
+fn classify_placement_refusal(code: Option<&str>, message: &str) -> PlacementRefusal {
+    match code {
+        Some(DEDICATED_ACK_REQUIRED) => PlacementRefusal::AcknowledgeDedicated,
+        Some("CLUSTER_SELECTION_REQUIRED") => PlacementRefusal::ChooseFirst,
+        Some(c) if rejected_cluster_choice(Some(c), message) => PlacementRefusal::RejectedChoice,
+        Some(_) => PlacementRefusal::Other,
+        // A platform from before codes: its message prefix decides.
+        None if rejected_cluster_choice(None, message) => PlacementRefusal::RejectedChoice,
+        None => PlacementRefusal::ChooseFirst,
+    }
+}
+
+/// What a script does about each refusal code the platform sends
+/// (`DeployRefusalCode` in forklaunch-platform
+/// `deploy-refusal-codes.constants.ts`). Every code there has an entry, so a
+/// refusal never ends without naming the flag or the change that answers it.
+fn refusal_next_step(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "UNKNOWN_COMPUTE" => "Pass --compute auto, scale-to-zero or always-on.",
+        MICROVM_NOT_ENABLED => {
+            "Scale to zero is not enabled on this platform yet. Run it again with --compute always-on."
+        }
+        MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL => {
+            "A compliance-scoped application cannot scale to zero on a shared pool. Run it again with --compute always-on, or with --cluster-type dedicated to keep scale to zero."
+        }
+        "MICROVM_NOT_ALLOWED_FOR_FEDRAMP" => {
+            "A FedRAMP-scoped application cannot scale to zero. Run it again with --compute always-on."
+        }
+        MISSING_CONFIGURATION => {
+            "Set each variable listed with `forklaunch config set KEY=VALUE -e <environment> -r <region> [-s <component>]`, then run deploy create again."
+        }
+        "REGION_NOT_DEPLOYABLE" => {
+            "Pass --region with a single AWS region (for example us-east-1), not an area or *."
+        }
+        "UNKNOWN_REGION" => "Pass --region with an AWS region name, for example us-east-1.",
+        "PLATFORM_REGION_REFUSED" => {
+            "The platform's own application is not deployed to this region. Pass another --region."
+        }
+        "DATA_RESIDENCY_VIOLATION" => {
+            "The environment's data residency policy does not allow this region. Pass a --region the policy allows, or change the policy first."
+        }
+        "NO_RELEASE_TO_DEPLOY" => {
+            "Create a release first with `forklaunch release create --version <version>`."
+        }
+        "CLUSTER_SELECTION_REQUIRED" => {
+            "Pass --cluster-type platform-shared, org-shared or dedicated."
+        }
+        "CLUSTER_UNAVAILABLE" | "UNKNOWN_CLUSTER_TYPE" => {
+            "Pass a --cluster-type the platform lists as available here."
+        }
+        "PLATFORM_SHARED_POOL_UNAVAILABLE" => {
+            "Pass --cluster-type org-shared, or --cluster-type dedicated --acknowledge-dedicated, or deploy to a region where the platform pool runs."
+        }
+        DEDICATED_ACK_REQUIRED => {
+            "Pass --acknowledge-dedicated (or --yes) to accept building dedicated infrastructure."
+        }
+        _ => return None,
+    })
+}
+
+/// The platform's placement message without the legacy `code:` prefix that
+/// repeats the code.
+fn placement_message(refusal: &ClusterSelectionRequired) -> String {
+    let message = refusal.message.trim();
+    let message = message
+        .strip_prefix("cluster_unavailable:")
+        .or_else(|| message.strip_prefix("cluster_selection_required:"))
+        .unwrap_or(message)
+        .trim();
+    let message = refusal
+        .code
+        .as_deref()
+        .and_then(|code| message.strip_prefix(code))
+        .and_then(|rest| rest.strip_prefix(':'))
+        .map(str::trim)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(message);
+    if message.is_empty() {
+        "the platform refused the deployment without saying why".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
+/// A 428 with a code this CLI has no handling for: the platform's message,
+/// code and remediation, as sent. Returns the exit reason.
+fn print_placement_refusal<W: Write>(
+    out: &mut W,
+    refusal: &ClusterSelectionRequired,
+) -> Result<String> {
+    let message = placement_message(refusal);
+    writeln!(out, "Deployment refused by the platform:")?;
+    writeln!(out, "  {}", message)?;
+    if let Some(code) = refusal.code.as_deref() {
+        writeln!(out, "  Code: {}", code)?;
+    }
+    let next = refusal
+        .remediation
+        .as_deref()
+        .or_else(|| refusal.code.as_deref().and_then(refusal_next_step));
+    if let Some(next) = next {
+        writeln!(out)?;
+        writeln!(out, "  {}", next)?;
+    }
+    Ok(format!(
+        "{}{}",
+        message,
+        code_suffix(refusal.code.as_deref())
+    ))
+}
+
+/// The exit message for a dedicated first deploy nobody acknowledged, with no
+/// terminal to ask on.
+fn dedicated_ack_required(
+    refusal: &ClusterSelectionRequired,
+    environment: &str,
+    region: &str,
+) -> String {
+    format!(
+        "This first deploy to {} ({}) builds dedicated infrastructure and needs an acknowledgement: {} Re-run with --acknowledge-dedicated (or --yes) to accept it.{}",
+        environment,
+        region,
+        placement_message(refusal),
+        code_suffix(refusal.code.as_deref())
+    )
+}
+
+/// The exit message when `--cluster-type` WAS passed and the platform still
+/// refused the placement, with no terminal to pick another on. The old
+/// message told the caller to pass the flag they had just passed.
+fn cluster_choice_refused(
+    requested: &str,
+    refusal: &ClusterSelectionRequired,
+    available: &[&str],
+    environment: &str,
+    region: &str,
+) -> String {
+    let mut message = format!(
+        "The platform refused --cluster-type {} for {} ({}): {}{}",
+        requested,
+        environment,
+        region,
+        placement_message(refusal),
+        code_suffix(refusal.code.as_deref())
+    );
+    let others: Vec<&str> = available
+        .iter()
+        .copied()
+        .filter(|t| *t != requested)
+        .collect();
+    if !others.is_empty() {
+        message.push_str(&format!(
+            ". Available here: --cluster-type <{}>",
+            others.join("|")
+        ));
+    }
+    if let Some(remediation) = refusal.remediation.as_deref() {
+        message.push_str(&format!(". {}", remediation.trim()));
+    }
+    message
 }
 
 /// ` [CODE]` for an exit message, empty without a code.
@@ -1142,6 +1359,12 @@ impl CliCommand for CreateCommand {
                     .help("Accept building dedicated infrastructure (its own cluster, load balancer and monitoring) if this first deploy needs it, without asking. Needed without a terminal"),
             )
             .arg(
+                Arg::new("acknowledge-dedicated")
+                    .long("acknowledge-dedicated")
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Accept up front that this first deploy builds dedicated infrastructure (its own cluster, load balancer and monitoring). Use with --cluster-type dedicated to run without a terminal; the platform stores the acknowledgement for this environment and region")
+            )
+            .arg(
                 Arg::new("force")
                     .long("force")
                     .action(clap::ArgAction::SetTrue)
@@ -1279,6 +1502,38 @@ impl CliCommand for CreateCommand {
                 .unwrap_or_default();
         let existing_node_env = existing_config.get("NODE_ENV").cloned();
 
+        // A region new to this environment starts with no configuration. When
+        // another region of the environment has some, say so and name the
+        // command that copies it, before the deploy gate refuses one variable
+        // at a time.
+        if existing_config.is_empty() && !auth_mode.is_hmac() {
+            let elsewhere: Vec<(String, usize)> = target
+                .environment_regions
+                .iter()
+                .filter(|r| r.as_str() != region.as_str())
+                .map(|other| {
+                    let url = format!(
+                        "{}/config/pull?applicationId={}&region={}&environment={}",
+                        get_platform_management_api_url(),
+                        application_id,
+                        other,
+                        environment
+                    );
+                    let count = http_client::get_with_auth(&auth_mode, &url)
+                        .ok()
+                        .filter(|r| r.status().is_success())
+                        .and_then(|r| r.text().ok())
+                        .map(|text| count_valued_lines(&text))
+                        .unwrap_or(0);
+                    (other.clone(), count)
+                })
+                .collect();
+            if let Some(hint) = config_elsewhere_hint(&environment, region, &elsewhere) {
+                log_warn!(stdout, "{}", hint);
+                writeln!(stdout)?;
+            }
+        }
+
         let node_env = match node_env_choice(
             matches.get_one::<String>("node-env").map(String::as_str),
             existing_node_env.is_some(),
@@ -1363,9 +1618,15 @@ impl CliCommand for CreateCommand {
             cluster_type: matches.get_one::<String>("cluster-type").cloned(),
             compute: matches.get_one::<String>("compute").cloned(),
             force_single_app_deploy: if force { Some(true) } else { None },
-            acknowledge_dedicated: None,
+            // Sent up front when asked for, so a script's single command gets
+            // past the dedicated gate without a 428 round trip.
+            acknowledge_dedicated: if matches.get_flag("acknowledge-dedicated") {
+                Some(true)
+            } else {
+                None
+            },
         };
-        let assume_yes = matches.get_flag("yes");
+        let assume_yes = matches.get_flag("yes") || matches.get_flag("acknowledge-dedicated");
 
         if dry_run {
             log_header!(
@@ -1768,8 +2029,19 @@ impl CliCommand for CreateCommand {
                             .unwrap_or_default()
                     );
                 }
+                let refusal_kind = classify_placement_refusal(
+                    selection_required.code.as_deref(),
+                    &selection_required.message,
+                );
+                // A code this CLI does not know: say exactly what the platform
+                // said. Showing the first-deploy menu for it hid the real reason.
+                if refusal_kind == PlacementRefusal::Other {
+                    writeln!(stdout)?;
+                    let reason = print_placement_refusal(&mut stdout, &selection_required)?;
+                    bail!("Deployment refused: {}", reason);
+                }
                 // Dedicated infrastructure needs a yes before it is built.
-                if selection_required.code.as_deref() == Some(DEDICATED_ACK_REQUIRED) {
+                if refusal_kind == PlacementRefusal::AcknowledgeDedicated {
                     if request_body.acknowledge_dedicated == Some(true) {
                         bail!(
                             "The platform still asks to acknowledge dedicated infrastructure: {}",
@@ -1804,12 +2076,8 @@ impl CliCommand for CreateCommand {
                             .interact()?
                     } else {
                         bail!(
-                            "{} Re-run with --yes to accept.{}",
-                            selection_required
-                                .remediation
-                                .as_deref()
-                                .unwrap_or(&selection_required.message),
-                            code_suffix(selection_required.code.as_deref())
+                            "{}",
+                            dedicated_ack_required(&selection_required, &environment, region)
                         );
                     };
                     if !accepted {
@@ -1822,10 +2090,10 @@ impl CliCommand for CreateCommand {
                     continue;
                 }
 
-                let rejected_choice = rejected_cluster_choice(
-                    selection_required.code.as_deref(),
-                    &selection_required.message,
-                );
+                // A cluster type that was passed and still drew a 428 was
+                // refused, whatever the code: never call that a first choice.
+                let rejected_choice = refusal_kind == PlacementRefusal::RejectedChoice
+                    || request_body.cluster_type.is_some();
 
                 writeln!(stdout)?;
                 if rejected_choice {
@@ -1835,14 +2103,10 @@ impl CliCommand for CreateCommand {
                         "That cluster isn't available for this app"
                     );
                     writeln!(stdout)?;
-                    writeln!(
-                        stdout,
-                        "  {}",
-                        selection_required
-                            .message
-                            .trim_start_matches("cluster_unavailable:")
-                            .trim()
-                    )?;
+                    writeln!(stdout, "  {}", placement_message(&selection_required))?;
+                    if let Some(code) = selection_required.code.as_deref() {
+                        writeln!(stdout, "  Code: {}", code)?;
+                    }
                     writeln!(stdout)?;
                     writeln!(
                         stdout,
@@ -1898,16 +2162,25 @@ impl CliCommand for CreateCommand {
                 if !stdin_is_terminal() {
                     // No safe default: the choice decides who shares the hosts
                     // and what the app costs, so it must be stated.
-                    bail!(
-                        "{}",
-                        cluster_flag_required(
-                            &available
-                                .iter()
-                                .map(|o| o.cluster_type.as_str())
-                                .collect::<Vec<_>>(),
-                            request_body.compute.is_some()
-                        )
-                    );
+                    let available_types: Vec<&str> =
+                        available.iter().map(|o| o.cluster_type.as_str()).collect();
+                    match request_body.cluster_type.as_deref() {
+                        Some(requested) => bail!(
+                            "{}",
+                            cluster_choice_refused(
+                                requested,
+                                &selection_required,
+                                &available_types,
+                                &environment,
+                                region
+                            )
+                        ),
+                        None => bail!(
+                            "{}{}",
+                            cluster_flag_required(&available_types, request_body.compute.is_some()),
+                            code_suffix(selection_required.code.as_deref())
+                        ),
+                    }
                 }
 
                 let items: Vec<String> = available
@@ -2482,6 +2755,37 @@ mod cluster_option_tests {
             "cluster_selection_required: this is the first deployment of this application";
         assert!(rejected.starts_with("cluster_unavailable"));
         assert!(!first_deploy.starts_with("cluster_unavailable"));
+    }
+}
+
+#[cfg(test)]
+mod config_elsewhere_tests {
+    use super::*;
+
+    #[test]
+    fn only_valued_lines_count() {
+        let pulled = "# application\nAWS_REGION=us-east-1\nEMPTY=\nQUOTED=\"\"\nSECRET=********\n# records (svc-1)\nLIMIT=50\n";
+        assert_eq!(count_valued_lines(pulled), 3);
+    }
+
+    /// 2026-12-05: moving staging to a new region, the deploy gate refused
+    /// variable by variable; nothing said the old region had them all.
+    #[test]
+    fn the_hint_names_the_richest_region_and_the_copy_command() {
+        let hint = config_elsewhere_hint(
+            "staging",
+            "us-west-2",
+            &[("us-east-1".into(), 12), ("eu-west-1".into(), 3)],
+        )
+        .unwrap();
+        assert!(hint.starts_with("staging has no configuration in us-west-2 yet, but has 12 variable(s) in us-east-1."), "{hint}");
+        assert!(hint.contains("forklaunch config copy -e staging --from-region us-east-1 --to-region us-west-2"), "{hint}");
+    }
+
+    #[test]
+    fn no_hint_when_no_other_region_has_values() {
+        assert!(config_elsewhere_hint("staging", "us-west-2", &[]).is_none());
+        assert!(config_elsewhere_hint("staging", "us-west-2", &[("us-east-1".into(), 0)]).is_none());
     }
 }
 
@@ -3110,6 +3414,181 @@ mod refusal_code_tests {
             ])
             .unwrap();
         assert!(matches.get_flag("yes"));
+    }
+
+    /// The platform's `DeployRefusalCode` list (forklaunch-platform
+    /// deploy-refusal-codes.constants.ts) as of 2026-12-05. Each one must
+    /// name what to pass or change, so no refusal ends at a menu a script
+    /// cannot answer.
+    const PLATFORM_REFUSAL_CODES: [&str; 15] = [
+        "UNKNOWN_COMPUTE",
+        "MICROVM_NOT_ENABLED",
+        "MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL",
+        "MICROVM_NOT_ALLOWED_FOR_FEDRAMP",
+        "MISSING_CONFIGURATION",
+        "REGION_NOT_DEPLOYABLE",
+        "UNKNOWN_REGION",
+        "PLATFORM_REGION_REFUSED",
+        "DATA_RESIDENCY_VIOLATION",
+        "NO_RELEASE_TO_DEPLOY",
+        "CLUSTER_SELECTION_REQUIRED",
+        "CLUSTER_UNAVAILABLE",
+        "UNKNOWN_CLUSTER_TYPE",
+        "PLATFORM_SHARED_POOL_UNAVAILABLE",
+        "DEDICATED_INFRASTRUCTURE_ACK_REQUIRED",
+    ];
+
+    #[test]
+    fn every_platform_refusal_code_names_a_next_step() {
+        for code in PLATFORM_REFUSAL_CODES {
+            assert!(refusal_next_step(code).is_some(), "{code} has no next step");
+        }
+        assert!(refusal_next_step("SOMETHING_NEW").is_none());
+    }
+
+    #[test]
+    fn each_placement_code_is_classified() {
+        use PlacementRefusal::*;
+        let classify = |code: &str| classify_placement_refusal(Some(code), "m");
+        assert_eq!(
+            classify("DEDICATED_INFRASTRUCTURE_ACK_REQUIRED"),
+            AcknowledgeDedicated
+        );
+        assert_eq!(classify("CLUSTER_SELECTION_REQUIRED"), ChooseFirst);
+        assert_eq!(classify("CLUSTER_UNAVAILABLE"), RejectedChoice);
+        assert_eq!(classify("UNKNOWN_CLUSTER_TYPE"), RejectedChoice);
+        assert_eq!(classify("PLATFORM_SHARED_POOL_UNAVAILABLE"), RejectedChoice);
+        assert_eq!(classify("SOMETHING_NEW"), Other);
+        // Platforms from before codes.
+        assert_eq!(
+            classify_placement_refusal(None, "cluster_unavailable: no capacity"),
+            RejectedChoice
+        );
+        assert_eq!(
+            classify_placement_refusal(None, "cluster_selection_required: first deploy"),
+            ChooseFirst
+        );
+    }
+
+    /// 2026-12-05: a 428 the CLI did not branch on printed the generic
+    /// "First deploy — choose a cluster" menu, and only FORKLAUNCH_DEBUG
+    /// showed the code. An unknown code is now shown as sent.
+    #[test]
+    fn an_unknown_placement_code_is_shown_as_sent() {
+        let refusal: ClusterSelectionRequired = serde_json::from_str(
+            r#"{"code":"PLACEMENT_FROZEN","message":"PLACEMENT_FROZEN: placement changes are frozen for this environment.","remediation":"Ask an admin to unfreeze it.","clusterOptions":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            classify_placement_refusal(refusal.code.as_deref(), &refusal.message),
+            PlacementRefusal::Other
+        );
+        let mut out = Vec::new();
+        let reason = print_placement_refusal(&mut out, &refusal).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("  placement changes are frozen for this environment."),
+            "{out}"
+        );
+        assert!(out.contains("  Code: PLACEMENT_FROZEN"), "{out}");
+        assert!(out.contains("Ask an admin to unfreeze it."), "{out}");
+        assert!(!out.contains("choose a cluster"), "{out}");
+        assert_eq!(
+            reason,
+            "placement changes are frozen for this environment. [PLACEMENT_FROZEN]"
+        );
+    }
+
+    #[test]
+    fn a_known_placement_code_without_remediation_gets_the_table_line() {
+        let refusal: ClusterSelectionRequired = serde_json::from_str(
+            r#"{"code":"DEDICATED_INFRASTRUCTURE_ACK_REQUIRED","message":"m"}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        print_placement_refusal(&mut out, &refusal).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("--acknowledge-dedicated")
+        );
+    }
+
+    #[test]
+    fn the_unattended_dedicated_refusal_names_the_flag_and_code() {
+        let refusal: ClusterSelectionRequired = serde_json::from_str(
+            r#"{"code":"DEDICATED_INFRASTRUCTURE_ACK_REQUIRED","message":"DEDICATED_INFRASTRUCTURE_ACK_REQUIRED: First deploy would build dedicated infrastructure."}"#,
+        )
+        .unwrap();
+        let message = dedicated_ack_required(&refusal, "staging", "us-west-2");
+        assert!(message.contains("--acknowledge-dedicated"), "{message}");
+        assert!(message.contains("staging (us-west-2)"), "{message}");
+        assert!(message.contains("First deploy would build dedicated infrastructure."));
+        assert!(
+            message.ends_with("[DEDICATED_INFRASTRUCTURE_ACK_REQUIRED]"),
+            "{message}"
+        );
+    }
+
+    /// The other half of the 2026-12-05 report: `--cluster-type dedicated`
+    /// was passed, and the exit message said to re-run with --cluster-type.
+    #[test]
+    fn a_refused_cluster_type_is_not_told_to_pass_the_flag_again() {
+        let refusal: ClusterSelectionRequired = serde_json::from_str(
+            r#"{"code":"CLUSTER_UNAVAILABLE","message":"cluster_unavailable: Dedicated clusters are not offered in this region."}"#,
+        )
+        .unwrap();
+        let message = cluster_choice_refused(
+            "dedicated",
+            &refusal,
+            &["platform-shared", "dedicated"],
+            "staging",
+            "us-west-2",
+        );
+        assert!(
+            message.starts_with("The platform refused --cluster-type dedicated for staging (us-west-2): Dedicated clusters are not offered in this region. [CLUSTER_UNAVAILABLE]"),
+            "{message}"
+        );
+        assert!(message.contains("Available here: --cluster-type <platform-shared>"));
+        assert!(!message.contains("needs a cluster choice"), "{message}");
+    }
+
+    #[test]
+    fn acknowledge_dedicated_is_a_flag() {
+        let matches = CreateCommand::new()
+            .command()
+            .version("0.0.0-test")
+            .try_get_matches_from([
+                "create",
+                "--release",
+                "1.0.0",
+                "--environment",
+                "staging",
+                "--region",
+                "us-west-2",
+                "--cluster-type",
+                "dedicated",
+                "--acknowledge-dedicated",
+            ])
+            .unwrap();
+        assert!(matches.get_flag("acknowledge-dedicated"));
+        assert!(!matches.get_flag("yes"));
+    }
+
+    #[test]
+    fn a_coded_region_refusal_names_the_fix() {
+        let blocked: DeploymentBlockedError = serde_json::from_str(
+            r#"{"code":"DATA_RESIDENCY_VIOLATION","message":"eu-west-1 is outside the residency policy.","details":[]}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        print_refusal(&mut out, &blocked, &[], None).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("Code: DATA_RESIDENCY_VIOLATION"), "{out}");
+        assert!(
+            out.contains("data residency policy does not allow"),
+            "{out}"
+        );
     }
 
     #[test]

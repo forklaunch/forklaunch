@@ -103,6 +103,7 @@ impl NativeApplication {
     where
         F: Future<Output = ()> + Send,
     {
+        forklaunch_core::fips::enforce();
         serve_http(
             self.router,
             &self.registry,
