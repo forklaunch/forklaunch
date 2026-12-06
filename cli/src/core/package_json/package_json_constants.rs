@@ -402,6 +402,8 @@ pub(crate) const DOTENV_VERSION: &str = "^18.0.10";
 pub(crate) const JOSE_VERSION: &str = "^6.2.19";
 // sqlite3
 pub(crate) const SQLITE3_VERSION: &str = "^6.0.1";
+// @noble/hashes (iam-better-auth fipsCrypto: legacy scrypt checks in FIPS mode)
+pub(crate) const NOBLE_HASHES_VERSION: &str = "^2.4.0";
 // @anthropic-ai/sdk
 pub(crate) const ANTHROPIC_SDK_VERSION: &str = "^0.128.0";
 // stripe

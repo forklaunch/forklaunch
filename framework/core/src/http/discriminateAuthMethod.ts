@@ -13,7 +13,8 @@ import {
 import {
   jwtAlgorithmsForPublicKey,
   jwtAlgorithmsForSharedSecret,
-  jwtClaimChecks
+  jwtClaimChecks,
+  publicKeyUsable
 } from './jwtAlgorithms';
 import { isBasicAuthMethod } from './guards/isBasicAuthMethod';
 import { isHmacMethod } from './guards/isHmacMethod';
@@ -224,7 +225,9 @@ export async function discriminateAuthMethod<
         // bad signature) instead of a bare "invalid token". The caller's
         // catch maps any throw to the same 403 as an undefined return.
         let lastError: unknown;
-        for (const key of jwks) {
+        // In FIPS mode an Ed25519 key cannot be loaded at all; skip it
+        // rather than fail on it (see publicKeyUsable).
+        for (const key of jwks.filter((jwk) => publicKeyUsable(jwk))) {
           try {
             // Pinned per key to asymmetric algorithms only, so a token
             // cannot pick `none` or an HMAC algorithm keyed on public
