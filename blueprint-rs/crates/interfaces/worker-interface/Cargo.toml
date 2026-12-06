@@ -25,6 +25,8 @@ apalis-core = { version = "=1.0.0", optional = true }
 workspace = true
 
 [features]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 default = []
 native = ["encrypted", "telemetry", "forklaunch-core/otlp", "tokio/macros", "tokio/signal"]
 telemetry = ["encrypted", "dep:opentelemetry"]

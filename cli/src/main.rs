@@ -34,6 +34,7 @@ use payments::PaymentsCommand;
 use release::ReleaseCommand;
 use run::{RunCommand, ShellCommand};
 use score::ScoreCommand;
+use evidence::EvidenceCommand;
 use sms::SmsCommand;
 use sync::SyncCommand;
 use version::VersionCommand;
@@ -64,6 +65,7 @@ mod dlq;
 mod drift;
 mod eject;
 mod environment;
+mod evidence;
 mod gateway;
 mod github;
 mod infra;
@@ -130,6 +132,7 @@ fn main() -> Result<()> {
     let openapi = OpenApiCommand::new();
     let org = OrgCommand::new();
     let payments = PaymentsCommand::new();
+    let evidence = EvidenceCommand::new();
     let sms = SmsCommand::new();
     let gateway = GatewayCommand::new();
     let release = ReleaseCommand::new();
@@ -142,7 +145,7 @@ fn main() -> Result<()> {
     let sync = SyncCommand::new();
     let worker = WorkerCommand::new();
 
-    let matches = command!()
+    let cli = command!()
         .propagate_version(true)
         .arg_required_else_help(true)
         .subcommand_required(true)
@@ -182,6 +185,7 @@ fn main() -> Result<()> {
         .subcommand(openapi.command())
         .subcommand(org.command())
         .subcommand(payments.command())
+        .subcommand(evidence.command())
         .subcommand(sms.command())
         .subcommand(gateway.command())
         .subcommand(release.command())
@@ -199,14 +203,14 @@ fn main() -> Result<()> {
         .subcommand(version.command())
         .subcommand(voice.command())
         .subcommand(sync.command())
-        .subcommand(worker.command())
-        .get_matches();
+        .subcommand(worker.command());
+    let matches = cli.clone().get_matches();
 
     if let Some((cmd, sub_matches)) = matches.subcommand() {
         // Before anything reads a token, and before a pinned binary is
         // re-executed with the account this invocation resolved.
         crate::core::accounts::init_selection(&matches, sub_matches)?;
-        crate::core::version_check::precheck_version(sub_matches, cmd)?;
+        crate::core::version_check::precheck_version_in(Some(&cli), sub_matches, cmd)?;
     }
 
     let result = match matches.subcommand() {
@@ -236,6 +240,7 @@ fn main() -> Result<()> {
         Some(("openapi", sub_matches)) => openapi.handler(sub_matches),
         Some(("org", sub_matches)) => org.handler(sub_matches),
         Some(("payments", sub_matches)) => payments.handler(sub_matches),
+        Some(("evidence", sub_matches)) => evidence.handler(sub_matches),
         Some(("sms", sub_matches)) => sms.handler(sub_matches),
         Some(("gateway", sub_matches)) => gateway.handler(sub_matches),
         Some(("release", sub_matches)) => release.handler(sub_matches),

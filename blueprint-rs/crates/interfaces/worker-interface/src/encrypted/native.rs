@@ -18,6 +18,7 @@ pub async fn run_application(
     version: &str,
     application: &impl WorkerApplication,
 ) -> Result<(), RuntimeError> {
+    forklaunch_core::fips::enforce();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let migrate = match args.as_slice() {
         [] => false,

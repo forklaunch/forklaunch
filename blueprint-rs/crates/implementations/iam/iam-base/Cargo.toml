@@ -8,10 +8,12 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 default = []
-postgres = ["dep:sqlx", "forklaunch-core/postgres", "forklaunch-core/encryption", "dep:sha2", "tokio/rt-multi-thread", "tokio/macros"]
+postgres = ["dep:sqlx", "forklaunch-core/postgres", "forklaunch-core/encryption", "tokio/rt-multi-thread", "tokio/macros"]
 oidc-sessions = ["postgres", "forklaunch-core/auth"]
-jwt-sessions = ["postgres", "dep:jsonwebtoken", "dep:base64", "dep:aws-lc-rs"]
+jwt-sessions = ["postgres", "dep:jsonwebtoken", "dep:aws-lc-rs"]
 # `iam --seed`: roles and login users from a TOML seed file.
 seed = ["postgres", "dep:toml"]
 browser-sessions = ["postgres", "dep:tower-sessions", "dep:async-trait", "forklaunch-axum?/cookie-session"]
@@ -23,18 +25,17 @@ tower-sessions = { version = "0.15", optional = true }
 async-trait = { version = "0.1", optional = true }
 forklaunch-iam-interface = { version = "=0.5.2", path = "../../../interfaces/iam-interface" }
 
+# Verifies existing Argon2id hashes; FIPS builds write PBKDF2 (credentials.rs).
 argon2 = "0.6"
-getrandom = "0.4"
 uuid = { version = "1", features = ["v4"] }
 
-forklaunch-core = { version = "=0.5.2", path = "../../../../../framework-rs/crates/core", features = ["auth", "oidc", "http", "domain"] }
+forklaunch-core = { version = "=0.5.2", path = "../../../../../framework-rs/crates/core", features = ["auth", "oidc", "http", "domain", "crypto"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "migrate", "macros"], optional = true }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 regex = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-sha2 = { version = "0.11", optional = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
 # ML-DSA-65 session signing (jsonwebtoken has no ML-DSA algorithm).
 aws-lc-rs = { version = "1.19", optional = true }
@@ -42,7 +43,7 @@ base16ct = { version = "1", features = ["alloc"] }
 axum = { version = "0.8", optional = true }
 forklaunch-axum = { version = "=0.5.2", path = "../../../../../framework-rs/crates/axum", features = ["remote-jwks"], optional = true }
 form_urlencoded = { version = "1", optional = true }
-base64 = { version = "0.22", optional = true }
+base64 = "0.22"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
 tracing = { version = "0.1", optional = true }
 tower-http = { version = "0.7", features = ["cors"], optional = true }

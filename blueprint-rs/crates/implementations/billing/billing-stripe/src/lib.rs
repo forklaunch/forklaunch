@@ -115,21 +115,13 @@ fn async_service_required() -> BlueprintError {
 
 /// Stripe webhook signature verification (the `t=...,v1=<hex>` HMAC-SHA256 scheme).
 pub mod webhook {
-    use hmac::{Hmac, KeyInit, Mac};
-    use sha2::Sha256;
-
-    type HmacSha256 = Hmac<Sha256>;
-
     /// Computes the hex-encoded Stripe signature for a timestamped payload.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the HMAC implementation rejects the key; SHA-256 accepts any key size.
     #[must_use]
     pub fn sign(secret: &[u8], timestamp: &str, payload: &str) -> String {
-        let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
-        mac.update(format!("{timestamp}.{payload}").as_bytes());
-        to_hex(&mac.finalize().into_bytes())
+        to_hex(&forklaunch_core::crypto::hmac_sha256(
+            secret,
+            format!("{timestamp}.{payload}").as_bytes(),
+        ))
     }
 
     pub use forklaunch_core::http::stripe_webhook::StripeWebhookVerifier;

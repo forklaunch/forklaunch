@@ -347,7 +347,16 @@ The platform refused the deploy for a reason that setting variables will not fix
 - `MICROVM_NOT_ALLOWED_FOR_COMPLIANCE_ON_SHARED_POOL`: a compliance-scoped app cannot scale to zero on a shared pool. Deploy with `--compute always-on`, or with `--cluster-type dedicated` to keep scale to zero.
 
 - `MISSING_CONFIGURATION`: variables have no value; the CLI asks for them (or, without a terminal, lists each `forklaunch config set` command).
-- `CLUSTER_SELECTION_REQUIRED` (428): first deploy to an environment and region; the CLI offers the placements. `CLUSTER_UNAVAILABLE` and `UNKNOWN_CLUSTER_TYPE` say the chosen placement was refused and list the others.
+- `CLUSTER_SELECTION_REQUIRED` (428): first deploy to an environment and region; the CLI offers the placements. Without a terminal, pass `--cluster-type`.
+- `CLUSTER_UNAVAILABLE`, `UNKNOWN_CLUSTER_TYPE` and `PLATFORM_SHARED_POOL_UNAVAILABLE` (428): the placement passed with `--cluster-type` was refused. The CLI prints the platform's reason and code and lists the placements that are available.
+- `DEDICATED_INFRASTRUCTURE_ACK_REQUIRED` (428): this first deploy builds dedicated infrastructure and nobody has accepted it. Pass `--acknowledge-dedicated` (or `--yes`) to accept it in the same command:
+
+```bash
+forklaunch deploy create --release 1.0.0 -e staging --region us-west-2 \
+  --cluster-type dedicated --acknowledge-dedicated --compute always-on
+```
+
+A 428 with a code the CLI does not know is printed as the platform sent it (message, code, remediation), never as the first-deploy menu.
 
 Other codes (`UNKNOWN_COMPUTE`, `REGION_NOT_DEPLOYABLE`, `UNKNOWN_REGION`, `PLATFORM_REGION_REFUSED`, `DATA_RESIDENCY_VIOLATION`, `NO_RELEASE_TO_DEPLOY`, and any added later) come with the platform's own message and remediation.
 
