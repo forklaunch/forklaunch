@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{ArgMatches, Command};
+use copy::CopyCommand;
 use prune::PruneCommand;
 use pull::PullCommand;
 use push::PushCommand;
@@ -9,6 +10,7 @@ use unset::UnsetCommand;
 use crate::{CliCommand, core::command::command};
 
 mod components;
+pub(crate) mod copy;
 mod declared;
 mod gate;
 mod prune;
@@ -19,6 +21,7 @@ mod unset;
 
 #[derive(Debug)]
 pub(crate) struct ConfigCommand {
+    copy: CopyCommand,
     prune: PruneCommand,
     pull: PullCommand,
     push: PushCommand,
@@ -29,6 +32,7 @@ pub(crate) struct ConfigCommand {
 impl ConfigCommand {
     pub(crate) fn new() -> Self {
         Self {
+            copy: CopyCommand::new(),
             prune: PruneCommand::new(),
             pull: PullCommand::new(),
             push: PushCommand::new(),
@@ -45,6 +49,7 @@ impl CliCommand for ConfigCommand {
             "Read and write environment configuration for an application",
         )
         .subcommand_required(true)
+        .subcommand(self.copy.command())
         .subcommand(self.prune.command())
         .subcommand(self.pull.command())
         .subcommand(self.push.command())
@@ -54,6 +59,7 @@ impl CliCommand for ConfigCommand {
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
         match matches.subcommand() {
+            Some(("copy", matches)) => self.copy.handler(matches),
             Some(("prune", matches)) => self.prune.handler(matches),
             Some(("pull", matches)) => self.pull.handler(matches),
             Some(("push", matches)) => self.push.handler(matches),

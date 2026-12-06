@@ -298,6 +298,40 @@ fn print_refusal<W: Write>(
     Ok(reason)
 }
 
+/// Variables with a value in `config pull` output (comments and `KEY=` lines
+/// do not count).
+fn count_valued_lines(pulled: &str) -> usize {
+    pulled
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .filter(|(_, value)| !value.trim().trim_matches('"').trim_matches('\'').is_empty())
+        .count()
+}
+
+/// The warning for a deploy to a region with no configuration when the
+/// environment has some in another region: the region with the most, and the
+/// copy command. `None` when no other region has any.
+fn config_elsewhere_hint(
+    environment: &str,
+    region: &str,
+    elsewhere: &[(String, usize)],
+) -> Option<String> {
+    let (source, count) = elsewhere
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .max_by_key(|(_, count)| *count)?;
+    Some(format!(
+        "{} has no configuration in {} yet, but has {} variable(s) in {}. To copy them (every scope, AWS_REGION rewritten, secrets included), run first:\n  {}",
+        environment,
+        region,
+        count,
+        source,
+        crate::config::copy::copy_command(environment, source, region)
+    ))
+}
+
 /// NODE_ENV when nobody is there to choose it. Production is the safe side:
 /// development mode in generated apps turns on verbose errors and dev tooling.
 const DEFAULT_NODE_ENV: &str = "production";
@@ -1467,6 +1501,38 @@ impl CliCommand for CreateCommand {
                 })
                 .unwrap_or_default();
         let existing_node_env = existing_config.get("NODE_ENV").cloned();
+
+        // A region new to this environment starts with no configuration. When
+        // another region of the environment has some, say so and name the
+        // command that copies it, before the deploy gate refuses one variable
+        // at a time.
+        if existing_config.is_empty() && !auth_mode.is_hmac() {
+            let elsewhere: Vec<(String, usize)> = target
+                .environment_regions
+                .iter()
+                .filter(|r| r.as_str() != region.as_str())
+                .map(|other| {
+                    let url = format!(
+                        "{}/config/pull?applicationId={}&region={}&environment={}",
+                        get_platform_management_api_url(),
+                        application_id,
+                        other,
+                        environment
+                    );
+                    let count = http_client::get_with_auth(&auth_mode, &url)
+                        .ok()
+                        .filter(|r| r.status().is_success())
+                        .and_then(|r| r.text().ok())
+                        .map(|text| count_valued_lines(&text))
+                        .unwrap_or(0);
+                    (other.clone(), count)
+                })
+                .collect();
+            if let Some(hint) = config_elsewhere_hint(&environment, region, &elsewhere) {
+                log_warn!(stdout, "{}", hint);
+                writeln!(stdout)?;
+            }
+        }
 
         let node_env = match node_env_choice(
             matches.get_one::<String>("node-env").map(String::as_str),
@@ -2689,6 +2755,37 @@ mod cluster_option_tests {
             "cluster_selection_required: this is the first deployment of this application";
         assert!(rejected.starts_with("cluster_unavailable"));
         assert!(!first_deploy.starts_with("cluster_unavailable"));
+    }
+}
+
+#[cfg(test)]
+mod config_elsewhere_tests {
+    use super::*;
+
+    #[test]
+    fn only_valued_lines_count() {
+        let pulled = "# application\nAWS_REGION=us-east-1\nEMPTY=\nQUOTED=\"\"\nSECRET=********\n# records (svc-1)\nLIMIT=50\n";
+        assert_eq!(count_valued_lines(pulled), 3);
+    }
+
+    /// 2026-12-05: moving staging to a new region, the deploy gate refused
+    /// variable by variable; nothing said the old region had them all.
+    #[test]
+    fn the_hint_names_the_richest_region_and_the_copy_command() {
+        let hint = config_elsewhere_hint(
+            "staging",
+            "us-west-2",
+            &[("us-east-1".into(), 12), ("eu-west-1".into(), 3)],
+        )
+        .unwrap();
+        assert!(hint.starts_with("staging has no configuration in us-west-2 yet, but has 12 variable(s) in us-east-1."), "{hint}");
+        assert!(hint.contains("forklaunch config copy -e staging --from-region us-east-1 --to-region us-west-2"), "{hint}");
+    }
+
+    #[test]
+    fn no_hint_when_no_other_region_has_values() {
+        assert!(config_elsewhere_hint("staging", "us-west-2", &[]).is_none());
+        assert!(config_elsewhere_hint("staging", "us-west-2", &[("us-east-1".into(), 0)]).is_none());
     }
 }
 
