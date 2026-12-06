@@ -671,17 +671,29 @@ fn project_dockerfile(
     {
         return custom.into();
     }
-    if let Some((_, file, _)) = compose_project_build(app_root, manifest, project) {
-        return file;
+    if let Some((context, file, _)) = compose_project_build(app_root, manifest, project) {
+        // Compose reads `file` from its context; a path that climbs out of
+        // it is named from the release root instead (the platform refuses
+        // `..`), and one that leaves the release falls through.
+        if !Path::new(&file)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return file;
+        }
+        if let Some(path) = normalize_path(&app_root.join(&context).join(&file))
+            .and_then(|path| bundle_root_dockerfile(app_root, &path))
+        {
+            return path;
+        }
     }
     if !project_is_rust(project) && app_root.join("Dockerfile.typescript").is_file() {
-        return pathdiff::diff_paths(
-            app_root.join("Dockerfile.typescript"),
-            app_root.join(&manifest.modules_path),
-        )
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+        // Named from the release root (`./Dockerfile.typescript`), never as
+        // `../../Dockerfile.typescript` from the modules directory: the
+        // platform reads a path with `/` from the release root and ignores
+        // one with `..`.
+        return bundle_root_dockerfile(app_root, &app_root.join("Dockerfile.typescript"))
+            .unwrap_or_else(|| "./Dockerfile.typescript".to_string());
     }
     if project_is_rust(project)
         && (matches!(manifest.runtime.as_str(), "node" | "bun")
@@ -694,6 +706,30 @@ fn project_dockerfile(
         .dockerfile
         .clone()
         .unwrap_or_else(|| "Dockerfile".to_string())
+}
+
+/// `file` (inside `app_root`) as the release manifest names a Dockerfile
+/// outside its build context: relative to the release root, with `/` so the
+/// platform reads it from there (`./Dockerfile.typescript`), never with `..`.
+/// None when the file is not inside `app_root`.
+fn bundle_root_dockerfile(app_root: &Path, file: &Path) -> Option<String> {
+    let relative = pathdiff::diff_paths(file, app_root)?;
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let text = relative.to_string_lossy().replace('\\', "/");
+    if text.is_empty() {
+        return None;
+    }
+    Some(if text.contains('/') {
+        text
+    } else {
+        format!("./{text}")
+    })
 }
 
 fn project_build_context(
@@ -714,6 +750,11 @@ fn project_build_context(
         if app_root.join(dockerfile).exists() {
             return Some(".".to_string());
         }
+    } else if project_dockerfile(app_root, manifest, project) == "./Dockerfile.typescript" {
+        // The generated TypeScript image is written for the release root as
+        // its context (it copies `src/...` and sets WORKDIR to the modules
+        // directory), the same context local Compose builds it with.
+        return Some(".".to_string());
     }
 
     Some(manifest.modules_path.clone())
@@ -1944,6 +1985,67 @@ mod tests {
     }
 
     #[test]
+    fn typescript_dockerfile_is_named_from_the_release_root_without_dot_dot() {
+        // The platform reads a Dockerfile path with `/` from the release root
+        // and ignores one with `..`: `../../Dockerfile.typescript` (relative
+        // to src/modules) never named the file, so builds used the default.
+        let root = TempDir::new().unwrap();
+        let manifest = typescript_release_test_manifest();
+        write_files(
+            root.path(),
+            &["Dockerfile.typescript", "src/modules/package.json"],
+        );
+        for project in &manifest.projects {
+            let dockerfile = project_dockerfile(root.path(), &manifest, project);
+            assert_eq!(dockerfile, "./Dockerfile.typescript");
+            assert!(!dockerfile.split('/').any(|segment| segment == ".."));
+        }
+        // Built with the release root as its context, as it was written for.
+        for project in &manifest.projects {
+            assert_eq!(
+                project_build_context(root.path(), &manifest, project).as_deref(),
+                Some(".")
+            );
+        }
+        // The release's build files include it, read from the release root.
+        assert!(
+            release_build_files(root.path(), &manifest)
+                .contains(&root.path().join("Dockerfile.typescript"))
+        );
+    }
+
+    #[test]
+    fn compose_dockerfile_outside_its_context_is_named_from_the_release_root() {
+        let root = TempDir::new().unwrap();
+        let manifest = typescript_release_test_manifest();
+        write_files(
+            root.path(),
+            &["docker/api.Dockerfile", "src/modules/package.json"],
+        );
+        let project = &manifest.projects[0];
+        std::fs::write(
+            root.path().join("docker-compose.yaml"),
+            format!(
+                "services:\n  {}:\n    build: {{context: src/modules, dockerfile: ../../docker/api.Dockerfile}}\n",
+                project.name
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            project_dockerfile(root.path(), &manifest, project),
+            "docker/api.Dockerfile"
+        );
+        assert_eq!(
+            bundle_root_dockerfile(root.path(), &root.path().join("x")),
+            Some("./x".into())
+        );
+        assert_eq!(
+            bundle_root_dockerfile(root.path(), &root.path().join("../outside")),
+            None
+        );
+    }
+
+    #[test]
     fn release_build_files_finds_the_scaffolds_root_dockerfile() {
         // The TypeScript scaffold: Dockerfile at the app root, built with the
         // app root as context; the pnpm workspace lives in src/modules.
@@ -2187,14 +2289,11 @@ mod tests {
                     );
                 }
 
-                assert_eq!(
-                    service.build_context.as_deref(),
-                    Some(if legacy { "modules" } else { "." })
-                );
+                assert_eq!(service.build_context.as_deref(), Some("."));
                 assert_eq!(
                     service.dockerfile.as_deref(),
                     Some(if legacy {
-                        "../Dockerfile.typescript"
+                        "./Dockerfile.typescript"
                     } else {
                         "Dockerfile.rust"
                     })
