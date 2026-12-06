@@ -250,6 +250,30 @@ describe('User Routes E2E Tests with PostgreSQL Container', () => {
 
       expect(response.code).toBe(403);
     });
+
+    it('refuses an admin granting the system role', async () => {
+      const { Role } = await import('../persistence/entities/role.entity');
+      const em = orm.em.fork();
+      const now = new Date();
+      em.create(Role, {
+        id: '123e4567-e89b-12d3-a456-4266141740ff',
+        name: 'system',
+        createdAt: now,
+        updatedAt: now
+      });
+      await em.flush();
+
+      const { updateUserRoute } = await import('../api/routes/user.routes');
+      const response = await withMiddlewares(updateUserRoute.sdk.updateUser)({
+        body: {
+          ...mockUpdateUserData,
+          roles: ['123e4567-e89b-12d3-a456-4266141740ff']
+        },
+        headers: { authorization }
+      });
+
+      expect(response.code).toBe(403);
+    });
   });
 
   describe('PUT /user/batch - updateBatchUsers', () => {

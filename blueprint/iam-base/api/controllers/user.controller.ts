@@ -12,6 +12,45 @@ import {
 
 const openTelemetryCollector = ci.resolve(tokens.OtelCollector);
 const serviceFactory = ci.scopedResolver(tokens.UserService);
+const roleServiceFactory = ci.scopedResolver(tokens.RoleService);
+
+/** Built-in roles, lowest first. A caller can grant only up to its own rank. */
+const ROLE_RANK: Record<string, number> = {
+  viewer: 0,
+  editor: 1,
+  admin: 2,
+  system: 3
+};
+
+function callerRank(session: unknown): number {
+  const raw = (session as { roles?: Iterable<unknown> } | undefined)?.roles;
+  let rank = -1;
+  for (const role of raw ? Array.from(raw) : []) {
+    if (typeof role === 'string' && role in ROLE_RANK) {
+      rank = Math.max(rank, ROLE_RANK[role]);
+    }
+  }
+  return rank;
+}
+
+/**
+ * The names of the requested roles that rank above the caller's highest
+ * role. Custom (non built-in) roles rank as admin. Empty when the change is
+ * allowed or touches no roles.
+ */
+async function rolesAboveCaller(
+  session: unknown,
+  roleIds: readonly string[] | undefined
+): Promise<string[]> {
+  if (!roleIds || roleIds.length === 0) return [];
+  const rank = callerRank(session);
+  const roles = await roleServiceFactory().getBatchRoles({
+    ids: [...roleIds]
+  } as IdsDto);
+  return roles
+    .map((role) => role.name)
+    .filter((name) => (ROLE_RANK[name] ?? ROLE_RANK.admin) > rank);
+}
 const HMAC_SECRET_KEY = ci.resolve(tokens.HMAC_SECRET_KEY);
 const JWKS_PUBLIC_KEY_URL = ci.resolve(tokens.JWKS_PUBLIC_KEY_URL);
 
@@ -141,6 +180,13 @@ export const updateUser = handlers.put(
         .send('Forbidden: cannot update user from different organization');
     }
 
+    const tooHigh = await rolesAboveCaller(req.session, req.body.roles);
+    if (tooHigh.length > 0) {
+      return res
+        .status(403)
+        .send(`Forbidden: cannot grant a role above your own (${tooHigh.join(', ')})`);
+    }
+
     await serviceFactory().updateUser(req.body);
     res.status(200).send('User updated successfully');
   }
@@ -173,6 +219,17 @@ export const updateBatchUsers = handlers.put(
         return res
           .status(403)
           .send('Forbidden: cannot update user from different organization');
+      }
+    }
+
+    for (const userDto of req.body) {
+      const tooHigh = await rolesAboveCaller(req.session, userDto.roles);
+      if (tooHigh.length > 0) {
+        return res
+          .status(403)
+          .send(
+            `Forbidden: cannot grant a role above your own (${tooHigh.join(', ')})`
+          );
       }
     }
 
