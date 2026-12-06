@@ -43,6 +43,7 @@ export const OrganizationMapper = responseMapper({
     toDto: async (entity) => {
       return {
         ...entity,
+        domain: entity.domain ?? '',
         logoUrl: entity.logoUrl || undefined,
         users: await Promise.all(
           (entity.users.isInitialized()

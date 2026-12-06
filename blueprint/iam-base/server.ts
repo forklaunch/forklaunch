@@ -1,5 +1,6 @@
 import { forklaunchExpress, schemaValidator } from '@forklaunch/blueprint-core';
 import { setupRls, setupTenantFilter } from '@forklaunch/core/persistence';
+import { createAuthDeps, mountAuthRoutes } from './api/routes/auth.routes';
 import { discoveryRouter } from './api/routes/discovery.routes';
 import { organizationRouter } from './api/routes/organization.routes';
 import { permissionRouter } from './api/routes/permission.routes';
@@ -15,10 +16,18 @@ const orm = ci.resolve(tokens.Orm);
 setupTenantFilter(orm, { logger: openTelemetryCollector });
 setupRls(orm, { logger: openTelemetryCollector });
 const userService = ci.resolve(tokens.UserService);
+//! Better Auth wire-compatible auth (plan/IAM-BASE-FIPS-AUTH.md). Resolving
+//! the dependencies enforces FORKLAUNCH_FIPS and the production secret rules.
+const authDeps = createAuthDeps(orm, openTelemetryCollector);
 
 //! creates an instance of forklaunchExpress
 const app = forklaunchExpress(schemaValidator, openTelemetryCollector, {
-  cors: 'environment',
+  // Credentialed CORS for the trusted origins (CORS_ORIGINS plus the base URL).
+  cors: {
+    origin: authDeps.config.trustedOrigins,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    credentials: true
+  },
   auth: {
     surfacePermissions: async (payload: { sub?: string }) => {
       if (!payload.sub) {
@@ -46,6 +55,10 @@ const app = forklaunchExpress(schemaValidator, openTelemetryCollector, {
     }
   }
 });
+
+//! Sign-up, sign-in, sessions, JWT/JWKS, organizations, teams and roles under
+//! BETTER_AUTH_BASE_PATH (/api/auth), mounted before the directory routes.
+mountAuthRoutes(app.internal, authDeps);
 
 //! resolves the host, port, and version from the configuration
 const host = ci.resolve(tokens.HOST);

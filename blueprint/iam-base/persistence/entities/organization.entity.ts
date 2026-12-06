@@ -8,10 +8,15 @@ export const Organization = defineComplianceEntity({
   properties: {
     ...sqlBaseProperties,
     name: fp.string().compliance('none'),
+    // Better Auth organization slug; null for directory-created organizations.
+    slug: fp.string().unique().nullable().compliance('none'),
+    metadata: fp.json<Record<string, unknown>>().nullable().compliance('none'),
     users: () => fp.oneToMany(User).mappedBy('organization'),
-    domain: fp.string().compliance('none'),
+    domain: fp.string().nullable().compliance('none'),
+    // Served as `logo` on the auth API.
     logoUrl: fp.string().nullable().compliance('none'),
-    subscription: fp.string().unique().compliance('none'),
+    // Not unique: every Better Auth organization starts on `free`.
+    subscription: fp.string().default('free').compliance('none'),
     providerFields: fp.json().nullable().compliance('none'),
     status: fp
       .enum(() => OrganizationStatus)

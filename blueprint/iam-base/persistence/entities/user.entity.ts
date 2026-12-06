@@ -8,9 +8,14 @@ export const User = defineComplianceEntity({
   properties: {
     ...sqlBaseProperties,
     email: fp.string().unique().compliance('none'),
+    // Better Auth wire fields (plan/IAM-BASE-FIPS-AUTH.md section 10).
+    name: fp.string().default('').compliance('none'),
+    image: fp.string().nullable().compliance('none'),
+    emailVerified: fp.boolean().default(false).compliance('none'),
     firstName: fp.string().compliance('none'),
     lastName: fp.string().compliance('none'),
     phoneNumber: fp.string().nullable().compliance('none'),
+    // Directory API only; auth membership lives in the member table.
     organization: () => fp.manyToOne(Organization).nullable(),
     roles: () => fp.manyToMany(Role),
     subscription: fp.string().unique().nullable().compliance('none'),
