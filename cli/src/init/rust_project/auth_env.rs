@@ -248,6 +248,10 @@ fn unset(value: &str) -> bool {
     value.is_empty() || value.starts_with("replace-with-")
 }
 
+/// The root `.env` variable holding the IAM auth secret (`BETTER_AUTH_SECRET`).
+const AUTH_SECRET: &str = "IAM_BETTER_AUTH_SECRET";
+const AUTH_SECRET_REF: &str = "${IAM_BETTER_AUTH_SECRET:?Configure the IAM auth secret}";
+
 /// Adds the auth variables and the IAM seed service to `docker-compose.yaml`.
 pub(super) fn compose(root: &Path) -> Result<()> {
     let manifest = read_manifest_value(&root.join(".forklaunch/manifest.toml"))?;
@@ -282,6 +286,9 @@ pub(super) fn compose(root: &Path) -> Result<()> {
             ensure(env, "SESSION_JWT_AUDIENCE", AUDIENCE);
         }
         ensure(env, "CORS_ORIGINS", CORS);
+        // HMAC key for the Better Auth wire-compatible cookies and
+        // verification tokens served under /api/auth.
+        ensure(env, "BETTER_AUTH_SECRET", AUTH_SECRET_REF);
         let seed = format!("{iam}-seed");
         if !compose.services.contains_key(&seed) {
             let source = compose.services[iam].clone();
@@ -342,6 +349,11 @@ pub(super) fn local_value(name: &str, app: &str) -> Option<String> {
         return Some(format!("{app}-dev-1"));
     }
     match name {
+        AUTH_SECRET => {
+            let mut bytes = [0; 32];
+            getrandom::fill(&mut bytes).expect("Failed to generate random bytes");
+            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+        }
         "JWT_ISSUER" => Some(format!("{app}-iam")),
         "JWT_AUDIENCE" => Some(format!("{app}-api")),
         SEED_PASSWORD => {
@@ -733,6 +745,9 @@ services:
             local_value("JWT_AUDIENCE", "app").as_deref(),
             Some("app-api")
         );
+        let secret = local_value(AUTH_SECRET, "app").unwrap();
+        assert!(secret.len() >= 32);
+        assert_ne!(local_value(AUTH_SECRET, "app").unwrap(), secret);
         let password = local_value(SEED_PASSWORD, "app").unwrap();
         assert_eq!(password.len(), 24);
         assert_ne!(local_value(SEED_PASSWORD, "app").unwrap(), password);
