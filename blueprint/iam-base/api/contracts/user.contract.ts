@@ -99,7 +99,7 @@ export const userContract = {
           organizationId: string
         },
         scheme: 'jwt',
-        allowedRoles: ['platform:read']
+        allowedRoles: ['admin', 'system']
       },
       body: UserSchemas.UpdateUserSchema,
       responses: {
@@ -124,7 +124,7 @@ export const userContract = {
           organizationId: string
         },
         scheme: 'jwt',
-        allowedRoles: ['platform:read']
+        allowedRoles: ['admin', 'system']
       },
       body: schemaValidator.array(UserSchemas.UpdateUserSchema),
       responses: {
@@ -149,7 +149,7 @@ export const userContract = {
           organizationId: string
         },
         scheme: 'jwt',
-        allowedRoles: ['platform:read']
+        allowedRoles: ['admin', 'system']
       },
       responses: {
         200: string,
@@ -174,7 +174,7 @@ export const userContract = {
           organizationId: string
         },
         scheme: 'jwt',
-        allowedRoles: ['platform:read']
+        allowedRoles: ['admin', 'system']
       },
       responses: {
         200: string,

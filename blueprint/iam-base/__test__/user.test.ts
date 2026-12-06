@@ -22,8 +22,8 @@ const TEST_USER_ID = '123e4567-e89b-12d3-a456-426614174000';
 describe('User Routes E2E Tests with PostgreSQL Container', () => {
   let orm: TestSetupResult['orm'];
   let jwt: NonNullable<TestSetupResult['jwt']>;
-  // A session for the test user. The contract gates reads on the
-  // `platform:read` permission and writes on a `platform:read` role.
+  // An administrator's session. The contract gates reads on the
+  // `platform:read` permission and changes to users on the admin role.
   let authorization: `Bearer ${string}`;
 
   beforeAll(async () => {
@@ -33,7 +33,7 @@ describe('User Routes E2E Tests with PostgreSQL Container', () => {
     jwt = setup.jwt;
     authorization = await jwt.bearer({
       sub: TEST_USER_ID,
-      roles: ['platform:read'],
+      roles: ['admin'],
       permissions: ['platform:read']
     });
     const { userRouter } = await import('../api/routes/user.routes');
@@ -233,6 +233,22 @@ describe('User Routes E2E Tests with PostgreSQL Container', () => {
 
       expect(response.code).toBe(200);
       expect(response.response).toBe('User updated successfully');
+    });
+
+    it('refuses a viewer, who could otherwise rewrite any user\'s roles', async () => {
+      const { updateUserRoute } = await import('../api/routes/user.routes');
+      const response = await withMiddlewares(updateUserRoute.sdk.updateUser)({
+        body: mockUpdateUserData,
+        headers: {
+          authorization: await jwt.bearer({
+            sub: TEST_USER_ID,
+            roles: ['viewer'],
+            permissions: ['platform:read']
+          })
+        }
+      });
+
+      expect(response.code).toBe(403);
     });
   });
 

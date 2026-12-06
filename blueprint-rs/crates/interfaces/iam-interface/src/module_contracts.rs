@@ -65,7 +65,12 @@ fn protect(mut route: RouteContract, family: &str, read: bool) -> RouteContract 
         if family == "Organization" {
             rbac.allowed_roles = vec!["admin".into(), "system".into()];
         } else if family == "User" && !read {
-            rbac.allowed_roles = vec!["platform:read".into()];
+            // Changing or deleting users is user management: admins (and the
+            // system role) only, like the Organization routes. Roles here are
+            // role names; "platform:read" is a permission slug, so gating on it
+            // as a role refused everyone, and gating on it as a permission
+            // would let viewers rewrite any user's roles.
+            rbac.allowed_roles = vec!["admin".into(), "system".into()];
         } else {
             rbac.allowed_permissions = vec!["platform:read".into()];
         }
