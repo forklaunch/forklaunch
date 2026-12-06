@@ -253,6 +253,7 @@ describe('User Routes E2E Tests with PostgreSQL Container', () => {
 
     it('refuses an admin granting the system role', async () => {
       const { Role } = await import('../persistence/entities/role.entity');
+      if (!orm) throw new Error('ORM not initialized');
       const em = orm.em.fork();
       const now = new Date();
       em.create(Role, {
