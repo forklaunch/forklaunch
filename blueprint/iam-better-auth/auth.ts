@@ -10,6 +10,11 @@ import {
 } from './domain/utils/organizationAccessControl.util';
 import { withAuthEncryptionPolicy } from './domain/utils/authEncryptionPolicy.util';
 import { logBetterAuthApiError } from './domain/utils/betterAuthErrorLogging.util';
+import {
+  hashPassword,
+  jwksOptions,
+  verifyPassword
+} from './domain/utils/fipsCrypto.util';
 import { ROLES } from '@forklaunch/blueprint-core';
 import { Metrics } from '@forklaunch/blueprint-monitoring';
 import { getEnvVar } from '@forklaunch/common';
@@ -41,7 +46,10 @@ const SESSION_JWT_KEY_PAIR = { alg: 'ES384' } as unknown as JWKOptions;
 
 const plugins = [
   jwt({
-    jwks: { keyPairConfig: SESSION_JWT_KEY_PAIR },
+    // ES384 in every mode; a FIPS process also replaces a stored EdDSA key
+    // (the validated module has no Ed25519) and skips Better Auth's
+    // non-validated private-key wrapping.
+    jwks: jwksOptions(SESSION_JWT_KEY_PAIR),
     jwt: {
       definePayload: async ({
         user,
@@ -174,7 +182,10 @@ export const betterAuthConfig = ({
       }
     }),
     emailAndPassword: {
-      enabled: true
+      enabled: true,
+      // PBKDF2-HMAC-SHA256 in a FIPS process, Better Auth's scrypt otherwise;
+      // either kind of stored hash verifies in either mode.
+      password: { hash: hashPassword, verify: verifyPassword }
     },
     session: {
       expiresIn: 60 * 60 * 24, // 24 hours

@@ -1,4 +1,5 @@
 import type { JWK } from 'jose';
+import { isFipsMode } from '../environment/fips';
 
 /**
  * JWT signature algorithm allow-lists.
@@ -193,4 +194,19 @@ export function jwtClaimChecks(config: {
     ...(issuer === undefined ? {} : { issuer }),
     ...(audience === undefined ? {} : { audience })
   };
+}
+
+/**
+ * Whether a public key can verify anything in this process. In FIPS mode the
+ * validated OpenSSL module has no EdDSA, so an Ed25519/Ed448 (OKP) key cannot
+ * even be imported. A JWKS that still lists the Ed25519 key an IAM service
+ * signed with before it moved to ES384 keeps such a key around; trying it
+ * would fail every time (and, in the verifier, throw away the cached JWKS).
+ * Outside FIPS mode every key is usable.
+ */
+export function publicKeyUsable(
+  key: JWK,
+  fips: boolean = isFipsMode()
+): boolean {
+  return !(fips && key?.kty === 'OKP');
 }
