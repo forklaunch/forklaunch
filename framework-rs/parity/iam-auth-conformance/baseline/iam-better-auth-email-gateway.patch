@@ -1,0 +1,68 @@
+diff --git a/blueprint/iam-better-auth/auth.ts b/blueprint/iam-better-auth/auth.ts
+index efa95976d..3cc1d9fd3 100644
+--- a/blueprint/iam-better-auth/auth.ts
++++ b/blueprint/iam-better-auth/auth.ts
+@@ -6,7 +6,7 @@ import { logBetterAuthApiError } from './domain/utils/betterAuthErrorLogging.uti
+ import { PERMISSIONS, ROLES } from '@forklaunch/blueprint-core';
+ import { Metrics } from '@forklaunch/blueprint-monitoring';
+ import { getEnvVar } from '@forklaunch/common';
+-import { OpenTelemetryCollector } from '@forklaunch/core/http';
++import { createEmailClient, OpenTelemetryCollector } from '@forklaunch/core/http';
+ import type { AnyMikroORM } from '@forklaunch/core/persistence';
+ import { betterAuth, BetterAuthOptions } from 'better-auth';
+ import { createAccessControl } from 'better-auth/plugins/access';
+@@ -121,6 +121,16 @@ export const betterAuthConfig = ({
+       return `${protocol}://${publicHost}:${port}`;
+     })();
+ 
++  // Email verification and password reset go through the ForkLaunch email
++  // gateway, and only when the platform bound email to this service
++  // (`forklaunch infra add <iam> email`). Without it both stay disabled.
++  const emailClient =
++    getEnvVar('PLATFORM_GATEWAY_URL') &&
++    getEnvVar('INSTANCE_ID') &&
++    getEnvVar('INSTANCE_HMAC_KEY')
++      ? createEmailClient()
++      : undefined;
++
+   return {
+     baseURL,
+     basePath: BETTER_AUTH_BASE_PATH,
+@@ -155,8 +165,36 @@ export const betterAuthConfig = ({
+       }
+     }),
+     emailAndPassword: {
+-      enabled: true
++      enabled: true,
++      ...(emailClient
++        ? {
++            sendResetPassword: async ({ user, url }) => {
++              await emailClient.send({
++                to: user.email,
++                subject: 'Reset your password',
++                text: `Use this link to choose a new password. It expires in 1 hour.\n\n${url}\n\nIf you did not ask for this, ignore this email.`,
++                tags: { kind: 'password-reset' }
++              });
++            }
++          }
++        : {})
+     },
++    ...(emailClient
++      ? {
++          emailVerification: {
++            sendOnSignUp: true,
++            expiresIn: 60 * 60,
++            sendVerificationEmail: async ({ user, url }) => {
++              await emailClient.send({
++                to: user.email,
++                subject: 'Verify your email address',
++                text: `Use this link to verify your email address. It expires in 1 hour.\n\n${url}`,
++                tags: { kind: 'email-verification' }
++              });
++            }
++          }
++        }
++      : {}),
+     session: {
+       expiresIn: 60 * 60 * 24, // 24 hours
+       updateAge: 60 * 60 // refresh session if older than 1 hour

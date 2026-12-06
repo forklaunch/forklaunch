@@ -1,0 +1,51 @@
+diff --git a/blueprint/iam-better-auth/auth.ts b/blueprint/iam-better-auth/auth.ts
+index efa95976d..8e962ce48 100644
+--- a/blueprint/iam-better-auth/auth.ts
++++ b/blueprint/iam-better-auth/auth.ts
+@@ -10,19 +10,41 @@ import { OpenTelemetryCollector } from '@forklaunch/core/http';
+ import type { AnyMikroORM } from '@forklaunch/core/persistence';
+ import { betterAuth, BetterAuthOptions } from 'better-auth';
+ import { createAccessControl } from 'better-auth/plugins/access';
++import {
++  adminAc,
++  defaultStatements,
++  memberAc,
++  ownerAc
++} from 'better-auth/plugins/organization/access';
+ import { jwt, openAPI, organization } from 'better-auth/plugins';
+ 
+ const statement = {
++  ...defaultStatements,
+   platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
+ } as const;
+ 
+ const ac = createAccessControl(statement);
+ 
+-const ownerRole = ac.newRole(organizationRoleStatements.owner);
+-const adminRole = ac.newRole(organizationRoleStatements[ROLES.ADMIN]);
+-const editorRole = ac.newRole(organizationRoleStatements[ROLES.EDITOR]);
+-const viewerRole = ac.newRole(organizationRoleStatements[ROLES.VIEWER]);
+-const systemRole = ac.newRole(organizationRoleStatements[ROLES.SYSTEM]);
++const ownerRole = ac.newRole({
++  ...ownerAc.statements,
++  ...organizationRoleStatements.owner
++});
++const adminRole = ac.newRole({
++  ...adminAc.statements,
++  ...organizationRoleStatements[ROLES.ADMIN]
++});
++const editorRole = ac.newRole({
++  ...memberAc.statements,
++  ...organizationRoleStatements[ROLES.EDITOR]
++});
++const viewerRole = ac.newRole({
++  ...memberAc.statements,
++  ...organizationRoleStatements[ROLES.VIEWER]
++});
++const systemRole = ac.newRole({
++  ...memberAc.statements,
++  ...organizationRoleStatements[ROLES.SYSTEM]
++});
+ 
+ const plugins = [
+   jwt({
