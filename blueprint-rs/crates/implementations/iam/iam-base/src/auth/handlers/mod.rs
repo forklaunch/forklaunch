@@ -234,15 +234,12 @@ async fn dispatch(auth: Arc<Auth>, request: Request) -> Response {
     } else {
         path
     };
-    let query: HashMap<String, String> = parts
-        .uri
-        .query()
-        .map(|query| {
-            url::form_urlencoded::parse(query.as_bytes())
-                .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let query: HashMap<String, String> = match parts.uri.query() {
+        Some(query) => url::form_urlencoded::parse(query.as_bytes())
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect(),
+        None => HashMap::new(),
+    };
     let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
         return validation("Request body too large").into_response();
     };

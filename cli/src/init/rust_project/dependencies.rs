@@ -209,6 +209,11 @@ fn release_has_fips(version: &str) -> bool {
 /// Better Auth wire-compatible `auth` feature. 0.5.2 was published without it.
 const IAM_AUTH_RELEASE: [u64; 3] = [0, 5, 3];
 
+/// Whether a published blueprint release has iam-base's `auth` feature.
+pub(crate) fn release_has_iam_auth(version: &str) -> bool {
+    release_at_least(version, IAM_AUTH_RELEASE)
+}
+
 /// Whether the application's selected blueprint crates serve `/api/auth`
 /// (iam-base's `auth` feature): a local checkout's sibling blueprint-rs when
 /// its iam-base declares it, otherwise the published blueprint release from

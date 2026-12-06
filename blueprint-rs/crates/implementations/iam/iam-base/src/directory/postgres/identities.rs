@@ -43,9 +43,7 @@ impl PostgresDirectoryStore {
         validate_ids(directory_id, auth_user_id)?;
         let mut tx = self.begin(true).await?;
         tx.lock_auth_user(auth_user_id).await?;
-        let directory_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM fl_iam_directory WHERE tenant_id=$1 AND kind='user' AND id=$2)")
-            .bind(self.tenant.id()).bind(directory_id).fetch_one(&mut *tx.tx).await.map_err(db_error)?;
-        if !directory_exists {
+        if !tx.user_exists(directory_id).await? {
             return Err(not_found());
         }
         let existing = tx.identity_binding(directory_id).await?;

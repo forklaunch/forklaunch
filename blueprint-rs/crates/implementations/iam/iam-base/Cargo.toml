@@ -11,7 +11,7 @@ repository.workspace = true
 # FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
 fips = ["forklaunch-core/fips", "aws-lc-rs?/fips"]
 default = []
-postgres = ["dep:sqlx", "forklaunch-core/postgres", "forklaunch-core/encryption", "tokio/rt-multi-thread", "tokio/macros"]
+postgres = ["dep:sqlx", "sqlx/chrono", "forklaunch-core/postgres", "forklaunch-core/encryption", "tokio/rt-multi-thread", "tokio/macros"]
 oidc-sessions = ["postgres", "forklaunch-core/auth"]
 jwt-sessions = ["postgres", "dep:jsonwebtoken", "dep:aws-lc-rs"]
 # `iam --seed`: roles and login users from a TOML seed file.

@@ -1,6 +1,10 @@
 import { forklaunchExpress, schemaValidator } from '@forklaunch/blueprint-core';
 import { setupRls, setupTenantFilter } from '@forklaunch/core/persistence';
 import { createAuthDeps, mountAuthRoutes } from './api/routes/auth.routes';
+import {
+  betterAuthOpener,
+  startBetterAuthSync
+} from './domain/auth/betterAuthSync';
 import { discoveryRouter } from './api/routes/discovery.routes';
 import { organizationRouter } from './api/routes/organization.routes';
 import { permissionRouter } from './api/routes/permission.routes';
@@ -19,6 +23,17 @@ const userService = ci.resolve(tokens.UserService);
 //! Better Auth wire-compatible auth (plan/IAM-BASE-FIPS-AUTH.md). Resolving
 //! the dependencies enforces FORKLAUNCH_FIPS and the production secret rules.
 const authDeps = createAuthDeps(orm, openTelemetryCollector);
+//! Switched from iam-better-auth? Imports its users, credentials, sessions and
+//! organizations before serving (and keeps picking up rows the previous
+//! release writes during a rolling deploy). A no-op for any other database.
+await startBetterAuthSync(orm, {
+  open: await betterAuthOpener(),
+  info: (message) => openTelemetryCollector.info(message),
+  error: (message, error) =>
+    openTelemetryCollector.error(
+      `${message}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
+    )
+});
 
 //! creates an instance of forklaunchExpress
 const app = forklaunchExpress(schemaValidator, openTelemetryCollector, {

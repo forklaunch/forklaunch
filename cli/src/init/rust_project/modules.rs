@@ -1119,6 +1119,8 @@ mod tests {
                 .unwrap()
                 .contains(&"auth".into())
         );
+        // Through iam-base only: a forklaunch-core/fips entry would also reach
+        // the forklaunch-core build-dependency (see iam_auth_upgrade).
         assert_eq!(
             new["features"]["fips"].as_array().unwrap(),
             &vec![toml::Value::from("forklaunch-iam-base/fips")]

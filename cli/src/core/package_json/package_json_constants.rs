@@ -598,6 +598,17 @@ pub(crate) fn project_migrate_script(command: &str) -> String {
     }
 }
 
+/// `import:better-auth` for iam-base: imports an iam-better-auth database
+/// (the same one after `change module`, or BETTER_AUTH_DATABASE_URL).
+pub(crate) fn project_import_better_auth_script(runtime: &Runtime) -> String {
+    let env =
+        "[ -z \"$DOTENV_FILE_PATH\" ] && [ -f .env.local ] && export DOTENV_FILE_PATH=.env.local;";
+    match runtime {
+        Runtime::Bun => format!("{env} bun scripts/import-better-auth.ts"),
+        Runtime::Node => format!("{env} tsx scripts/import-better-auth.ts"),
+    }
+}
+
 /// The container entrypoint. `.env.prod` is honoured when the image ships
 /// one; otherwise the process environment is the configuration. The
 /// migration and the server are joined with `&&` throughout: the previous

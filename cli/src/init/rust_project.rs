@@ -34,6 +34,7 @@ mod contracts_layout;
 mod conversion;
 pub(crate) mod dependencies;
 mod discovery;
+pub(crate) mod iam_auth_upgrade;
 mod kind_change;
 mod language_images;
 mod library_rename;

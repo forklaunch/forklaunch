@@ -26,6 +26,8 @@ import {
   getUser,
   surfacePermissions,
   surfaceRoles,
+  surfaceScopedPermissions,
+  surfaceScopedRoles,
   updateBatchPermissions,
   updateBatchRoles,
   updateBatchUsers,
@@ -57,6 +59,8 @@ export type IamSdk = {
     deleteBatchUsers: typeof deleteBatchUsers;
     surfaceRoles: typeof surfaceRoles;
     surfacePermissions: typeof surfacePermissions;
+    surfaceScopedRoles: typeof surfaceScopedRoles;
+    surfaceScopedPermissions: typeof surfaceScopedPermissions;
   };
   role: {
     createRole: typeof createRole;
@@ -101,7 +105,9 @@ export const iamSdkClient = {
     deleteUser: deleteUser,
     deleteBatchUsers: deleteBatchUsers,
     surfaceRoles: surfaceRoles,
-    surfacePermissions: surfacePermissions
+    surfacePermissions: surfacePermissions,
+    surfaceScopedRoles: surfaceScopedRoles,
+    surfaceScopedPermissions: surfaceScopedPermissions
   },
   role: {
     createRole: createRole,

@@ -1,6 +1,15 @@
 /**
- * One-shot import of an iam-better-auth database into iam-base
- * (plan/IAM-BASE-FIPS-AUTH.md section 11). Run it with both services stopped:
+ * Import of an iam-better-auth database into iam-base
+ * (plan/IAM-BASE-FIPS-AUTH.md section 11).
+ *
+ * Same database (the usual case, after `forklaunch change module iam --to
+ * iam-base`): leave BETTER_AUTH_DATABASE_URL unset. The service already runs
+ * this at every start (domain/auth/betterAuthSync.ts); the command runs one
+ * more pass by hand, even after the import was finalized:
+ *
+ *   DOTENV_FILE_PATH=.env.local pnpm import:better-auth [--dry-run]
+ *
+ * Separate database: run it with both services stopped:
  *
  *   DOTENV_FILE_PATH=.env.local \
  *   BETTER_AUTH_DATABASE_URL=postgres://user:pass@host:5432/better_auth_db \
@@ -28,14 +37,54 @@ import {
   SOURCE_TABLES
 } from '../domain/auth/importer';
 import { AUTH_ENCRYPTION_CONTEXT } from '../domain/auth/router';
+import {
+  betterAuthOpener,
+  describeSync,
+  detectBetterAuth,
+  syncBetterAuth
+} from '../domain/auth/betterAuthSync';
+
+async function sameDatabase(dryRun: boolean) {
+  const { default: config } = await import('../mikro-orm.config');
+  const orm = await MikroORM.init({ ...config, debug: false });
+  try {
+    const schema =
+      (orm.config.get('schema') as string | undefined) || undefined;
+    const em = orm.em.fork() as unknown as EntityManager;
+    const execute = (sql: string) =>
+      // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
+      em.getConnection().execute(sql) as Promise<Record<string, unknown>[]>;
+    if (!(await detectBetterAuth(execute, schema))) {
+      console.log(
+        'No Better Auth tables (or no better_auth_import table) in this database; nothing to import.'
+      );
+      return;
+    }
+    if (dryRun) {
+      const tables = await readSource(execute, schema);
+      for (const table of SOURCE_TABLES)
+        console.log(`  read ${table}: ${tables[table].length}`);
+      return;
+    }
+    // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
+    const result = await syncBetterAuth(em, {
+      open: await betterAuthOpener(),
+      schema,
+      force: true
+    });
+    if (result) {
+      console.log(describeSync(result));
+      for (const warning of result.warnings) console.log(`  note: ${warning}`);
+    }
+  } finally {
+    await orm.close(true);
+  }
+}
 
 async function main() {
   const dryRun = process.argv.includes('--dry-run');
   const sourceUrl = process.env.BETTER_AUTH_DATABASE_URL;
-  if (!sourceUrl)
-    throw new ImportError(
-      'Set BETTER_AUTH_DATABASE_URL to the iam-better-auth database (postgres://...).'
-    );
+  if (!sourceUrl) return sameDatabase(dryRun);
   // Loads DOTENV_FILE_PATH, registers the target encryptor.
   const { default: targetConfig } = await import('../mikro-orm.config');
   const key =
@@ -62,6 +111,7 @@ async function main() {
   const target = await MikroORM.init({ ...targetConfig, debug: false });
   try {
     const tables = await readSource((sql) =>
+      // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
       source.em.getConnection().execute(sql)
     );
     const now = new Date();
@@ -77,6 +127,7 @@ async function main() {
         console.log(`  would import ${table}: ${rows.length}`);
       return;
     }
+    // forklaunch-tenancy: allow operator script: the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
     const results = await applyImport(target.em as EntityManager, plan);
     let mismatch = false;
     for (const r of results) {

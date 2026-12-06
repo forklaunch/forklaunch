@@ -1,10 +1,70 @@
 import type { AuthCacheService } from '@forklaunch/blueprint-core';
 import { generateHmacAuthHeaders } from '@forklaunch/core/http';
 import { universalSdk } from '@forklaunch/universal-sdk';
+import {
+  getAuthorizationScope,
+  scopedSurfacingPath,
+  type AuthorizationScope
+} from './domain/auth/scopedSurfacing';
 import { surfacingPath } from './domain/utils/surfacingPath.util';
 import { IamSdkClient } from './sdk';
 
 export { generateHmacAuthHeaders } from '@forklaunch/core/http';
+
+/** What a verified iam JWT carries (contract section 5). */
+type SurfacingPayload = {
+  sub?: string;
+  activeOrganizationId?: unknown;
+  sessionId?: unknown;
+};
+
+/**
+ * Organization-scoped surfacing: when the JWT names an active organization
+ * and session, roles and permissions come from that membership, checked
+ * against that session, and are never cached (iam-better-auth's behavior, so
+ * removing a member takes effect at once). Otherwise the directory roles.
+ */
+async function surfaceScoped(
+  iamSdk: IamSdkClient,
+  hmacSecretKey: string,
+  scope: AuthorizationScope,
+  resource: 'roles' | 'permissions'
+): Promise<Set<string>> {
+  try {
+    const params = {
+      id: scope.userId,
+      organizationId: scope.organizationId,
+      sessionId: scope.sessionId
+    };
+    const headers = generateHmacAuthHeaders({
+      secretKey: hmacSecretKey,
+      method: 'GET',
+      path: scopedSurfacingPath(scope, resource)
+    });
+    if (resource === 'roles') {
+      const response = await iamSdk.user.surfaceScopedRoles({
+        params,
+        headers
+      });
+      return response.code === 200 && response.response
+        ? new Set(response.response.map((role: { name: string }) => role.name))
+        : new Set();
+    }
+    const response = await iamSdk.user.surfaceScopedPermissions({
+      params,
+      headers
+    });
+    return response.code === 200 && response.response
+      ? new Set(response.response.map((p: { slug: string }) => p.slug))
+      : new Set();
+  } catch (error) {
+    console.error(
+      `[surface ${resource}] Error surfacing scoped ${resource}:`,
+      error
+    );
+    return new Set();
+  }
+}
 
 const sdkCache = new Map<string, IamSdkClient>();
 
@@ -28,14 +88,16 @@ export async function createSurfaceRoles(params: {
   authCacheService: AuthCacheService;
   iamUrl: string;
   hmacSecretKey: string;
-}): Promise<(payload: { sub?: string }) => Promise<Set<string>>> {
+}): Promise<(payload: SurfacingPayload) => Promise<Set<string>>> {
   const { authCacheService, iamUrl, hmacSecretKey } = params;
   const iamSdk = await getIamSdk(iamUrl);
 
-  return async (payload: { sub?: string }) => {
+  return async (payload: SurfacingPayload) => {
     if (!payload.sub) {
       return new Set<string>();
     }
+    const scope = getAuthorizationScope(payload);
+    if (scope) return surfaceScoped(iamSdk, hmacSecretKey, scope, 'roles');
 
     const cached = await authCacheService.getCachedRoles(payload.sub);
     if (cached) {
@@ -80,14 +142,17 @@ export async function createSurfacePermissions(params: {
   authCacheService: AuthCacheService;
   iamUrl: string;
   hmacSecretKey: string;
-}): Promise<(payload: { sub?: string }) => Promise<Set<string>>> {
+}): Promise<(payload: SurfacingPayload) => Promise<Set<string>>> {
   const { authCacheService, iamUrl, hmacSecretKey } = params;
   const iamSdk = await getIamSdk(iamUrl);
 
-  return async (payload: { sub?: string }) => {
+  return async (payload: SurfacingPayload) => {
     if (!payload.sub) {
       return new Set<string>();
     }
+    const scope = getAuthorizationScope(payload);
+    if (scope)
+      return surfaceScoped(iamSdk, hmacSecretKey, scope, 'permissions');
 
     const cached = await authCacheService.getCachedPermissions(payload.sub);
     if (cached) {

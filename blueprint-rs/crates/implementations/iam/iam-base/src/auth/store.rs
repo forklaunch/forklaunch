@@ -162,6 +162,14 @@ impl Store {
         self.tenant.id()
     }
 
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub fn encryptor(&self) -> Arc<FieldEncryptor> {
+        Arc::clone(&self.encryptor)
+    }
+
     pub async fn tx(&self) -> BlueprintResult<Tx<'_>> {
         begin_tenant_transaction(&self.pool, &self.tenant)
             .await
@@ -595,6 +603,13 @@ impl Store {
 
     pub async fn delete_org(&self, tx: &mut Tx<'_>, id: &str) -> BlueprintResult<()> {
         sqlx::query("DELETE FROM fl_iam_organizations WHERE tenant_id=$1 AND id=$2")
+            .bind(self.tenant())
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+        // Directory users name their directory organization (section 10.1).
+        sqlx::query("UPDATE fl_iam_users SET directory_fields=directory_fields-'organization' WHERE tenant_id=$1 AND directory_fields->>'organization'=$2")
             .bind(self.tenant())
             .bind(id)
             .execute(&mut **tx)

@@ -126,10 +126,10 @@ impl Auth {
             let link = format!(
                 "{}/reset-password/{token}?callbackURL={}",
                 self.config.auth_base_url(),
-                redirect
-                    .as_deref()
-                    .map(encode_uri_component)
-                    .unwrap_or_default()
+                match redirect.as_deref() {
+                    Some(redirect) => encode_uri_component(redirect),
+                    None => String::new(),
+                }
             );
             email::send(client, &user.email, &email::Kind::Reset, &link)
                 .await

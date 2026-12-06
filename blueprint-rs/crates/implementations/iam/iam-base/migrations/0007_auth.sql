@@ -18,6 +18,11 @@ ALTER TABLE fl_iam_users
 
 -- credential: password hashes move out of the user row (field-encrypted, pci).
 -- Hashes copied from fl_iam_users are plaintext until their next write.
+-- fl_iam_users has FORCE ROW LEVEL SECURITY, so a migration owner that is not
+-- a superuser sees no rows: without lifting it for the copy, every existing
+-- password would be dropped with the column below. The ALTERs are
+-- transactional and only the table owner can run this migration at all.
+ALTER TABLE fl_iam_users NO FORCE ROW LEVEL SECURITY;
 CREATE TABLE fl_iam_credentials (
     tenant_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -29,6 +34,7 @@ CREATE TABLE fl_iam_credentials (
 );
 INSERT INTO fl_iam_credentials (tenant_id, user_id, password_hash)
     SELECT tenant_id, id, password_hash FROM fl_iam_users;
+ALTER TABLE fl_iam_users FORCE ROW LEVEL SECURITY;
 ALTER TABLE fl_iam_users DROP COLUMN password_hash;
 
 -- external_identity: provider identities record the provider and scope. Google

@@ -221,5 +221,36 @@ export const userContract = {
         ...IdSchema
       }
     }
+  },
+  // Organization-scoped surfacing, as iam-better-auth serves it: other
+  // services' createSurfaceRoles/Permissions use these when the JWT names an
+  // active organization and session.
+  surfaceScopedRoles: {
+    method: 'get',
+    path: '/:id/organizations/:organizationId/sessions/:sessionId/surface-roles',
+    operationId: 'user.surfaceScopedRoles',
+    details: {
+      name: 'Surface Scoped User Roles',
+      access: 'internal',
+      summary:
+        'Surface current membership for the exact authenticated session and organization',
+      auth: { scheme: 'hmac' },
+      responses: { 200: schemaValidator.array({ name: string }), 500: string },
+      params: { ...IdSchema, organizationId: string, sessionId: string }
+    }
+  },
+  surfaceScopedPermissions: {
+    method: 'get',
+    path: '/:id/organizations/:organizationId/sessions/:sessionId/surface-permissions',
+    operationId: 'user.surfaceScopedPermissions',
+    details: {
+      name: 'Surface Scoped User Permissions',
+      access: 'internal',
+      summary:
+        'Surface current permissions for the exact authenticated session and organization',
+      auth: { scheme: 'hmac' },
+      responses: { 200: schemaValidator.array({ slug: string }), 500: string },
+      params: { ...IdSchema, organizationId: string, sessionId: string }
+    }
   }
 } as const;
