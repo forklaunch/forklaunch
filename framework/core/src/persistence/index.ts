@@ -10,6 +10,8 @@ export {
   type RetentionAction as RetentionActionType,
   type RetentionPolicy,
   RetentionDuration,
+  DEFAULT_RETENTION_FROM,
+  retentionFrom,
   parseDuration,
   subtractDuration,
   type ParsedDuration,
@@ -154,3 +156,12 @@ export {
   type MigrationLockOrm,
   type RunMigrationsWithLockOptions
 } from './migrationLock';
+export {
+  captureMigrationSql,
+  migrateOrCreateSchema,
+  tablesCreatedByInitialMigration,
+  type MigrateOrCreateSchemaAction,
+  type MigrateOrCreateSchemaOptions,
+  type MigrateOrCreateSchemaOrm,
+  type MigrateOrCreateSchemaResult
+} from './migrateOrCreateSchema';

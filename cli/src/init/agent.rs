@@ -351,7 +351,7 @@ impl CliCommand for AgentCommand {
                     && !manifest_data.projects.iter().any(|p| p.name == input)
             },
             |_| {
-                "Agent name must be new, cannot be a substring of the application name, and cannot be empty or include numbers or spaces. Please try again"
+                "Agent name must be new, cannot be a substring of the application name, and must start with a letter and use only letters, digits, '-' and '_'. Please try again"
                     .to_string()
             },
         )?;
@@ -406,7 +406,7 @@ impl CliCommand for AgentCommand {
             &base_path,
             &agent_name,
             &description,
-            &database,
+            Some(&database),
             &[],
             false,
         );

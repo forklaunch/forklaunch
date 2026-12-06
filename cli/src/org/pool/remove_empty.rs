@@ -9,7 +9,7 @@
 //! data (`auto`), never with `--keep-data`, and regardless with
 //! `--delete-data` (which needs the stronger confirmation).
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -215,7 +215,7 @@ impl CliCommand for RemoveEmptyCommand {
         let json_output = matches.get_flag("json");
 
         if !matches.get_flag("yes") {
-            if !std::io::stdin().is_terminal() {
+            if !crate::core::interactive::is_interactive() {
                 bail!(
                     "refusing to remove the {}/{} org pool without confirmation — stdin is not a terminal, so re-run with --yes",
                     environment,

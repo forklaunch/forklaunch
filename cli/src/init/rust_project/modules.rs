@@ -62,6 +62,20 @@ struct RustModuleTemplate {
     description: String,
     crate_module: String,
     stripe: bool,
+    /// IAM only: the selected iam-base serves Better Auth's `/api/auth`.
+    auth: bool,
+    /// The pinned framework verifies ML-DSA-65 JWTs (releases after 0.5.1).
+    post_quantum_jwt: bool,
+}
+
+/// Whether framework crates `version` can verify ML-DSA-65 JWTs
+/// (`HmacJwksAuth::with_post_quantum_algorithms`): every release after 0.5.1.
+pub(crate) fn framework_verifies_ml_dsa(version: &str) -> bool {
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect();
+    parts.as_slice() > [0, 5, 1].as_slice()
 }
 
 pub(crate) fn generate_rust_module(matches: &ArgMatches) -> Result<()> {
@@ -156,13 +170,15 @@ pub(super) fn generate_module_at(
     if manifest_path.exists() {
         mixed::ensure_workspace(root, dryrun)?;
     }
+    ensure_embedded_framework(&root, dryrun)?;
     let data = RustModuleTemplate {
         name: escape_toml_string(name),
         description: escape_toml_string(kind.description()),
         crate_module: name.to_case(Case::Snake),
         stripe: kind == BuiltinModule::BillingStripe,
+        auth: dependencies::blueprint_has_iam_auth(&root),
+        post_quantum_jwt: framework_verifies_ml_dsa(crate::core::cargo_toml::FRAMEWORK_VERSION),
     };
-    ensure_embedded_framework(&root, dryrun)?;
     let mut templates = module_templates(&crate_dir, name, kind, &data, shared_contracts)
         .into_iter()
         .filter(|template| !template.path.exists())
@@ -920,6 +936,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn module_auth_accepts_ml_dsa_only_with_a_framework_that_verifies_it() {
+        assert!(!framework_verifies_ml_dsa("0.5.1"));
+        assert!(framework_verifies_ml_dsa("0.5.2"));
+        assert!(framework_verifies_ml_dsa("0.6.0"));
+        for kind in [
+            BuiltinModule::Iam,
+            BuiltinModule::Cac,
+            BuiltinModule::EcommerceStripe,
+            BuiltinModule::BillingBase,
+        ] {
+            for post_quantum_jwt in [false, true] {
+                let data = RustModuleTemplate {
+                    name: "test-module".into(),
+                    description: escape_toml_string(kind.description()),
+                    crate_module: "test_module".into(),
+                    stripe: false,
+                    auth: true,
+                    post_quantum_jwt,
+                };
+                let config =
+                    render_rust_template(&format!("rust/{}/config.rs", kind.template()), &data);
+                assert!(!config.contains("{{"), "{config}");
+                assert_eq!(
+                    config.contains(".with_post_quantum_algorithms([PqAlgorithm::MlDsa65])"),
+                    post_quantum_jwt,
+                    "{}",
+                    kind.variant()
+                );
+                assert_eq!(
+                    config.contains("use forklaunch_core::auth::jwt::PqAlgorithm;"),
+                    post_quantum_jwt
+                );
+                assert!(config.contains("Ok(auth)"));
+            }
+        }
+    }
+
+    #[test]
     fn rust_iam_and_billing_sdks_export_typescript_surfacing() {
         let root = tempfile::tempdir().unwrap();
         for (kind, helpers) in [
@@ -1024,6 +1078,74 @@ mod tests {
         }
     }
 
+    /// The IAM module mounts `/api/auth` only on an iam-base that has it; on
+    /// an earlier selection it is the module those crates were released with.
+    #[test]
+    fn iam_module_mounts_auth_only_when_the_selected_iam_base_has_it() {
+        let render = |auth: bool| {
+            let dir = Path::new("src/iam");
+            let data = RustModuleTemplate {
+                name: "iam".into(),
+                description: escape_toml_string(BuiltinModule::Iam.description()),
+                crate_module: "iam".into(),
+                stripe: false,
+                auth,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
+            };
+            let files = module_templates(dir, "iam", BuiltinModule::Iam, &data, true);
+            move |relative: &str| {
+                files
+                    .iter()
+                    .find(|file| file.path == dir.join(relative))
+                    .unwrap_or_else(|| panic!("iam lacks {relative}"))
+                    .content
+                    .clone()
+            }
+        };
+        let (before, after) = (render(false), render(true));
+        let manifest = |source: String| toml::from_str::<toml::Value>(&source).unwrap();
+        let old = manifest(before("Cargo.toml"));
+        let new = manifest(after("Cargo.toml"));
+        assert_eq!(
+            old["features"]["fips"].as_array().unwrap(),
+            &vec![toml::Value::from("forklaunch-axum/fips")]
+        );
+        assert!(old["features"].get("conformance-hooks").is_none());
+        assert!(
+            !old["dependencies"]["forklaunch-iam-base"]["features"]
+                .as_array()
+                .unwrap()
+                .contains(&"auth".into())
+        );
+        assert_eq!(
+            new["features"]["fips"].as_array().unwrap(),
+            &vec![toml::Value::from("forklaunch-iam-base/fips")]
+        );
+        assert!(new["features"].get("conformance-hooks").is_some());
+        assert!(
+            new["dependencies"]["forklaunch-iam-base"]["features"]
+                .as_array()
+                .unwrap()
+                .contains(&"auth".into())
+        );
+        let (old, new) = (before("registrations.rs"), after("registrations.rs"));
+        assert!(
+            !old.contains("AuthConfig")
+                && !old.contains("{{")
+                && old.contains("iam.with_jwks(jwks)")
+        );
+        assert!(old.contains("Ok(AppState { config, pool, iam, browser })\n}\n"));
+        assert!(new.contains("auth::{Auth, AuthConfig}") && !new.contains("with_jwks"));
+        assert!(new.contains("Ok(AppState { config, pool, iam, browser, auth })\n}\n"));
+        assert!(!before("api/routes/mod.rs").contains("state.auth"));
+        assert!(after("api/routes/mod.rs").contains("state.auth.mount(router)"));
+        assert!(!before(".env.example").contains("BETTER_AUTH_SECRET"));
+        assert!(after(".env.example").contains("BETTER_AUTH_SECRET"));
+        assert!(!before("README.md").contains("/api/auth`)"));
+    }
+
     #[test]
     fn service_shaped_modules_bind_each_operation_once_through_owned_controllers() {
         for kind in [
@@ -1040,6 +1162,10 @@ mod tests {
                 description: escape_toml_string(kind.description()),
                 crate_module: "module".into(),
                 stripe: kind == BuiltinModule::BillingStripe,
+                auth: true,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
             };
             let files = module_templates(&dir, "module", kind, &data, true);
             let source = |relative: &str| {
@@ -1164,6 +1290,10 @@ mod tests {
                 description: escape_toml_string(kind.description()),
                 crate_module: "test_module".into(),
                 stripe: kind == BuiltinModule::BillingStripe,
+                auth: true,
+                post_quantum_jwt: framework_verifies_ml_dsa(
+                    crate::core::cargo_toml::FRAMEWORK_VERSION,
+                ),
             };
             let mut runtime = render_rust_template(
                 &format!("rust/{}/Cargo.toml.template", kind.template()),

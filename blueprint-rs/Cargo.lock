@@ -9,41 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aead"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
-dependencies = [
- "crypto-common 0.2.2",
- "inout",
-]
-
-[[package]]
-name = "aes"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
-dependencies = [
- "cipher",
- "cpubits",
- "cpufeatures 0.3.1",
-]
-
-[[package]]
-name = "aes-gcm"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
-dependencies = [
- "aead",
- "aes",
- "cipher",
- "ctr",
- "ctutils",
- "ghash",
-]
-
-[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -213,11 +178,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-fips-sys"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b744eed18cd75d814effdf2aba2880f912abe0fe1c327b361341d31aba9a7005"
+dependencies = [
+ "bindgen",
+ "cc",
+ "cmake",
+ "dunce",
+ "fs_extra",
+ "pkg-config",
+ "regex",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
+ "aws-lc-fips-sys",
  "aws-lc-sys",
  "untrusted 0.7.1",
  "zeroize",
@@ -326,6 +307,25 @@ name = "beef"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
+
+[[package]]
+name = "bindgen"
+version = "0.73.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
+dependencies = [
+ "bitflags",
+ "cexpr",
+ "clang-sys",
+ "log",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash",
+ "shlex",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "bit-set"
@@ -460,6 +460,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cexpr"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+dependencies = [
+ "nom",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -498,13 +507,23 @@ dependencies = [
 
 [[package]]
 name = "cipher"
-version = "0.5.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
- "block-buffer 0.12.1",
- "crypto-common 0.2.2",
+ "crypto-common 0.1.7",
  "inout",
+]
+
+[[package]]
+name = "clang-sys"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+dependencies = [
+ "glob",
+ "libc",
+ "libloading",
 ]
 
 [[package]]
@@ -714,15 +733,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hybrid-array",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "ctr"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
-dependencies = [
- "cipher",
 ]
 
 [[package]]
@@ -1111,7 +1121,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forklaunch-axum"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "bytes",
@@ -1122,7 +1132,6 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "opentelemetry",
- "rand 0.10.4",
  "serde",
  "serde_json",
  "subtle",
@@ -1137,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-billing-base"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "base16ct",
  "chrono",
@@ -1146,7 +1155,6 @@ dependencies = [
  "forklaunch-validator",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "sqlx",
  "tokio",
  "uuid",
@@ -1154,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-billing-interface"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-core",
@@ -1165,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-billing-stripe"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "base16ct",
@@ -1192,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-cac-base"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "chrono",
@@ -1207,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-cac-interface"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "schemars 1.2.3",
@@ -1217,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-common"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-regress",
  "ryu-js",
@@ -1227,10 +1235,10 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-core"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
- "aes-gcm",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "brotli",
@@ -1244,9 +1252,6 @@ dependencies = [
  "forklaunch-validator",
  "form_urlencoded",
  "futures-util",
- "getrandom 0.4.3",
- "hkdf",
- "hmac 0.13.0",
  "indexmap 2.14.2",
  "jsonwebtoken",
  "mime",
@@ -1263,6 +1268,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rmcp",
+ "rustls",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -1282,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-core-macros"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-common",
  "proc-macro-crate",
@@ -1293,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-base"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-core",
@@ -1312,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-interface"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "schemars 1.2.3",
@@ -1322,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-paypal"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-core",
@@ -1340,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ecommerce-stripe"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-axum",
@@ -1366,10 +1372,11 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-iam-base"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base16ct",
  "base64 0.22.1",
@@ -1379,12 +1386,13 @@ dependencies = [
  "forklaunch-iam-interface",
  "forklaunch-validator",
  "form_urlencoded",
- "getrandom 0.4.3",
  "jsonwebtoken",
+ "percent-encoding",
  "regex",
+ "reqwest",
+ "scrypt",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "sqlx",
  "tokio",
  "toml",
@@ -1392,12 +1400,14 @@ dependencies = [
  "tower-http 0.7.1",
  "tower-sessions",
  "tracing",
+ "unicode-normalization",
+ "url",
  "uuid",
 ]
 
 [[package]]
 name = "forklaunch-iam-interface"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-core",
@@ -1458,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-validator"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "forklaunch-common",
@@ -1472,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-database"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-core",
@@ -1489,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-interface"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "apalis",
  "apalis-core",
@@ -1508,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-worker-kafka"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "base16ct",
  "forklaunch-core",
@@ -1517,14 +1527,13 @@ dependencies = [
  "rdkafka",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "forklaunch-worker-redis"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "axum",
  "forklaunch-core",
@@ -1541,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "forklaunch-ws"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "forklaunch-core",
  "serde",
@@ -1752,13 +1761,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ghash"
-version = "0.6.0"
+name = "glob"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
-dependencies = [
- "polyval",
-]
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "group"
@@ -2121,11 +2127,11 @@ dependencies = [
 
 [[package]]
 name = "inout"
-version = "0.2.6"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "hybrid-array",
+ "generic-array",
 ]
 
 [[package]]
@@ -2339,6 +2345,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2467,6 +2483,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
+name = "minimal-lexical"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2509,6 +2531,16 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
+name = "nom"
+version = "7.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
+dependencies = [
+ "memchr",
+ "minimal-lexical",
+]
 
 [[package]]
 name = "nu-ansi-term"
@@ -2921,6 +2953,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
+name = "pbkdf2"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+dependencies = [
+ "digest 0.10.7",
+ "hmac 0.12.1",
+]
+
+[[package]]
 name = "pem"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2987,9 +3029,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -3027,17 +3069,6 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
-
-[[package]]
-name = "polyval"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
-dependencies = [
- "cpubits",
- "cpufeatures 0.3.1",
- "universal-hash",
-]
 
 [[package]]
 name = "portable-atomic"
@@ -3652,7 +3683,6 @@ checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -3739,6 +3769,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04d056b875a9d2e6cb9a61d127afee9ac5999b9f87bcb32079d1318e505be714"
 
 [[package]]
+name = "salsa20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97a22f5af31f73a954c10289c93e8a50cc23d971e80ee446f1f6f7137a088213"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3800,6 +3839,17 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scrypt"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0516a385866c09368f0b5bcd1caff3366aace790fcd46e2bb032697bb172fd1f"
+dependencies = [
+ "pbkdf2",
+ "salsa20",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "sec1"
@@ -4187,6 +4237,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
+ "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -4263,6 +4314,7 @@ dependencies = [
  "bitflags",
  "byteorder",
  "bytes",
+ "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -4291,6 +4343,7 @@ dependencies = [
  "base64 0.22.1",
  "bitflags",
  "byteorder",
+ "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -4324,6 +4377,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
+ "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",
@@ -4938,16 +4992,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "universal-hash"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
-dependencies = [
- "crypto-common 0.2.2",
- "ctutils",
-]
 
 [[package]]
 name = "untrusted"

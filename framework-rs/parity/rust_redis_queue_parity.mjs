@@ -20,7 +20,8 @@ const client={
  multi(){const commands=[];const multi={lPush(key,value){commands.push(['LPUSH',key,value]);return multi;},rPop(key){commands.push(['RPOP',key]);return multi;},exec:()=>transport.transaction(commands)};return multi;},
 };
 const exports={};
-vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'framework/infrastructure/redis/index.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Buffer,require(name){
+// The source reads its default key prefix from process.env (REDIS_KEY_PREFIX); give it the real one.
+vm.runInNewContext(ts.transpileModule(await readFile(path.join(root,'framework/infrastructure/redis/index.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Buffer,process:{env:process.env},require(name){
  if(name==='@forklaunch/common')return {safeParse:JSON.parse,safeStringify:JSON.stringify};
  if(name==='@forklaunch/core/http')return {evaluateTelemetryOptions:()=>({enabled:{logging:false}})};
  if(name==='redis')return {createClient:()=>client};

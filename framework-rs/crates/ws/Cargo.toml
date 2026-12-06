@@ -12,6 +12,8 @@ typed-schema = ["forklaunch-core/typed-schema"]
 zod-regex = ["forklaunch-core/zod-regex"]
 zod-checks = ["forklaunch-core/zod-checks"]
 default = []
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 zod-uri = ["forklaunch-core/zod-uri"]
 json-schema = ["forklaunch-core/schema-validation"]
 transport = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
@@ -23,7 +25,7 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["net", "time"], optional = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"], optional = true }
 futures-util = { version = "0.3", features = ["sink"], optional = true }
-forklaunch-core = { version = "0.5.0", path = "../core", features = ["ws"] }
+forklaunch-core = { version = "0.5.2", path = "../core", features = ["ws"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }

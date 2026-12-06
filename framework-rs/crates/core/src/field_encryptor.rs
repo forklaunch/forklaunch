@@ -4,17 +4,11 @@
 //! Prefer random-nonce `seal` and separate blind indexes for new compliant fields.
 //! Master keys must contain high-entropy secret material and remain application-owned.
 use crate::common::{FrameworkError, FrameworkResult};
-use aes_gcm::{
-    Aes256Gcm, Nonce, Tag,
-    aead::{AeadInOut, KeyInit},
-};
+use crate::crypto;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +51,7 @@ fn crypto_error() -> FrameworkError {
 
 #[must_use]
 pub fn encryption_key_id(master: &str) -> String {
-    Sha256::digest(master.as_bytes())
+    crypto::sha256(master.as_bytes())
         .iter()
         .take(6)
         .fold(String::new(), |mut hex, byte| {
@@ -203,9 +197,13 @@ impl FieldEncryptor {
 
     fn derive_key(material: &KeyMaterial, context: &str) -> FrameworkResult<Zeroizing<[u8; 32]>> {
         let mut key = Zeroizing::new([0_u8; 32]);
-        Hkdf::<Sha256>::new(Some(&[]), material.master.as_bytes())
-            .expand(context.as_bytes(), key.as_mut())
-            .map_err(|_| crypto_error())?;
+        crypto::hkdf_sha256(
+            &[],
+            material.master.as_bytes(),
+            context.as_bytes(),
+            key.as_mut(),
+        )
+        .map_err(|_| crypto_error())?;
         Ok(key)
     }
 
@@ -216,11 +214,8 @@ impl FieldEncryptor {
     /// Returns a safe error if key derivation or encryption fails.
     pub fn encrypt(&self, plaintext: &str, tenant: &str) -> FrameworkResult<String> {
         let key = Self::derive_key(&self.ring[0], tenant)?;
-        let mut mac =
-            <Hmac<Sha256> as KeyInit>::new_from_slice(key.as_ref()).map_err(|_| crypto_error())?;
-        mac.update(plaintext.as_bytes());
         // The IV is the leading 96 bits of the HMAC (TS-compatible deterministic envelope).
-        let digest = mac.finalize().into_bytes();
+        let digest = crypto::hmac_sha256(key.as_ref(), plaintext.as_bytes());
         let iv: [u8; 12] = digest[..12].try_into().map_err(|_| crypto_error())?;
         let body = Self::encrypt_body(plaintext, &key, iv)?;
         Ok(match self.format {
@@ -230,11 +225,9 @@ impl FieldEncryptor {
     }
 
     fn encrypt_body(plaintext: &str, key: &[u8; 32], iv: [u8; 12]) -> FrameworkResult<String> {
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| crypto_error())?;
         let mut data = plaintext.as_bytes().to_vec();
-        let tag = cipher
-            .encrypt_inout_detached(&Nonce::from(iv), b"", data.as_mut_slice().into())
-            .map_err(|_| crypto_error())?;
+        let tag =
+            crypto::aes256gcm_seal_detached(key, iv, b"", &mut data).map_err(|_| crypto_error())?;
         Ok(format!(
             "{}:{}:{}",
             STANDARD.encode(iv),
@@ -250,7 +243,7 @@ impl FieldEncryptor {
     pub fn seal(&self, plaintext: &str, tenant: &str, anon: &str) -> FrameworkResult<String> {
         let key = Self::derive_key(&self.ring[0], tenant)?;
         let mut iv = [0_u8; 12];
-        getrandom::fill(&mut iv).map_err(|_| crypto_error())?;
+        crypto::random_fill(&mut iv).map_err(|_| crypto_error())?;
         Ok(format!(
             "v4:{}:{}:{}",
             self.ring[0].id,
@@ -316,16 +309,8 @@ impl FieldEncryptor {
         let data = STANDARD.decode(body[2]).map_err(|_| crypto_error())?;
         for (index, material) in candidates {
             let key = Self::derive_key(material, tenant)?;
-            let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| crypto_error())?;
             let mut plaintext = data.clone();
-            if cipher
-                .decrypt_inout_detached(
-                    &Nonce::from(iv),
-                    b"",
-                    plaintext.as_mut_slice().into(),
-                    &Tag::from(tag),
-                )
-                .is_ok()
+            if crypto::aes256gcm_open_detached(key.as_ref(), iv, b"", &mut plaintext, &tag).is_ok()
             {
                 let current = index == 0;
                 return Ok(OpenedCiphertext {
@@ -397,13 +382,10 @@ impl FieldEncryptor {
         tenant: &str,
     ) -> FrameworkResult<String> {
         let key = Self::derive_key(material, &format!("forklaunch:blind-index\0{tenant}"))?;
-        let mut mac =
-            <Hmac<Sha256> as KeyInit>::new_from_slice(key.as_ref()).map_err(|_| crypto_error())?;
-        mac.update(plaintext.as_bytes());
         Ok(format!(
             "bi1:{}:{}",
             material.id,
-            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+            URL_SAFE_NO_PAD.encode(crypto::hmac_sha256(key.as_ref(), plaintext.as_bytes()))
         ))
     }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-mlse-base",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "description": "Medical literature search basic implementation for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -39,7 +39,7 @@
     "test": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "@forklaunch/core": "^4.2.0",
+    "@forklaunch/core": "^4.8.0",
     "@forklaunch/interfaces-mlse": "workspace:^",
     "fast-xml-parser": "^5.12.1"
   },
@@ -52,9 +52,9 @@
     }
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^1.14.0",
+    "@anthropic-ai/sdk": "^1.17.0",
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2"
   },

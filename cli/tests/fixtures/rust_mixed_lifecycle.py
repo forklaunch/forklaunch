@@ -64,7 +64,7 @@ for kind, name, extra in [('service', 'typescript-api', ['-d', 'postgresql']),
     run('init', kind, name, '--language', 'typescript', '-D', name, *extra)
 # Project initialization owns mixed metadata and the root Cargo workspace.
 # Preserve those actual generated values during every subsequent lifecycle call.
-run('init', 'service', 'native-api', '--language', 'rust', '-D', 'Native API')
+run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API')
 mixed_fields = {key: manifest()[key] for key in ['language', 'applicationLanguage', 'sdkTargets', 'cargoWorkspace', 'app_name']}
 assert mixed_fields['language'] == mixed_fields['applicationLanguage'] == 'mixed'
 assert set(mixed_fields['sdkTargets']) == {'rust', 'typescript'}

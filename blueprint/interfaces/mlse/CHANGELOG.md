@@ -1,5 +1,23 @@
 # @forklaunch/interfaces-mlse
 
+## 0.1.4
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+
+## 0.1.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+
+## 0.1.2
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.6.0, @forklaunch/express 2.2.3 and @forklaunch/hyper-express 2.2.3, so apps that install these packages get one copy of the framework. In core 4.6.0 a broken network connection (an HTTP/2 GOAWAY, ECONNRESET, ...) no longer exits the service, and a fresh service creates its schema on its first deploy.
+
 ## 0.1.1
 
 ### Patch Changes

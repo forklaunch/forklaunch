@@ -77,9 +77,9 @@ RUST_GENERATION = (E2E_RUST, PACKAGED, CLI_TESTS)
 # CLI modules that only talk to the platform or report on a project: they
 # scaffold nothing, and no E2E script runs them.
 CLI_PLATFORM_MODULES = (
-    'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context', 'mcp',
-    'data', 'deploy', 'dlq', 'drift', 'github', 'integrate', 'logout', 'managed', 'model',
-    'notifiers', 'observe', 'org', 'payments', 'score', 'version', 'voice', 'whoami', 'worker',
+    'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context', 'evidence', 'mcp',
+    'data', 'deploy', 'dlq', 'drift', 'gateway', 'github', 'integrate', 'logout', 'managed', 'model',
+    'notifiers', 'observe', 'org', 'payments', 'run', 'score', 'sms', 'version', 'voice', 'whoami', 'worker',
 )
 # CLI modules that write or edit projects (everything E2E exercises).
 CLI_GENERATION_MODULES = (
@@ -115,6 +115,8 @@ class Rule:
 INERT = [
     Rule(['docs/**', 'plan/**', 'assets/**', '.claude/**', '.vscode/**', '.husky/**',
           '*.md', '*.html', 'LICENSE', '.cursorrules', '.gitignore',
+          # Read by the GitGuardian app, not by any workflow.
+          '.gitguardian.yaml',
           # Root tooling: husky only.
           'package.json', 'package-lock.json', 'bun.lockb']),
     # Documentation everywhere, except where the CLI embeds it: templates are
@@ -125,8 +127,9 @@ INERT = [
     Rule(['framework/.changeset/**', 'blueprint/.changeset/**']),
     # Workflows that are not pull-request checks, or filter themselves.
     Rule(['.github/dependabot.yml',
-          '.github/workflows/{cli_release,rust_release,ts_release,rust_parity,blueprint_depcheck_sync,cac_tests,mlse_tests}.yml',
-          '.github/workflows/scripts/ts_release/**', '.github/workflows/scripts/parity_shards.py']),
+          '.github/workflows/{cli_release,rust_release,ts_release,rust_parity,blueprint_depcheck_sync,cac_tests,mlse_tests,staging_e2e_nightly}.yml',
+          '.github/workflows/scripts/ts_release/**', '.github/workflows/scripts/parity_shards.py',
+          '.github/workflows/scripts/staging_e2e/**']),
     # Release and maintenance scripts, run by the release workflows above or
     # by hand.
     Rule(['scripts/{rust_registry.py,rust_registry_smoke.rs,rust_feature_matrix.py,test_rust_release.py}',

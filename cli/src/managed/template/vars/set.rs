@@ -567,6 +567,16 @@ mod tests {
                 "key-material",
                 "private-pem",
                 "public-pem",
+                "ml-dsa-65-private-pem",
+                "ml-dsa-65-public-pem",
+                "es384-private-pem",
+                "es384-public-pem",
+                "rsa-3072-private-pem",
+                "rsa-3072-public-pem",
+                "ed25519-private-pem",
+                "ed25519-public-pem",
+                "rsa-2048-private-pem",
+                "rsa-2048-public-pem",
             ]
         );
     }

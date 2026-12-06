@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.2"
 edition = "2024"
 license = "ISC"
 authors = ["Forklift Technologies, Inc. <engineering@forklaunch.com>"]

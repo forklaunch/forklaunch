@@ -1,5 +1,23 @@
 # @forklaunch/interfaces-worker
 
+## 1.0.41
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+
+## 1.0.40
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+
+## 1.0.39
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.6.0, @forklaunch/express 2.2.3 and @forklaunch/hyper-express 2.2.3, so apps that install these packages get one copy of the framework. In core 4.6.0 a broken network connection (an HTTP/2 GOAWAY, ECONNRESET, ...) no longer exits the service, and a fresh service creates its schema on its first deploy.
+
 ## 1.0.38
 
 ### Patch Changes

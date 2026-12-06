@@ -60,11 +60,28 @@ impl<S: BillingStore> StripeBillingService<S> {
                     "uri":string(object,"url")?}))?)
                     .await?;
             }
-            "checkout.session.expired" => self.handle_checkout_failure(identifier(object)?).await?,
-            "checkout.session.completed" => {
-                self.handle_checkout_success(identifier(object)?).await?;
+            "checkout.session.expired" | "checkout.session.completed" => {
+                let id = identifier(object)?;
+                // A session this service does not hold (a payment link's, the
+                // Dashboard's, the application's own Stripe calls) is not ours
+                // to settle: skipped, not an error Stripe would retry.
+                if !held(base.get_checkout_session(id).await)? {
+                    return Ok(());
+                }
+                if event.event_type.ends_with("completed") {
+                    self.handle_checkout_success(id).await?;
+                } else {
+                    self.handle_checkout_failure(id).await?;
+                }
             }
             "payment_link.created" | "payment_link.updated" => {
+                let created = event.event_type.ends_with("created");
+                // Stripe also sends payment_link.created for links made through
+                // this service, which are already stored; and an update for a
+                // link never stored here is not ours to apply.
+                if held(base.get_payment_link(identifier(object)?).await)? == created {
+                    return Ok(());
+                }
                 let amount = match object["line_items"]["data"].as_array() {
                     Some(items) => items.iter().try_fold(0.0, |sum, item| {
                         let value = sum + item["amount_total"].as_f64().ok_or_else(invalid)?;
@@ -76,11 +93,14 @@ impl<S: BillingStore> StripeBillingService<S> {
                     })?,
                     None => 0.0,
                 };
+                // Stored with Stripe's object, as links made through the
+                // service are, so the record keeps its Stripe id and latest state.
                 let mut data = json!({"id":identifier(object)?,"amount":amount,
-                    "status":if event.event_type.ends_with("created") { "CREATED" } else { "UPDATED" }});
+                    "status":if created { "CREATED" } else { "UPDATED" },
+                    "providerFields":object});
                 copy_present(object, &mut data, "payment_method_types", "paymentMethods");
                 copy_present(object, &mut data, "currency", "currency");
-                if event.event_type.ends_with("created") {
+                if created {
                     base.create_payment_link(decode(data)?).await?;
                 } else {
                     base.update_payment_link(decode(data)?).await?;
@@ -224,6 +244,15 @@ fn extract_features(product: &Value) -> Vec<String> {
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
         .collect()
+}
+/// Whether a read found the record: a missing record is `false`; any other
+/// failure is still an error.
+fn held<T>(read: BlueprintResult<T>) -> BlueprintResult<bool> {
+    match read {
+        Ok(_) => Ok(true),
+        Err(error) if error.code == "billing_not_found" => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 fn decode<T: DeserializeOwned>(data: Value) -> BlueprintResult<T> {
     serde_json::from_value(data).map_err(|_| invalid())

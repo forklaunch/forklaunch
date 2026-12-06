@@ -82,6 +82,10 @@ impl CliCommand for DeleteCommand {
         let detail = fetch_resource_detail(&resolved.id)?;
 
         if !skip_confirm {
+            crate::core::interactive::require_interactive(
+                "--yes",
+                &format!("Permanently delete {}?", detail.name),
+            )?;
             println!(
                 "This will PERMANENTLY DELETE {} ({}) and its AWS infrastructure.",
                 detail.name, detail.r#type

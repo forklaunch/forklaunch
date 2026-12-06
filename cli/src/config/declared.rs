@@ -21,11 +21,7 @@
 //! release cut from a different checkout. So an unrecognised name is reported
 //! as a warning, never as a hard failure.
 
-use std::{
-    collections::HashSet,
-    io::{IsTerminal, Write},
-    path::Path,
-};
+use std::{collections::HashSet, io::Write, path::Path};
 
 use anyhow::{Result, bail};
 use dialoguer::{Confirm, theme::ColorfulTheme};
@@ -210,7 +206,7 @@ pub(crate) fn confirm_if_undeclared(
         return Ok(());
     }
 
-    if !std::io::stdin().is_terminal() {
+    if !crate::core::interactive::is_interactive() {
         log_warn!(
             stdout,
             "       Continuing: not an interactive terminal, so there is nobody to ask. Pass --force to silence this."

@@ -1,6 +1,6 @@
 {
   "name": "@forklaunch/implementation-billing-base",
-  "version": "2.0.1",
+  "version": "2.1.3",
   "description": "Billing basic implementation for forklaunch",
   "homepage": "https://github.com/forklaunch/forklaunch-js#readme",
   "bugs": {
@@ -58,7 +58,7 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@forklaunch/core": "^4.2.0",
+    "@forklaunch/core": "^4.8.0",
     "@forklaunch/interfaces-billing": "workspace:^",
     "@forklaunch/internal": "^1.2.38",
     "@forklaunch/validator": "^1.3.1",
@@ -68,8 +68,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@mikro-orm/sqlite": "7.2.13",
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2"
   },

@@ -2,6 +2,8 @@
 #[path = "support/bound_portal_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -402,7 +404,7 @@ async fn matrix(f: &Fixture) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
-        axum::serve(listener, router.into_router_with_default_mcp().unwrap())
+        axum::serve(listener, hmac_mcp::mount(router))
             .await
             .unwrap();
     });
@@ -461,9 +463,9 @@ async fn matrix(f: &Fixture) {
         receipt
     );
     assert_eq!(w.calls.load(Ordering::SeqCst), before);
-    let mcp=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recoverBoundPaymentLinkExpiration","arguments":{"params":{"publicId":public,"operationId":operation},"body":input,"headers":{"authorization":sign("POST",&path,Some(&input),"default")}}}})).send().await.unwrap().json::<Value>().await.unwrap();
+    let mcp=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign("POST",&path,Some(&input),"default")).json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recoverBoundPaymentLinkExpiration","arguments":{"params":{"publicId":public,"operationId":operation},"body":input}}})).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(mcp["result"]["isError"], false, "{mcp}");
-    let mcp=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspectBoundPaymentLinkExpiration","arguments":{"params":{"publicId":public,"operationId":operation},"headers":{"authorization":sign("GET",&inspect,None,"default")}}}})).send().await.unwrap().json::<Value>().await.unwrap();
+    let mcp=client.post(format!("{base}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign("GET",&inspect,None,"default")).json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspectBoundPaymentLinkExpiration","arguments":{"params":{"publicId":public,"operationId":operation}}}})).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(mcp["result"]["isError"], false, "{mcp}");
     sdks(&base, public, operation).await;
     assert_eq!(w.calls.load(Ordering::SeqCst), before);

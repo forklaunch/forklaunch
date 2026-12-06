@@ -82,7 +82,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-prettier": "^5.5.7",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "openapi3-ts": "^4.6.2",
     "ts-node": "^10.9.2",
     "tsup": "^9.0.0",

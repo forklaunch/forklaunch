@@ -1,7 +1,7 @@
 //! Append-only local revocation, independent of provider URL validity.
 use super::{PostgresBillingStore, StripeBindingScope, conflict, db_error, storage_error};
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintResult;
-use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 

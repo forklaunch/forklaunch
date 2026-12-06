@@ -79,11 +79,40 @@ Use this skill when the user asks to:
 
 ForkLaunch is a TypeScript-first backend framework with incremental adoption, optional static typing, and code-driven architecture. The CLI provides powerful commands for managing modular monolith applications with services, workers, and libraries.
 
-## CRITICAL: Supply ALL Arguments or the CLI Hangs
+## CRITICAL: Supply ALL Arguments
 
-**The ForkLaunch CLI will drop into interactive mode if ANY required argument is missing.** Interactive mode blocks indefinitely when run from scripts, CI, or AI assistants — the process will hang waiting for stdin input that never comes.
+**Run without a terminal, the CLI never prompts.** Any argument you leave out either takes its documented default or stops the command at once with one line naming the flag to pass, e.g. `missing --path <dir>; no terminal to ask (...)`. Read that line, add the flag, run again. Destructive commands never assume yes: pass `--yes`/`--confirm` deliberately.
 
-**YOU MUST supply every required flag on the command line. There is no way to skip interactive mode other than providing all arguments.**
+### Using the CLI from an agent
+
+Coding agents, CI and scripts run the CLI with no terminal. The CLI treats a run as
+non-interactive when stdin is not a terminal, or `CI` or `FORKLAUNCH_NONINTERACTIVE`
+is set (to anything but `0`/`false`). In that mode it never waits on a prompt:
+
+- A prompt with a safe, documented default uses it (`deploy create`: `NODE_ENV`
+  is `production`, `--compute` is `auto`; `release create`: local packaging;
+  a pinned CLI version is installed and the command re-runs with it).
+- Any other prompt fails at once with one line naming what to pass:
+  `missing --node-env <production|development>; no terminal to ask (...)`.
+- Destructive or irreversible prompts never default to yes. Pass `--yes`
+  (`delete`, `eject`, `infra delete|stop`, `environment delete`, `config unset`,
+  `org members remove`), `--confirm` (`sync`, `change` when it must purge
+  runtime files, `managed instance destroy`) or `--confirm-host`.
+- `sync` prompts are answered with `--prompts '{"<project>":{"<field>":"<value>"}}'`.
+- A deploy the platform refuses prints the platform's message and exits non-zero.
+
+A fresh app, start to finish, with no prompts:
+
+```bash
+forklaunch init application my-app --path ./my-app -o src/modules -d postgresql -v zod \
+  -f prettier -l oxlint -F express -r node -t vitest -D "My app" -A "Me" -L MIT
+cd my-app
+forklaunch init service records -d postgresql -D "Records" -p .
+forklaunch app create --name my-app --description "My app" --path .
+forklaunch release create --version 0.1.0 --local --yes
+forklaunch deploy create --release 0.1.0 -e staging --region us-east-1 \
+  --create-environment --node-env production --cluster-type platform-shared
+```
 
 **The `--path` flag** specifies where to scaffold. It defaults to the current working directory but should always be explicit when running from a script or AI assistant.
 
@@ -132,7 +161,7 @@ bun install
 # CORRECT — init a service with all flags
 forklaunch init service billing --path ./src/modules --database postgresql --description "Billing service"
 
-# WRONG — missing required flags, will hang in interactive mode
+# WRONG — missing required flags: fails at once naming the first missing flag
 forklaunch init application my-app  # missing --database, --runtime, --modules, --formatter, --linter, --test-framework, etc.
 ```
 
@@ -314,6 +343,67 @@ Adds a new controller + route + schema + service to an existing service or worke
 - Must NOT be a substring of the application name
 - Must NOT be empty or contain spaces
 - Must be unique within the service
+
+### Signing keys and post-quantum readiness of generated apps
+
+What a NEW app gets by default, and what is still classical. Existing apps are not
+changed by a CLI upgrade: their keys and dependencies stay as they are.
+
+**Post-quantum (PQ) by default:**
+- **TLS key exchange, TypeScript.** Generated TypeScript services run on the Node 26
+  image (OpenSSL 3.5), whose default TLS 1.3 key exchange is the hybrid
+  `X25519MLKEM768` (classical X25519 plus ML-KEM-768). Nothing is configured: the
+  express SSL options set no `ecdhCurve`, so the default applies, and a peer without
+  ML-KEM falls back to X25519.
+- **TLS key exchange, Rust.** rustls with the aws-lc-rs provider offers
+  `X25519MLKEM768` first. Generated Rust crates use sqlx `tls-rustls-aws-lc-rs`
+  (not `tls-rustls`, which is the ring provider and has no ML-KEM; when ring is in
+  the build, sqlx picks it). Reqwest and the AWS SDK already used aws-lc-rs; with ring out of the build,
+  Redis's rustls connection gets aws-lc-rs too.
+  This reaches a new app once it is generated against a crate release after 0.5.0.
+
+- **Token signatures the app signs and verifies itself.** New Rust IAM modules get an
+  **ML-DSA-65** (FIPS 204, post-quantum) development key once the pinned crates are
+  past 0.5.1 (Ed25519 for 0.5.1, RSA-3072 for 0.5.0 and earlier). JOSE form per
+  RFC 9964: `alg: "ML-DSA-65"`, JWKS keys `kty: "AKP"` with `pub`. Every generated
+  verifier accepts it explicitly: Rust module services through
+  `HmacJwksAuth::with_post_quantum_algorithms([PqAlgorithm::MlDsa65])`, custom Rust
+  services through `jwt_policy_from_env`, TypeScript through jose on Node 26. In
+  TypeScript, `createAppTokenSigner` / `createAppTokenVerifier` /
+  `generateAppTokenKey` (`@forklaunch/core/http`) sign and verify internal tokens
+  with ML-DSA-65 by default.
+- **Token size.** An ML-DSA-65 signature is 3309 bytes, so a token is about 4.5–5 KB.
+  Send it as `Authorization: Bearer` (framework limit 8 KB; Node and AWS ALB allow
+  16 KB per header; API Gateway REST caps all headers at 10 KB). **Never put one in a
+  cookie**: browsers cap a cookie at 4096 bytes and drop larger ones silently.
+
+**Classical, and why:**
+- **Tokens other software verifies.** TypeScript IAM (`iam-better-auth`) signs its
+  session JWTs **ES384** (P-384) for new apps. Its JWKS is read by third-party
+  OAuth/OIDC clients that cannot verify ML-DSA, and Better Auth can carry the JWT in a
+  cookie. (Better Auth's types list EdDSA/ES256/ES512/PS256/RS256; it signs through
+  jose, which does ES384. ES512 is not used because Rust `jsonwebtoken` cannot verify
+  it.) Use ES384 for any token an outside verifier must check.
+- **NSA 2026 advisory.** It flags elliptic curves other than P-384/P-521, and EdDSA,
+  for replacement (no attack details given). New apps therefore no longer default to
+  Ed25519 or P-256. Existing apps are not changed: every generated verifier keeps
+  accepting EdDSA, RS*/PS* and ES256/ES384, because existing keys and identity
+  providers use them. Migrate by rotating to an ML-DSA-65 key (internal) or ES384
+  (external) and leaving the old key in the JWKS until its tokens expire.
+- **No hybrid signatures.** A compact JWT carries one signature; an ES384 +
+  ML-DSA-65 dual signature needs JWS JSON serialization or nested tokens, which the
+  generated verifiers and most libraries do not support, so it is not offered.
+- **Production signing key.** Generate a separate one and keep it in your secret
+  store: `openssl genpkey -algorithm ML-DSA-65 | base64` (OpenSSL 3.5+; crate releases
+  after 0.5.1), `openssl genpkey -algorithm ed25519 | base64` (EdDSA), or
+  `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 | base64` (RS256;
+  3072 bits or more).
+- **Field encryption** stays AES-256-GCM (a 256-bit key is already considered safe
+  against quantum attacks). New compliant fields (`CompliantField`, `seal`) use a
+  random IV; legacy encrypted columns keep their deterministic IV so equality lookups
+  on existing rows keep working.
+- **HMAC** request signing (HMAC-SHA256) is symmetric and unaffected.
+- **External tokens** (GitHub App, Azure Foundry) stay RS256: the provider requires it.
 
 ## Workspace Architecture
 

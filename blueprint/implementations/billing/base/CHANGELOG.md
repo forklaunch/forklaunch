@@ -1,5 +1,35 @@
 # @forklaunch/implementation-billing-base
 
+## 2.1.3
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.8.0, so apps that install these packages get one copy of the framework. Core 4.8.0 adds ML-DSA-65 app tokens (createAppTokenSigner, createAppTokenVerifier, generateAppTokenKey) and an explicit allow-list for AKP keys.
+- Updated dependencies
+  - @forklaunch/interfaces-billing@2.0.4
+
+## 2.1.2
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.7.0, so apps that install these packages get one copy of the framework. Core 4.7.0 lets a model gateway create() call take an AbortSignal.
+- Updated dependencies
+  - @forklaunch/interfaces-billing@2.0.3
+
+## 2.1.1
+
+### Patch Changes
+
+- Built against @forklaunch/core 4.6.0, @forklaunch/express 2.2.3 and @forklaunch/hyper-express 2.2.3, so apps that install these packages get one copy of the framework. In core 4.6.0 a broken network connection (an HTTP/2 GOAWAY, ECONNRESET, ...) no longer exits the service, and a fresh service creates its schema on its first deploy.
+- Updated dependencies
+  - @forklaunch/interfaces-billing@2.0.2
+
+## 2.1.0
+
+### Minor Changes
+
+- 2c5cc35: Stripe webhooks for checkout sessions and payment links now reach the right records. Events carry Stripe's id (`cs_…`, `plink_…`) while records are keyed by a local id, so `checkout.session.completed` / `expired` could never find their session (and failed on every delivery), `payment_link.updated` never matched, and `payment_link.created` (also sent for links this service made) stored every link twice. The services now remember Stripe's id at creation (`localIdFor(stripeId)`: cache alias, then the stored row's `providerFields.id` with the database backup on); the webhook settles by the local id and skips objects this service did not create. Payment link and checkout session reads fall back to the database backup once the cache entry expires (it lasts an hour; links live for months, sessions 24 hours). When payment methods are chosen, requests opt out of Stripe Managed Payments (`managed_payments: { enabled: false }`, unless the caller set it), which otherwise refuses `payment_method_types` on accounts where it is on by default. Stripe's own error (type, code, message) is logged when a payment link or checkout session is refused.
+
 ## 2.0.1
 
 ### Patch Changes

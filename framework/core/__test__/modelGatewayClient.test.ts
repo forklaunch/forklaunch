@@ -55,6 +55,22 @@ function verifies(
   return match[1] === 'inst-1' && expected === match[4];
 }
 
+/** Like fetch with a server that never answers: settles only on abort. */
+function hangingFetch() {
+  const signals: (AbortSignal | undefined)[] = [];
+  const fetchImpl = ((_url: string, init: RequestInit) => {
+    const signal = init.signal ?? undefined;
+    signals.push(signal);
+    return new Promise<Response>((_resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      signal?.addEventListener('abort', () => reject(signal.reason), {
+        once: true
+      });
+    });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, signals };
+}
+
 const client = (fetchImpl: typeof fetch) =>
   createModelGatewayClient({
     gatewayUrl: 'https://platform.example.com/',
@@ -171,5 +187,44 @@ describe('model gateway client', () => {
       retryAfterSeconds: 3600,
       message: 'Monthly token budget of 1000 is spent'
     });
+  });
+
+  it('cancels a completion request when its signal aborts', async () => {
+    const { fetchImpl, signals } = hangingFetch();
+    const controller = new AbortController();
+    const pending = client(fetchImpl).chat.completions.create(
+      { model: 'terra', messages: [{ role: 'user', content: 'hi' }] },
+      { signal: controller.signal }
+    );
+    await Promise.resolve();
+    expect(signals[0]?.aborted).toBe(false);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('rejects at once when the signal has already aborted', async () => {
+    const { fetchImpl, signals } = hangingFetch();
+    await expect(
+      client(fetchImpl).chat.completions.create(
+        { model: 'terra', messages: [] },
+        { signal: AbortSignal.abort() }
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('cancels a stream request when its signal aborts', async () => {
+    const { fetchImpl, signals } = hangingFetch();
+    const controller = new AbortController();
+    const stream = client(fetchImpl).chat.completions.stream(
+      { model: 'luna', messages: [] },
+      { signal: controller.signal }
+    );
+    const next = stream.next();
+    await Promise.resolve();
+    controller.abort();
+    await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[0]?.aborted).toBe(true);
   });
 });

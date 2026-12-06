@@ -1,5 +1,45 @@
 # @forklaunch/core
 
+## 4.8.0
+
+### Minor Changes
+
+- f28ab4d: Post-quantum signed tokens. New in `@forklaunch/core/http`: `generateAppTokenKey`, `createAppTokenSigner` and `createAppTokenVerifier` sign and verify tokens an app issues and checks itself (service to service, internal JWTs) with **ML-DSA-65** (FIPS 204) by default, in the JOSE form of RFC 9964 (`alg: "ML-DSA-65"`, keys `kty: "AKP"` with `pub`, and the 32-byte seed as `priv`). `ES384` (P-384) is the option for tokens other software must verify. Both are interoperable with the Rust framework (`forklaunch_core::auth::jwt::MlDsa65SigningKey`); tests verify Rust-signed tokens here and Node-signed tokens there. ML-DSA needs Node 24.7+ (generated apps run Node 26); `supportsMlDsa()` reports it.
+
+  The JWT verifier's allow-list for `kty: "AKP"` keys is now explicit: such a key verifies only `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`, and only the one its `alg` names (`POST_QUANTUM_JWT_ALGORITHMS`). Before, an AKP key verified whatever `alg` it declared. RSA, EC, Ed25519 and HMAC verification are unchanged, so existing apps keep working.
+
+  ML-DSA-65 signatures are 3309 bytes, so a token is about 4.5–5 KB: send it as a bearer header, never in a cookie (browsers cap cookies at 4096 bytes). The signer refuses tokens over 8 KB.
+
+## 4.7.0
+
+### Minor Changes
+
+- 937089d: `chat.completions.create()` on the model gateway clients (`createModelGatewayClient`, `createPreviewModelGatewayClient`, `createLocalModelGatewayClient`) takes an optional second argument `{ signal }`, like `stream()` already did. Aborting the signal cancels the HTTP request, so a caller that gives up (for example a chat turn the user closed) no longer leaves the upstream model call running. The local client keeps its 60 s timeout alongside the caller's signal. `defineAgent` now passes the run's signal to non-streaming model calls too. The options type is exported as `ModelGatewayRequestOptions`.
+
+## 4.6.0
+
+### Minor Changes
+
+- b057526: Add `migrateOrCreateSchema` (`@forklaunch/core/persistence`), the production migrate step for generated services. Under the same advisory lock as `runMigrationsWithLock`:
+
+  - A service with no migrations whose tables do not exist yet gets its schema created from the entities (MikroORM SchemaGenerator), with a loud log line. A fresh `forklaunch init service` no longer deploys into `relation "<service>_record" does not exist`. Nothing is created when any of the service's tables already exists; missing ones are reported instead.
+  - When migrations are added later and none has run yet, leading migrations that only create tables that already exist (the initial migration from `migrate:init`) are recorded as executed instead of run, as MikroORM's own `migration:create --initial` does. Later migrations then apply normally. An initial migration whose tables only partly exist fails with an explanation.
+  - After migrating, a difference between the database and the entities is logged with its SQL (never applied).
+
+  Postgres and the other SQL databases are covered; MongoDB only runs its migrations.
+
+## 4.5.0
+
+### Minor Changes
+
+- b0e9b4c: A broken network connection no longer exits the service. The framework's `uncaughtException` / `unhandledRejection` handlers (installed with the first router, and in cluster workers) now keep the process alive for an `Error` whose own `code` is a broken-connection code (`ERR_HTTP2_SESSION_ERROR`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `UND_ERR_SOCKET`, ...; see `TRANSIENT_NETWORK_ERROR_CODES`), logging it at error level with its stack. More than 20 of them within a minute is fatal. Everything else still exits 1, now logged with its stack. This is the crash where Node 26's fetch (undici 8) negotiated HTTP/2 and one peer GOAWAY surfaced as `ERR_HTTP2_SESSION_ERROR` with no listener. New exports from `@forklaunch/core/http`: `createProcessErrorHandlers`, `isTransientNetworkError`, `TRANSIENT_NETWORK_ERROR_CODES`, and the opt-in `useHttp1ForOutboundFetch()`, which pins outbound global fetch to HTTP/1.1 (call once at startup; nothing calls it by default).
+
+## 4.4.0
+
+### Minor Changes
+
+- 91206ec: Retention can count from a date other than `createdAt`. `RetentionPolicy` takes an optional `from` naming a date property of the entity (`{ duration: RetentionDuration.days(30), action: 'delete', from: 'deletedAt' }`): `RetentionService` (and so the scheduled `enforce-retention` job) processes only rows where that property is set and older than the duration, so rows with a null `from` (an account that is still open) are never due. `from` is type-checked against the entity's properties and validated at boot (it must exist, be unclassified, and not be a relation). Policies without `from` keep counting from `createdAt` exactly as before.
+
 ## 4.3.0
 
 ### Minor Changes

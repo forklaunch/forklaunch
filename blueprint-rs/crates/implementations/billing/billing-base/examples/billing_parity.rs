@@ -100,7 +100,9 @@ async fn run(
         ("BillingPortal", "getBillingPortalSession") => get!(get_billing_portal_session),
         ("BillingPortal", "updateBillingPortalSession") => request!(update_billing_portal_session),
         ("BillingPortal", "expireBillingPortalSession") => get!(expire_billing_portal_session),
-        ("Inspect", kind) => {
+        // Inspect reads the durable row, InspectCache the cache entry, and
+        // EvictCache drops the cache entry as its TTL would.
+        (probe @ ("Inspect" | "InspectCache" | "EvictCache"), kind) => {
             let kind = match kind {
                 "Plan" => BillingKind::Plan,
                 "Subscription" => BillingKind::Subscription,
@@ -109,9 +111,18 @@ async fn run(
                 "BillingPortal" => BillingKind::BillingPortal,
                 _ => return Err(invalid()),
             };
+            if probe == "EvictCache" {
+                service.store().delete(Scope::Cache, kind, id).await?;
+                return Ok(Value::Null);
+            }
+            let scope = if probe == "Inspect" {
+                Scope::Durable
+            } else {
+                Scope::Cache
+            };
             Ok(service
                 .store()
-                .get(Scope::Durable, kind, id)
+                .get(scope, kind, id)
                 .await?
                 .unwrap_or(Value::Null))
         }

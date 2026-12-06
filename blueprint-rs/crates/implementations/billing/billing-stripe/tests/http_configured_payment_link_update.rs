@@ -2,6 +2,8 @@
 #[path = "support/bound_portal_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{
     Json, Router,
     extract::State,
@@ -159,7 +161,7 @@ async fn matrix(f: &Fixture) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        axum::serve(listener, router.into_router_with_default_mcp().unwrap())
+        axum::serve(listener, hmac_mcp::mount(router))
             .await
             .unwrap();
     });
@@ -355,8 +357,8 @@ async fn matrix(f: &Fixture) {
         state.calls.lock().await.clear();
         let path = format!("/payment-link/{id}");
         let body = json!({"amount":amount});
-        let response=http.post(format!("{url}/mcp")).header("accept","application/json, text/event-stream")
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"updatePaymentLink","arguments":{"params":{"id":id},"body":body,"headers":{"authorization":sign("PUT",&path,Some(&body),"default")}}}})).send().await.unwrap();
+        let response=http.post(format!("{url}/mcp")).header("accept","application/json, text/event-stream").header("authorization",sign("PUT",&path,Some(&body),"default"))
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"updatePaymentLink","arguments":{"params":{"id":id},"body":body}}})).send().await.unwrap();
         let result: Value = response.json().await.unwrap();
         let expected = if amount == "bad" { 400 } else { 200 };
         assert_eq!(result["result"]["isError"], expected != 200, "{result}");

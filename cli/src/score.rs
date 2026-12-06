@@ -21,8 +21,10 @@
 //! only the checklist items static analysis can actually decide (labelled with
 //! the platform's criterion ids and labels, so they match the website).
 
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -148,6 +150,31 @@ impl CliCommand for ScoreCommand {
                 .default_value("scores"),
         )
         .arg(
+            Arg::new("share_expires")
+                .long("share-expires")
+                .value_name("never|DAYS")
+                .help(
+                    "How long the share link works: a number of days, or never (scores links \
+                     only: the link then works until you revoke it). Defaults to the platform's \
+                     default (30 days for scores, 14 for full). A full link always expires, at \
+                     most 30 days.",
+                )
+                .value_parser(parse_share_expiry),
+        )
+        .arg(
+            Arg::new("reshare")
+                .long("reshare")
+                .value_name("LINK")
+                .help(
+                    "Make a new link to the card behind one of your existing share links (the \
+                     URL or its token), without scoring again. Takes --share and \
+                     --share-expires, e.g. `forklaunch score --reshare <url> --share scores \
+                     --share-expires never`. The old link keeps working until it expires or you \
+                     revoke it.",
+                )
+                .conflicts_with_all(["offline", "job", "no_share", "min_score", "prompt"]),
+        )
+        .arg(
             Arg::new("job")
                 .long("job")
                 .value_name("JOB_ID")
@@ -158,6 +185,20 @@ impl CliCommand for ScoreCommand {
                 .conflicts_with("offline"),
         )
         .arg(
+            Arg::new("cancel")
+                .long("cancel")
+                .value_name("JOB_ID")
+                .help(
+                    "Stop an analysis that is queued or running, by its job id. Its source and \
+                     partial results are discarded and nothing is recorded. Only the person who \
+                     started it, or an admin of its organization, can cancel it.",
+                )
+                .conflicts_with_all([
+                    "offline", "job", "reshare", "share", "share_expires", "no_share",
+                    "min_score", "prompt", "prompt_scope",
+                ]),
+        )
+        .arg(
             Arg::new("min_score")
                 .long("min-score")
                 .help("Exit non-zero if the overall score is below this (0-100). For CI gating.")
@@ -166,12 +207,34 @@ impl CliCommand for ScoreCommand {
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
+        let share_spec = ShareSpec::new(
+            matches
+                .get_one::<String>("share")
+                .map(String::as_str)
+                .unwrap_or("scores"),
+            matches
+                .get_one::<ShareExpiry>("share_expires")
+                .copied()
+                .unwrap_or(ShareExpiry::Default),
+        )?;
+        if let Some(job_id) = matches.get_one::<String>("cancel") {
+            return cancel_job(&AuthMode::detect(), job_id, matches.get_flag("json"));
+        }
+        if let Some(link) = matches.get_one::<String>("reshare") {
+            return reshare(
+                &AuthMode::detect(),
+                link,
+                &share_spec,
+                matches.get_flag("json"),
+                matches.get_flag("pretty"),
+            );
+        }
         let workspace = Workspace::locate(matches)?;
-        // What the share link shows; None when no link is wanted.
+        // What the share link shows and how long it lives; None when no link is wanted.
         let share_scope = if matches.get_flag("no_share") {
             None
         } else {
-            matches.get_one::<String>("share").map(String::as_str)
+            Some(&share_spec)
         };
         let app_root = workspace.root.clone();
         let json_out = matches.get_flag("json");
@@ -380,8 +443,8 @@ fn score_via_api(
     // The platform application this project is bound to: its deployed instance
     // counts decide the card's hosting criteria (read server-side as the caller).
     application_id: Option<&str>,
-    // The share link's scope (scores or full); None mints no link.
-    share_scope: Option<&str>,
+    // The share link's scope and lifetime; None mints no link.
+    share_scope: Option<&ShareSpec>,
     quiet: bool,
     // What the platform's remediation prompt covers: not-met, undecided or both.
     prompt_scope: &str,
@@ -440,8 +503,8 @@ fn score_via_api(
 fn collect_job(
     auth: &AuthMode,
     job_id: &str,
-    // The share link's scope (scores or full); None mints no link.
-    share_scope: Option<&str>,
+    // The share link's scope and lifetime; None mints no link.
+    share_scope: Option<&ShareSpec>,
     quiet: bool,
     prompt_scope: &str,
 ) -> Result<(Value, Option<String>, Option<String>)> {
@@ -455,8 +518,8 @@ fn collect_job(
         .and_then(Value::as_str)
         .map(str::to_string);
 
-    let share_url = if let Some(scope) = share_scope {
-        mint_share(auth, job_id, scope).unwrap_or(None)
+    let share_url = if let Some(spec) = share_scope {
+        mint_share(auth, job_id, spec).unwrap_or(None)
     } else {
         None
     };
@@ -624,7 +687,8 @@ fn poll_job(auth: &AuthMode, job_id: &str, prompt_scope: &str, quiet: bool) -> R
         if started.elapsed() > POLL_TIMEOUT {
             anyhow::bail!(
                 "analysis did not finish within {} minutes. It is still running on the server: pick \
-                 it up with `forklaunch score --job {job_id}`.",
+                 it up with `forklaunch score --job {job_id}`, or stop it with \
+                 `forklaunch score --cancel {job_id}`.",
                 POLL_TIMEOUT.as_secs() / 60
             );
         }
@@ -685,25 +749,268 @@ fn poll_job(auth: &AuthMode, job_id: &str, prompt_scope: &str, quiet: bool) -> R
     }
 }
 
+/// The cancel route for a job id. Job ids are v4 UUIDs; anything else is
+/// refused here rather than spliced into the request path.
+fn cancel_path(job_id: &str) -> Result<String> {
+    let id = job_id.trim();
+    let valid = id.len() == 36
+        && id.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    if !valid {
+        anyhow::bail!("{job_id} is not an analysis job id");
+    }
+    Ok(format!("/job/{}/cancel", id.to_ascii_lowercase()))
+}
+
+/// What the cancel route's answer means for the person who asked.
+fn cancel_outcome(job_id: &str, status: u16, body: &str) -> Result<String> {
+    let reason = || {
+        serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+    };
+    match status {
+        200..=299 => Ok(format!(
+            "Cancelled analysis {job_id}. Nothing was recorded and its uploaded source was \
+             deleted."
+        )),
+        404 => anyhow::bail!(
+            "no analysis job {job_id} in your organization. Check the id, and that you are \
+             signed in to the organization that started it (`forklaunch whoami`)."
+        ),
+        403 => anyhow::bail!(
+            "{}",
+            reason().unwrap_or_else(|| {
+                "only the person who started this analysis, or an admin of your organization, \
+                 can cancel it."
+                    .to_string()
+            })
+        ),
+        409 => anyhow::bail!(
+            "analysis {job_id} has already finished, so there is nothing to cancel. Read its \
+             card with `forklaunch score --job {job_id}`."
+        ),
+        _ => Err(api_error(status, body)),
+    }
+}
+
+/// `--cancel`: stop a queued or running analysis on the platform.
+fn cancel_job(auth: &AuthMode, job_id: &str, json_out: bool) -> Result<()> {
+    let path = cancel_path(job_id)?;
+    let response = post_with_auth(auth, &studio_url(&path), json!({}))
+        .context("could not reach the analysis API")?;
+    let status = response.status().as_u16();
+    let body = response.text().unwrap_or_default();
+    let message = cancel_outcome(job_id, status, &body)?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::from_str::<Value>(&body).unwrap_or_else(|_| json!({ "jobId": job_id }))
+        );
+    } else {
+        println!();
+        println!("  {message}");
+        println!();
+    }
+    Ok(())
+}
+
+/// How long a share link lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareExpiry {
+    /// The platform's default for the scope.
+    Default,
+    /// A number of days (the platform caps it: 365 for scores, 30 for full).
+    Days(u32),
+    /// No end date: a scores link that works until it is revoked.
+    Never,
+}
+
+/// `--share-expires`: `never`, or a whole number of days from 1 to 365.
+fn parse_share_expiry(value: &str) -> std::result::Result<ShareExpiry, String> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("never") {
+        return Ok(ShareExpiry::Never);
+    }
+    match value.parse::<u32>() {
+        Ok(days) if (1..=365).contains(&days) => Ok(ShareExpiry::Days(days)),
+        _ => Err("expected `never` or a number of days from 1 to 365".to_string()),
+    }
+}
+
+/// What a share link shows and how long it lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShareSpec {
+    scope: String,
+    expires: ShareExpiry,
+}
+
+impl ShareSpec {
+    /// A full link carries findings and code and always expires; refuse
+    /// `never` for it here rather than send a request the platform refuses.
+    fn new(scope: &str, expires: ShareExpiry) -> Result<Self> {
+        if scope == "full" && expires == ShareExpiry::Never {
+            anyhow::bail!(
+                "a full report link always expires (at most 30 days). Only a scores link \
+                 (--share scores) can be made permanent with --share-expires never."
+            );
+        }
+        Ok(Self {
+            scope: scope.to_string(),
+            expires,
+        })
+    }
+}
+
+/// The card a share link is made for.
+enum ShareSource<'a> {
+    /// The card of an analysis job the caller holds.
+    Job(&'a str),
+    /// The card behind one of the caller's own share links (its token).
+    Link(&'a str),
+}
+
 /// Mint a revocable share link. Best-effort: a scored card the caller can see
 /// is worth more than an error because the link step failed.
-fn mint_share(auth: &AuthMode, job_id: &str, scope: &str) -> Result<Option<String>> {
-    let response = post_with_auth(auth, &studio_url("/share"), share_request(job_id, scope))?;
+fn mint_share(auth: &AuthMode, job_id: &str, spec: &ShareSpec) -> Result<Option<String>> {
+    let response = post_with_auth(
+        auth,
+        &studio_url("/share"),
+        share_request(ShareSource::Job(job_id), spec),
+    )?;
     if !response.status().is_success() {
         return Ok(None);
     }
     let body: Value = response.json()?;
-    Ok(body
-        .get("sharePath")
+    Ok(share_url_of(&body))
+}
+
+fn share_url_of(body: &Value) -> Option<String> {
+    body.get("sharePath")
         .and_then(Value::as_str)
-        .map(|path| format!("{}{}", get_platform_ui_url(), path)))
+        .map(|path| format!("{}{}", get_platform_ui_url(), path))
 }
 
 /// The share request. `scores` is the redacted card (scores, counts and
 /// requirement titles); `full` is the card its owner sees, findings and data
-/// flows included, which the platform expires sooner.
-fn share_request(job_id: &str, scope: &str) -> Value {
-    json!({ "jobId": job_id, "scope": scope })
+/// flows included, which the platform expires sooner and never makes
+/// permanent.
+fn share_request(source: ShareSource<'_>, spec: &ShareSpec) -> Value {
+    let mut body = match source {
+        ShareSource::Job(job_id) => json!({ "jobId": job_id, "scope": spec.scope }),
+        ShareSource::Link(token) => json!({ "fromShare": token, "scope": spec.scope }),
+    };
+    match spec.expires {
+        ShareExpiry::Default => {}
+        ShareExpiry::Days(days) => body["ttlDays"] = json!(days),
+        ShareExpiry::Never => body["noExpiry"] = json!(true),
+    }
+    body
+}
+
+/// The token in a share link: the last path segment of a
+/// `https://forklaunch.com/report-card/<token>` URL, or the token itself.
+/// (A `/report-card/<application id>` badge page is not a share link; its id
+/// is refused by the platform as an unknown token.)
+fn share_token(link: &str) -> Result<String> {
+    let trimmed = link.trim();
+    let path = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    let token = path.rsplit('/').next().unwrap_or_default();
+    // Share tokens are v4 UUIDs.
+    let valid = token.len() == 36
+        && token.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    if !valid {
+        anyhow::bail!("{link} is not a report card share link or token");
+    }
+    Ok(token.to_string())
+}
+
+/// `--reshare`: a new link to the card behind one of the caller's own links,
+/// without scoring again. Unlike the link minted after a score, failure here
+/// is the whole command, so it is reported rather than swallowed.
+fn reshare(
+    auth: &AuthMode,
+    link: &str,
+    spec: &ShareSpec,
+    json_out: bool,
+    pretty: bool,
+) -> Result<()> {
+    let token = share_token(link)?;
+    let response = post_with_auth(
+        auth,
+        &studio_url("/share"),
+        share_request(ShareSource::Link(&token), spec),
+    )
+    .context("could not reach the analysis API")?;
+    let status = response.status().as_u16();
+    if status == 404 {
+        anyhow::bail!(
+            "no share link {token} that you can manage. Sign in to the account (and \
+             organization) that made it: `forklaunch login`."
+        );
+    }
+    if !response.status().is_success() {
+        let body = response.text().unwrap_or_default();
+        return Err(api_error(status, &body));
+    }
+    let body: Value = response.json().context("could not read the new link")?;
+    let url = share_url_of(&body).context("the platform returned no link")?;
+    if json_out {
+        let out = json!({
+            "shareUrl": url,
+            "token": body.get("token"),
+            "scope": body.get("scope"),
+            "expiresAt": body.get("expiresAt"),
+            "permanent": body.get("permanent"),
+            "applicationId": body.get("applicationId"),
+            "cardId": body.get("cardId"),
+        });
+        println!(
+            "{}",
+            if pretty {
+                serde_json::to_string_pretty(&out)?
+            } else {
+                serde_json::to_string(&out)?
+            }
+        );
+        return Ok(());
+    }
+    let expiry = match body.get("expiresAt").and_then(Value::as_str) {
+        Some(at) => format!("expires {at}"),
+        None => "no expiry: works until you revoke it".to_string(),
+    };
+    println!();
+    println!("  {}", bold(&format!("Report card: {url}")));
+    println!(
+        "  {}",
+        dim(&format!(
+            "{} link, {expiry}. Revoke it from the report's share panel.",
+            spec.scope
+        ))
+    );
+    if let (Some(app), Some(card)) = (
+        body.get("applicationId").and_then(Value::as_str),
+        body.get("cardId").and_then(Value::as_str),
+    ) {
+        println!("  {}", dim(&format!("Card {card} (application {app})")));
+    }
+    println!();
+    Ok(())
 }
 
 /// Turn the API's status codes into something a person can act on. The tiering
@@ -994,6 +1301,62 @@ mod tests {
     }
 
     #[test]
+    fn cancel_posts_to_the_jobs_own_cancel_route() {
+        assert_eq!(
+            studio_url(&cancel_path("0F8FAD5B-D9CB-469F-A165-70867728950E").unwrap()),
+            format!(
+                "{}/studio-orchestrator/analysis/job/0f8fad5b-d9cb-469f-a165-70867728950e/cancel",
+                get_studio_orchestrator_api_url()
+            )
+        );
+        for bad in [
+            "",
+            "../share",
+            "0f8fad5b-d9cb-469f-a165-70867728950e/x",
+            "not-a-job",
+        ] {
+            assert!(cancel_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cancel_answers_say_what_happened() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert!(
+            cancel_outcome(id, 200, "{}")
+                .unwrap()
+                .starts_with("Cancelled analysis")
+        );
+        let not_found = cancel_outcome(id, 404, "").unwrap_err().to_string();
+        assert!(not_found.contains("no analysis job"), "{not_found}");
+        let refused = cancel_outcome(id, 403, r#"{"error":"Only the person who started it."}"#)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(refused, "Only the person who started it.");
+        let finished = cancel_outcome(id, 409, "").unwrap_err().to_string();
+        assert!(finished.contains("already finished"), "{finished}");
+        let signed_out = cancel_outcome(id, 401, "").unwrap_err().to_string();
+        assert!(signed_out.contains("not signed in"), "{signed_out}");
+    }
+
+    #[test]
+    fn cancel_stands_alone() {
+        // The binary gives the root command its version; standing alone it needs one.
+        let command = ScoreCommand::new().command().version("0.0.0");
+        assert!(
+            command
+                .clone()
+                .try_get_matches_from(["score", "--cancel", "x", "--job", "y"])
+                .is_err()
+        );
+        assert!(
+            command
+                .try_get_matches_from(["score", "--cancel", "0f8fad5b-d9cb-469f-a165-70867728950e"])
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn the_prompt_scope_rides_on_the_job_poll_only_when_asked() {
         assert_eq!(job_path("j1", "not-met"), "/job/j1");
         assert_eq!(job_path("j1", "undecided"), "/job/j1?promptScope=undecided");
@@ -1114,9 +1477,76 @@ mod tests {
     /// exactly "full" as the redacted card.
     #[test]
     fn the_share_request_carries_its_scope() {
-        assert_eq!(share_request("j1", "full")["scope"], "full");
-        assert_eq!(share_request("j1", "scores")["scope"], "scores");
-        assert_eq!(share_request("j1", "full")["jobId"], "j1");
+        let full = ShareSpec::new("full", ShareExpiry::Default).unwrap();
+        let scores = ShareSpec::new("scores", ShareExpiry::Default).unwrap();
+        assert_eq!(
+            share_request(ShareSource::Job("j1"), &full)["scope"],
+            "full"
+        );
+        assert_eq!(
+            share_request(ShareSource::Job("j1"), &scores)["scope"],
+            "scores"
+        );
+        assert_eq!(share_request(ShareSource::Job("j1"), &full)["jobId"], "j1");
+        // The platform default applies when no lifetime is given.
+        let body = share_request(ShareSource::Job("j1"), &scores);
+        assert!(body.get("ttlDays").is_none() && body.get("noExpiry").is_none());
+    }
+
+    #[test]
+    fn share_expires_takes_never_or_days() {
+        assert_eq!(parse_share_expiry("never"), Ok(ShareExpiry::Never));
+        assert_eq!(parse_share_expiry("NEVER"), Ok(ShareExpiry::Never));
+        assert_eq!(parse_share_expiry("7"), Ok(ShareExpiry::Days(7)));
+        assert_eq!(parse_share_expiry("365"), Ok(ShareExpiry::Days(365)));
+        for bad in ["0", "366", "-1", "forever", "", "7d"] {
+            assert!(parse_share_expiry(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_permanent_link_is_a_scores_link() {
+        let never = ShareSpec::new("scores", ShareExpiry::Never).unwrap();
+        let body = share_request(ShareSource::Job("j1"), &never);
+        assert_eq!(body["noExpiry"], true);
+        assert!(body.get("ttlDays").is_none());
+        let days = ShareSpec::new("scores", ShareExpiry::Days(90)).unwrap();
+        assert_eq!(share_request(ShareSource::Job("j1"), &days)["ttlDays"], 90);
+        // A full link carries findings and code: it always expires.
+        assert!(ShareSpec::new("full", ShareExpiry::Never).is_err());
+        assert!(ShareSpec::new("full", ShareExpiry::Days(7)).is_ok());
+    }
+
+    #[test]
+    fn reshare_names_the_link_not_a_job() {
+        let never = ShareSpec::new("scores", ShareExpiry::Never).unwrap();
+        let body = share_request(ShareSource::Link("tok-1"), &never);
+        assert_eq!(body["fromShare"], "tok-1");
+        assert!(body.get("jobId").is_none());
+        assert_eq!(body["noExpiry"], true);
+    }
+
+    #[test]
+    fn a_share_link_or_its_token_names_the_token() {
+        let token = "00000000-0000-4000-8000-000000000001";
+        for link in [
+            token.to_string(),
+            format!("https://forklaunch.com/report-card/{token}"),
+            format!("https://forklaunch.com/report-card/{token}/"),
+            format!("https://forklaunch.com/report-card/{token}?utm=x#top"),
+            format!("  {token}\n"),
+        ] {
+            assert_eq!(share_token(&link).unwrap(), token, "{link}");
+        }
+        for bad in [
+            "",
+            "https://forklaunch.com/report-card/",
+            "a b",
+            "../x?",
+            "00000000-0000-4000-8000-00000000000",
+        ] {
+            assert!(share_token(bad).is_err(), "{bad}");
+        }
     }
 
     /// A folder with no manifest is named after its directory.
@@ -1187,8 +1617,9 @@ mod tests {
 
 #[cfg(test)]
 mod prompt_tests {
-    use super::offline_prompt;
     use serde_json::json;
+
+    use super::offline_prompt;
 
     fn card() -> serde_json::Value {
         json!({

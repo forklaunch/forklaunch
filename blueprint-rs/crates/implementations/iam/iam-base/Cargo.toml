@@ -8,42 +8,61 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips", "aws-lc-rs?/fips"]
 default = []
-postgres = ["dep:sqlx", "forklaunch-core/postgres", "forklaunch-core/encryption", "dep:sha2", "tokio/rt-multi-thread", "tokio/macros"]
+postgres = ["dep:sqlx", "forklaunch-core/postgres", "forklaunch-core/encryption", "tokio/rt-multi-thread", "tokio/macros"]
 oidc-sessions = ["postgres", "forklaunch-core/auth"]
-jwt-sessions = ["postgres", "dep:jsonwebtoken", "dep:base64"]
+jwt-sessions = ["postgres", "dep:jsonwebtoken", "dep:aws-lc-rs"]
 # `iam --seed`: roles and login users from a TOML seed file.
 seed = ["postgres", "dep:toml"]
 browser-sessions = ["postgres", "dep:tower-sessions", "dep:async-trait", "forklaunch-axum?/cookie-session"]
 # Contract-bound HTTP handlers for generated IAM services.
 http = ["postgres", "dep:axum", "dep:forklaunch-axum", "dep:form_urlencoded", "dep:tracing", "dep:tower-http"]
+# Better Auth wire-compatible auth under /api/auth (plan/IAM-BASE-FIPS-AUTH.md):
+# every cryptographic operation runs in AWS-LC (the FIPS module with `fips`).
+auth = ["http", "sqlx/chrono", "dep:aws-lc-rs", "dep:percent-encoding", "dep:reqwest", "dep:url", "forklaunch-core/encryption", "forklaunch-core/instance-gateway"]
+# The contract's test-only routes under {base}/__conformance. Never enabled by
+# release images; at runtime they also need IAM_CONFORMANCE_HOOKS_TOKEN outside
+# production (section 14).
+conformance-hooks = ["auth"]
 
 [dependencies]
 tower-sessions = { version = "0.15", optional = true }
 async-trait = { version = "0.1", optional = true }
-forklaunch-iam-interface = { version = "=0.5.0", path = "../../../interfaces/iam-interface" }
+forklaunch-iam-interface = { version = "=0.5.2", path = "../../../interfaces/iam-interface" }
 
+# Verifies existing Argon2id hashes; FIPS builds write PBKDF2 (credentials.rs).
 argon2 = "0.6"
-getrandom = "0.4"
+# Verifies imported Better Auth scrypt hashes once, before the rehash to PBKDF2
+# (contract section 7). Never used to write a hash.
+scrypt = { version = "0.11", default-features = false }
+# NFKC before PBKDF2, as Better Auth normalizes before scrypt.
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
-forklaunch-core = { version = "=0.5.0", path = "../../../../../framework-rs/crates/core", features = ["auth", "oidc", "http", "domain"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json", "migrate", "macros"], optional = true }
+forklaunch-core = { version = "=0.5.2", path = "../../../../../framework-rs/crates/core", features = ["auth", "oidc", "http", "domain", "crypto"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "migrate", "macros"], optional = true }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 regex = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-sha2 = { version = "0.11", optional = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
+# AWS-LC: auth crypto (FIPS module with `fips`) and ML-DSA-65 session
+# signing (jsonwebtoken has no ML-DSA algorithm).
+aws-lc-rs = { version = "1.19", optional = true }
 base16ct = { version = "1", features = ["alloc"] }
 axum = { version = "0.8", optional = true }
-forklaunch-axum = { version = "=0.5.0", path = "../../../../../framework-rs/crates/axum", features = ["remote-jwks"], optional = true }
+forklaunch-axum = { version = "=0.5.2", path = "../../../../../framework-rs/crates/axum", features = ["remote-jwks"], optional = true }
 form_urlencoded = { version = "1", optional = true }
-base64 = { version = "0.22", optional = true }
+base64 = "0.22"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
 tracing = { version = "0.1", optional = true }
 tower-http = { version = "0.7", features = ["cors"], optional = true }
+percent-encoding = { version = "2", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"], optional = true }
+url = { version = "2", optional = true }
 
 [[example]]
 name = "canonical_iam"
@@ -56,7 +75,7 @@ workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal"] }
 # canonical_iam: the TypeScript/Rust HTTP parity fixture (rust_canonical_http_parity).
 axum = "0.8"
-forklaunch-axum = { version = "=0.5.0", path = "../../../../../framework-rs/crates/axum" }
-forklaunch-validator = { version = "=0.5.0", path = "../../../../../framework-rs/crates/validator" }
+forklaunch-axum = { version = "=0.5.2", path = "../../../../../framework-rs/crates/axum" }
+forklaunch-validator = { version = "=0.5.2", path = "../../../../../framework-rs/crates/validator" }
 form_urlencoded = "1"
 tower = { version = "0.5", features = ["util"] }

@@ -57,8 +57,8 @@ application.write_text(text.replace('    Ok(router)', '''    let fixture = crate
 # Its tools call authenticated routes, so the MCP endpoint needs the same
 # credential check; without one it refuses every request.
 text = application.read_text()
-assert '.with_cors_origins(cors_origins)' in text
-application.write_text(text.replace('.with_cors_origins(cors_origins)', '.with_cors_origins(cors_origins)\n        .map(|application| application.with_mcp_authenticate(crate::policy_fixture::mcp_authenticate()))', 1))
+assert 'state.auth.mcp_authenticate(&contracts::registry())' in text
+application.write_text(text.replace('state.auth.mcp_authenticate(&contracts::registry())', 'crate::policy_fixture::mcp_authenticate()', 1))
 PY
 cargo build -p authorization
 cargo test --manifest-path "$REPO_ROOT/framework-rs/Cargo.toml" -p forklaunch-core --features oidc oidc

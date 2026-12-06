@@ -79,7 +79,7 @@ def initialize(description):
 
 try:
     initialize('Rust-first attachment')
-    run('init', 'service', 'native-api', '--language', 'rust', '-D', 'Native API')
+    run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API')
     run('init', 'library', 'native-models', '--language', 'rust', '-D', 'Native models')
     source = app / 'modules/native-api/lib.rs'
     source.write_text(source.read_text() + '\npub const APPLICATION_OWNED: bool = true;\n')
@@ -155,7 +155,7 @@ try:
     ]:
         app = root / (kind + '-first')
         initialize('First TypeScript project after native service')
-        run('init', 'service', 'native-api', '--language', 'rust', '-D', 'Existing native service')
+        run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Existing native service')
         native_source = (app / 'modules/native-api/lib.rs').read_bytes()
         run('init', kind, 'legacy-first', '--language', 'typescript', *options)
         manifest = tomllib.loads((app / '.forklaunch/manifest.toml').read_text())
@@ -166,12 +166,12 @@ try:
         assert not (app / 'sdks').exists()
         assert (app / 'modules/native-api/lib.rs').read_bytes() == native_source
         assert (app / f'modules/{project_name}/package.json').is_file()
-        run('init', 'service', 'second-native', '--language', 'rust', '-D', 'Native API after attachment')
+        run('init', 'service', 'second-native', '--language', 'rust', '--database', 'none', '-D', 'Native API after attachment')
         assert (app / 'Dockerfile.rust').is_file()
         print(f'PASS first TypeScript {kind} attachment and subsequent native initialization', flush=True)
     app = root / 'conflict'
     initialize('Reserved project collision')
-    run('init', 'service', 'native-api', '--language', 'rust', '-D', 'Native API')
+    run('init', 'service', 'native-api', '--language', 'rust', '--database', 'none', '-D', 'Native API')
     before = snapshot()
     failed = run('init', 'library', 'core', '--language', 'rust', '-D', 'Conflicting core', success=False)
     assert 'already' in failed.stderr + failed.stdout

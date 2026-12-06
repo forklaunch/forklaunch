@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fs::File, io::Write, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use flate2::{Compression, write::GzEncoder};
@@ -22,9 +27,16 @@ pub(crate) struct UploadUrlResponse {
 /// Create a tarball of the modules directory, respecting .gitignore and .flignore.
 /// Paths in the tarball are relative to `app_root`, preserving the modules_path descent
 /// (e.g. if modules_path is `<app_root>/packages/modules`, files appear as `packages/modules/...`).
+///
+/// `build_files` are added as well when they sit outside `modules_path`: the
+/// Dockerfiles (and their ignore files) the release's image build uses. A
+/// scaffolded TypeScript app keeps its Dockerfile at `app_root`, so without
+/// them the platform has nothing to build. Nothing else outside
+/// `modules_path` is packaged.
 pub(crate) fn create_app_tarball(
     app_root: &Path,
     modules_path: &Path,
+    build_files: &[PathBuf],
     output_path: &Path,
 ) -> Result<()> {
     let tar_gz = File::create(output_path)
@@ -62,11 +74,7 @@ pub(crate) fn create_app_tarball(
         // .env.local) can shadow the real environment once baked into the
         // image. .gitignore already drops .env.local, but this covers the
         // tracked placeholders and anything .gitignore misses.
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map_or(false, |n| n.starts_with(".env"))
-        {
+        if is_env_file(path) {
             continue;
         }
 
@@ -87,6 +95,21 @@ pub(crate) fn create_app_tarball(
         }
     }
 
+    for path in build_files {
+        if path.starts_with(modules_path) || !path.starts_with(app_root) || !path.is_file() {
+            continue;
+        }
+        if is_env_file(path) {
+            continue;
+        }
+        let relative_path = path
+            .strip_prefix(app_root)
+            .with_context(|| format!("Failed to get relative path for {:?}", path))?;
+        tar.append_path_with_name(path, relative_path)
+            .with_context(|| format!("Failed to add {:?} to tarball", relative_path))?;
+        file_count += 1;
+    }
+
     tar.finish().with_context(|| "Failed to finalize tarball")?;
 
     if file_count == 0 {
@@ -94,6 +117,12 @@ pub(crate) fn create_app_tarball(
     }
 
     Ok(())
+}
+
+fn is_env_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map_or(false, |n| n.starts_with(".env"))
 }
 
 fn upload_url_request_body(application_id: &str, version: &str, content_length: u64) -> Value {
@@ -403,7 +432,7 @@ mod tests {
         .unwrap();
 
         let tarball_path = app_root.join(".forklaunch").join("release-code.tar.gz");
-        create_app_tarball(app_root, app_root, &tarball_path).unwrap();
+        create_app_tarball(app_root, app_root, &[], &tarball_path).unwrap();
 
         let tarball = File::open(tarball_path).unwrap();
         let decoder = GzDecoder::new(tarball);
@@ -424,6 +453,63 @@ mod tests {
             !entries
                 .iter()
                 .any(|entry| entry.starts_with("node_modules/"))
+        );
+    }
+
+    #[test]
+    fn create_app_tarball_adds_only_the_build_files_outside_modules() {
+        let temp_dir = TempDir::new().unwrap();
+        let app_root = temp_dir.path();
+        let modules = app_root.join("src/modules");
+        for file in [
+            "Dockerfile",
+            "Dockerfile.dockerignore",
+            "notes.txt",
+            ".env",
+            "src/modules/package.json",
+            "src/modules/orders/index.ts",
+            "src/modules/.env.local",
+        ] {
+            let path = app_root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x\n").unwrap();
+        }
+
+        let tarball_path = app_root.join(".forklaunch").join("release-code.tar.gz");
+        fs::create_dir_all(tarball_path.parent().unwrap()).unwrap();
+        create_app_tarball(
+            app_root,
+            &modules,
+            &[
+                app_root.join("Dockerfile"),
+                app_root.join("Dockerfile.dockerignore"),
+                // Never packaged, even when named: an env file, a file that
+                // is already in modules, and one that does not exist.
+                app_root.join(".env"),
+                modules.join("package.json"),
+                app_root.join("Missing.Dockerfile"),
+            ],
+            &tarball_path,
+        )
+        .unwrap();
+
+        let tarball = File::open(tarball_path).unwrap();
+        let mut archive = Archive::new(GzDecoder::new(tarball));
+        let mut entries = archive
+            .entries()
+            .unwrap()
+            .map(|entry| entry.unwrap().path().unwrap().to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        entries.sort();
+
+        assert_eq!(
+            entries,
+            vec![
+                "Dockerfile",
+                "Dockerfile.dockerignore",
+                "src/modules/orders/index.ts",
+                "src/modules/package.json",
+            ]
         );
     }
 }

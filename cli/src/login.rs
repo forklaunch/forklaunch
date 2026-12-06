@@ -220,7 +220,7 @@ fn device_login_decision(forced: bool, stdin_tty: bool, stdout_tty: bool) -> boo
 fn device_login_is_usable() -> bool {
     device_login_decision(
         std::env::var("FORKLAUNCH_FORCE_DEVICE_LOGIN").is_ok_and(|v| !v.is_empty()),
-        std::io::stdin().is_terminal(),
+        crate::core::interactive::is_interactive(),
         std::io::stdout().is_terminal(),
     )
 }

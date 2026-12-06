@@ -7,10 +7,7 @@
 //! on it, asked "production or development?" and would have created the
 //! environment on that application (Main Street, Sept 2026).
 
-use std::{
-    io::{IsTerminal, Write},
-    process::Command,
-};
+use std::{io::Write, process::Command};
 
 use anyhow::{Result, bail};
 use dialoguer::{Confirm, theme::ColorfulTheme};
@@ -37,6 +34,9 @@ struct EnvironmentsResponse {
 #[derive(Debug, Deserialize)]
 struct EnvironmentRow {
     name: String,
+    /// One row per environment and region.
+    #[serde(default)]
+    region: Option<String>,
 }
 
 pub(crate) struct DeployTarget {
@@ -46,6 +46,8 @@ pub(crate) struct DeployTarget {
     /// routes), so the caller cannot tell and must not refuse on it.
     pub(crate) environment_exists: Option<bool>,
     pub(crate) existing_environments: Vec<String>,
+    /// The regions the platform lists for the targeted environment.
+    pub(crate) environment_regions: Vec<String>,
 }
 
 /// Same repository, whatever the spelling: `git@github.com:o/r.git`,
@@ -97,6 +99,7 @@ pub(crate) fn resolve_target(
         repository: manifest_repository.map(str::to_string),
         environment_exists: None,
         existing_environments: Vec::new(),
+        environment_regions: Vec::new(),
     };
     if auth_mode.is_hmac() {
         return target;
@@ -124,6 +127,16 @@ pub(crate) fn resolve_target(
     ) {
         if resp.status().is_success() {
             if let Ok(envs) = resp.json::<EnvironmentsResponse>() {
+                let mut regions: Vec<String> = envs
+                    .environments
+                    .iter()
+                    .filter(|e| e.name.eq_ignore_ascii_case(environment))
+                    .filter_map(|e| e.region.clone())
+                    .filter(|r| !r.is_empty())
+                    .collect();
+                regions.sort();
+                regions.dedup();
+                target.environment_regions = regions;
                 let mut names: Vec<String> =
                     envs.environments.into_iter().map(|e| e.name).collect();
                 names.sort();
@@ -213,7 +226,7 @@ pub(crate) fn confirm_target(
         ),
     }
 
-    let interactive = std::io::stdin().is_terminal();
+    let interactive = crate::core::interactive::is_interactive();
     match gate(
         target,
         local_origin_url().as_deref(),
@@ -278,6 +291,7 @@ mod tests {
             repository: repo.map(str::to_string),
             environment_exists: exists,
             existing_environments: vec!["demo".into()],
+            environment_regions: Vec::new(),
         }
     }
 

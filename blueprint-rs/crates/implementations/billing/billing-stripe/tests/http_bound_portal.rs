@@ -1,6 +1,8 @@
 #![cfg(feature = "bound-checkout")]
 #[path = "support/bound_portal_fixture.rs"]
 mod fixture;
+#[path = "support/hmac_mcp.rs"]
+mod hmac_mcp;
 use axum::{
     Json, Router,
     extract::State,
@@ -136,10 +138,19 @@ async fn value(response: reqwest::Response) -> Value {
     );
     response.json().await.unwrap()
 }
-async fn rpc(client: &Client, base: &str, method: &str, params: Value) -> Value {
+/// One MCP request. `authorization` is the credential on the MCP request
+/// itself, which is the only place a tool's route takes its credential from.
+async fn rpc(
+    client: &Client,
+    base: &str,
+    authorization: &str,
+    method: &str,
+    params: Value,
+) -> Value {
     let response = client
         .post(format!("{base}/mcp"))
         .header("accept", "application/json, text/event-stream")
+        .header("authorization", authorization)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
@@ -397,7 +408,7 @@ async fn matrix(f: &Fixture) {
             .with_client_struct("BoundPortalClient"),
     )
     .unwrap();
-    let (base, stop, task) = serve(router.into_router_with_default_mcp().unwrap()).await;
+    let (base, stop, task) = serve(hmac_mcp::mount(router)).await;
     let client = Client::new();
     let operation = Uuid::new_v4();
     let path = format!("/bound-portal/operations/{operation}");
@@ -475,7 +486,14 @@ async fn matrix(f: &Fixture) {
             .unwrap()
     );
     let get_path = format!("/bound-portal/sessions/{id}");
-    let mcp=rpc(&client,&base,"tools/call",json!({"name":"getStoredBoundPortalSession","arguments":{"params":{"publicId":id},"headers":{"authorization":sign("GET",&get_path,None)}}})).await;
+    let mcp = rpc(
+        &client,
+        &base,
+        &sign("GET", &get_path, None),
+        "tools/call",
+        json!({"name":"getStoredBoundPortalSession","arguments":{"params":{"publicId":id}}}),
+    )
+    .await;
     assert_eq!(mcp["result"]["isError"], false, "{mcp}");
     assert_eq!(p.posts.load(Ordering::SeqCst), 1);
     let duplicate = value(call(&client, &base, Method::POST, &path, Some(input(f))).await).await;
@@ -508,7 +526,7 @@ async fn matrix(f: &Fixture) {
     let path = format!("/bound-portal/operations/{operation}");
     let body = input(f);
     let raw = body.to_string();
-    let mcp=rpc(&client,&base,"tools/call",json!({"name":"createBoundPortalSession","arguments":{"params":{"operationId":operation.to_string()},"body":body,"headers":{"authorization":sign("POST",&path,Some(&raw))}}})).await;
+    let mcp=rpc(&client,&base,&sign("POST",&path,Some(&raw)),"tools/call",json!({"name":"createBoundPortalSession","arguments":{"params":{"operationId":operation.to_string()},"body":body}})).await;
     assert_eq!(mcp["result"]["isError"], false, "{mcp}");
     assert_eq!(p.posts.load(Ordering::SeqCst), 2);
     p.pause.store(1, Ordering::SeqCst);
@@ -645,7 +663,7 @@ async fn expired_read(f: &Fixture, pool: &sqlx::PgPool, client: &Client, base: &
     assert_eq!(response.status(), 410);
     assert!(!response.text().await.unwrap().contains("https://"));
     let path = format!("/bound-portal/sessions/{id}");
-    let mcp=rpc(client,base,"tools/call",json!({"name":"getStoredBoundPortalSession","arguments":{"params":{"publicId":id.to_string()},"headers":{"authorization":sign("GET",&path,None)}}})).await;
+    let mcp=rpc(client,base,&sign("GET",&path,None),"tools/call",json!({"name":"getStoredBoundPortalSession","arguments":{"params":{"publicId":id.to_string()}}})).await;
     assert_eq!(mcp["result"]["isError"], true, "{mcp}");
     assert!(!mcp.to_string().contains("https://"));
     let inspection = value(
@@ -688,9 +706,23 @@ async fn expiration_routes(client: &Client, base: &str, id: &str) {
         .status(),
         410
     );
-    let result=rpc(client,base,"tools/call",json!({"name":"expireStoredBoundPortalSession","arguments":{"params":{"publicId":id},"headers":{"authorization":sign("POST",&expire,None)}}})).await;
+    let result = rpc(
+        client,
+        base,
+        &sign("POST", &expire, None),
+        "tools/call",
+        json!({"name":"expireStoredBoundPortalSession","arguments":{"params":{"publicId":id}}}),
+    )
+    .await;
     assert_eq!(result["result"]["isError"], false, "{result}");
-    let result=rpc(client,base,"tools/call",json!({"name":"inspectStoredBoundPortalExpiration","arguments":{"params":{"publicId":id},"headers":{"authorization":sign("GET",&status,None)}}})).await;
+    let result = rpc(
+        client,
+        base,
+        &sign("GET", &status, None),
+        "tools/call",
+        json!({"name":"inspectStoredBoundPortalExpiration","arguments":{"params":{"publicId":id}}}),
+    )
+    .await;
     assert_eq!(result["result"]["isError"], false, "{result}");
 }
 

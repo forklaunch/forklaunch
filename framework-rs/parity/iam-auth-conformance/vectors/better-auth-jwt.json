@@ -1,0 +1,70 @@
+{
+  "generator": "framework-rs/parity/iam-auth-conformance/vectors/generate-better-auth-vectors.mjs",
+  "betterAuthVersion": "1.7.29",
+  "generatedAt": "2026-12-04T07:36:02.481Z",
+  "baseURL": "http://localhost:3000",
+  "secret": "fixture-cookie-secret-32-characters",
+  "note": "EdDSA tokens are deterministic; payload from a definePayload mirroring the FL preset (sub,sessionId,email,activeOrganizationId). exp = iat+900 (default 15m).",
+  "jwksResponse": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "apf30enEa6tKLg5EgqVnyPKnJgENvy9INwnGpuKuBx4",
+        "alg": "EdDSA",
+        "kid": "fixture-persistent-key-id"
+      }
+    ]
+  },
+  "jwksRow": {
+    "id": "fixture-persistent-key-id",
+    "alg": "EdDSA",
+    "crv": "Ed25519",
+    "createdAt": "2026-12-04T07:36:03.441Z",
+    "publicKey": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"apf30enEa6tKLg5EgqVnyPKnJgENvy9INwnGpuKuBx4\"}",
+    "privateKey": "\"58b578619777d127168b2f585c44be4ed28d3377a47d4aa5f59fcbf7cdb9e52bd705d0be676538b75ad1601727baeabd85c3f46aac4669efd71cde5161086a414ad0d0f7bb7f098efc6594a02cb7cab33709b6484ed7856e5886f67c6cb8390f7009edba12a6600a9ada2d8659d905c6914eb5fbc5bcc8f9090c2fbe46daf20284c6bbfbf6923472d0904f7a65558b94a669361836a2aa7197da1825e6960d2c6e6b897148ea3a6c9c\""
+  },
+  "jwksRowNote": "privateKey column = JSON.stringify(symmetricEncrypt(secret, JSON.stringify(privateJWK))) = JSON string of hex(nonce24||xchacha20poly1305 ct+tag), key=SHA-256(secret)",
+  "privateJwk": {
+    "kty": "OKP",
+    "crv": "Ed25519",
+    "x": "apf30enEa6tKLg5EgqVnyPKnJgENvy9INwnGpuKuBx4",
+    "d": "mB8Yt-R-_9ndl06RSjCFLBPDh1MMW7m76fLqmVF311M"
+  },
+  "vectors": [
+    {
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImZpeHR1cmUtcGVyc2lzdGVudC1rZXktaWQifQ.eyJpYXQiOjE4MDAwMDAwMDAsInNlc3Npb25JZCI6IjMzMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImVtYWlsIjoiZml4dHVyZUBleGFtcGxlLnRlc3QiLCJhY3RpdmVPcmdhbml6YXRpb25JZCI6bnVsbCwic3ViIjoidXNlci1maXh0dXJlLWlkIiwiZXhwIjoxODAwMDAwOTAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAiLCJhdWQiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAifQ.DA_pucKbR7cXEf-TioajJjNSl4Nkvvhbxv4r0J2L3xf6eM-R1alBTGlhCm9zAPXGIswXjxvzKByWUr-LqKVUDw",
+      "protectedHeader": {
+        "alg": "EdDSA",
+        "kid": "fixture-persistent-key-id"
+      },
+      "payload": {
+        "iat": 1800000000,
+        "sessionId": "33000000-0000-4000-8000-000000000001",
+        "email": "fixture@example.test",
+        "activeOrganizationId": null,
+        "sub": "user-fixture-id",
+        "exp": 1800000900,
+        "iss": "http://localhost:3000",
+        "aud": "http://localhost:3000"
+      }
+    },
+    {
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImZpeHR1cmUtcGVyc2lzdGVudC1rZXktaWQifQ.eyJpYXQiOjE4MDAwMDAwMDAsInNlc3Npb25JZCI6IjMzMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImVtYWlsIjoiZml4dHVyZUBleGFtcGxlLnRlc3QiLCJhY3RpdmVPcmdhbml6YXRpb25JZCI6Im9yZ2FuaXphdGlvbi1maXh0dXJlLWlkIiwic3ViIjoidXNlci1maXh0dXJlLWlkIiwiZXhwIjoxODAwMDAwOTAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAiLCJhdWQiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAifQ.Cz1mORYFzkprINhWufmu5av4ytx9O0YnPZD_qhOIYr3qqVxrUJlBJKz6RceFrEln1ceEZKHrcI2C8rTkfnjgDw",
+      "protectedHeader": {
+        "alg": "EdDSA",
+        "kid": "fixture-persistent-key-id"
+      },
+      "payload": {
+        "iat": 1800000000,
+        "sessionId": "33000000-0000-4000-8000-000000000001",
+        "email": "fixture@example.test",
+        "activeOrganizationId": "organization-fixture-id",
+        "sub": "user-fixture-id",
+        "exp": 1800000900,
+        "iss": "http://localhost:3000",
+        "aud": "http://localhost:3000"
+      }
+    }
+  ]
+}

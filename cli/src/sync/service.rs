@@ -23,7 +23,7 @@ use crate::{
         },
     },
     init::rust_project::{self, RustProjectKind},
-    prompt::{ArrayCompleter, prompt_for_confirmation},
+    prompt::{ArrayCompleter, confirmed_by_flag, prompt_for_confirmation},
 };
 
 #[derive(Debug)]
@@ -61,13 +61,15 @@ pub(crate) fn sync_service_with_cache(
             );
 
             let mut line_editor = Editor::<ArrayCompleter, DefaultHistory>::new()?;
-            let should_cleanup = prompt_for_confirmation(
-                &mut line_editor,
-                &format!(
-                    "Remove service '{}' from all artifacts? (y/N) ",
-                    service_name
-                ),
-            )?;
+            let should_cleanup = confirmed_by_flag(matches)
+                || prompt_for_confirmation(
+                    &mut line_editor,
+                    &format!(
+                        "Remove service '{}' from all artifacts? (y/N) ",
+                        service_name
+                    ),
+                    "--confirm",
+                )?;
 
             if !should_cleanup {
                 log_warn!(stdout, "Skipping cleanup");
@@ -256,7 +258,7 @@ pub(crate) fn sync_service_with_cache(
 
 impl CliCommand for ServiceSyncCommand {
     fn command(&self) -> clap::Command {
-        use clap::Arg;
+        use clap::{Arg, ArgAction};
         command(
             "service",
             "Sync a specific service to application artifacts",
@@ -271,6 +273,16 @@ impl CliCommand for ServiceSyncCommand {
                 .short('p')
                 .long("path")
                 .help("The application path"),
+        )
+        .arg(
+            Arg::new("confirm")
+                .short('c')
+                .long("confirm")
+                .visible_alias("yes")
+                .action(ArgAction::SetTrue)
+                .help(
+                    "Remove a project whose directory is gone from every artifact without asking",
+                ),
         )
         .arg(
             Arg::new("prompts")

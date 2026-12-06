@@ -245,6 +245,29 @@ pub(crate) fn is_inter_service_url(var_name: &str, project_names: &[String]) -> 
     is_inter_service_url_var(var_name, project_names)
 }
 
+/// App-internal random keys the deploy gate generates (once, persisted) when
+/// no value is stored, so nobody is ever asked for them. Mirrors the
+/// platform's `PLATFORM_GENERATED_SECRET_KEYS`
+/// (deployment-requirement-classification.ts).
+const PLATFORM_GENERATED_SECRET_KEYS: &[&str] = &[
+    "ENCRYPTION_KEY",
+    "BETTER_AUTH_SECRET",
+    "PASSWORD_ENCRYPTION_SECRET",
+    "HMAC_SECRET_KEY",
+    "CONFIG_ENCRYPTION_KEY",
+];
+
+pub(crate) fn is_platform_generated_secret(var_name: &str) -> bool {
+    let upper = var_name.to_ascii_uppercase();
+    PLATFORM_GENERATED_SECRET_KEYS.iter().any(|&v| v == upper)
+}
+
+/// Whether the platform supplies `var_name` itself at deploy time: injected
+/// (inter-service and auth URLs) or generated (app-internal secrets).
+pub(crate) fn is_platform_supplied(var_name: &str, project_names: &[String]) -> bool {
+    is_pulumi_injected(var_name, project_names) || is_platform_generated_secret(var_name)
+}
+
 /// Check if a var is Pulumi-injected at deploy time (inter-service URLs or auth URLs).
 pub(crate) fn is_pulumi_injected(var_name: &str, project_names: &[String]) -> bool {
     is_inter_service_url_var(var_name, project_names) || is_pulumi_injected_url(var_name)

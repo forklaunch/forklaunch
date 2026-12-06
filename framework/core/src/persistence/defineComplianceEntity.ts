@@ -8,7 +8,9 @@ import {
 } from '@mikro-orm/core';
 import {
   COMPLIANCE_KEY,
+  DEFAULT_RETENTION_FROM,
   parseDuration,
+  retentionFrom,
   registerEntityCompliance,
   registerEntityRetention,
   registerEntityUserIdField,
@@ -123,7 +125,10 @@ export function defineComplianceEntity<
     TBase,
     TRepository,
     TForceObject
-  > & { retention?: RetentionPolicy; userIdField?: string }
+  > & {
+    retention?: RetentionPolicy<NoInfer<Extract<keyof TProperties, string>>>;
+    userIdField?: string;
+  }
 ): EntitySchemaWithMeta<
   TName,
   TTableName,
@@ -164,10 +169,31 @@ export function defineComplianceEntity<
   if (meta.retention) {
     parseDuration(meta.retention.duration); // validates at boot — throws if invalid
 
-    if (!resolvedProperties['createdAt']) {
+    const from = retentionFrom(meta.retention);
+    const fromProperty = resolvedProperties[from];
+    if (!fromProperty) {
       throw new Error(
-        `Entity '${entityName}' has a retention policy but no 'createdAt' property. ` +
-          `Retention requires createdAt to compute expiration.`
+        from === DEFAULT_RETENTION_FROM
+          ? `Entity '${entityName}' has a retention policy but no 'createdAt' property. ` +
+              `Retention requires createdAt to compute expiration.`
+          : `Entity '${entityName}' has a retention policy counting from '${from}', ` +
+              `but no '${from}' property. Add it (a nullable datetime) or count from another date property.`
+      );
+    }
+    // Retention compares the property with a cutoff date, so it must be a
+    // plaintext date: a relation can't be compared, and an encrypted
+    // (pii/phi/pci) column holds ciphertext, which never compares correctly.
+    if (typeof fromProperty === 'function') {
+      throw new Error(
+        `Entity '${entityName}' retention counts from '${from}', which is a relation. ` +
+          `Count from a date property instead.`
+      );
+    }
+    const fromLevel = complianceFields.get(from);
+    if (fromLevel && fromLevel !== 'none') {
+      throw new Error(
+        `Entity '${entityName}' retention counts from '${from}', which is classified '${fromLevel}' ` +
+          `and therefore encrypted. Count from an unclassified (compliance('none')) date property.`
       );
     }
 

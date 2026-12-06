@@ -1,31 +1,55 @@
 import { resolveBetterAuthBaseUrl } from './domain/utils/betterAuthBaseUrl.util';
 import { betterAuthMikroOrmAdapter } from './domain/utils/betterAuthAdapter.util';
-import { organizationRoleStatements } from './domain/utils/organizationRoleStatements.util';
+import {
+  ac,
+  adminRole,
+  editorRole,
+  ownerRole,
+  systemRole,
+  viewerRole
+} from './domain/utils/organizationAccessControl.util';
 import { withAuthEncryptionPolicy } from './domain/utils/authEncryptionPolicy.util';
 import { logBetterAuthApiError } from './domain/utils/betterAuthErrorLogging.util';
-import { PERMISSIONS, ROLES } from '@forklaunch/blueprint-core';
+import {
+  hashPassword,
+  jwksOptions,
+  verifyPassword
+} from './domain/utils/fipsCrypto.util';
+import { ROLES } from '@forklaunch/blueprint-core';
 import { Metrics } from '@forklaunch/blueprint-monitoring';
 import { getEnvVar } from '@forklaunch/common';
 import { OpenTelemetryCollector } from '@forklaunch/core/http';
 import type { AnyMikroORM } from '@forklaunch/core/persistence';
 import { betterAuth, BetterAuthOptions } from 'better-auth';
-import { createAccessControl } from 'better-auth/plugins/access';
 import { jwt, openAPI, organization } from 'better-auth/plugins';
+import type { JWKOptions } from 'better-auth/plugins/jwt';
 
-const statement = {
-  platform: [PERMISSIONS.PLATFORM_READ, PERMISSIONS.PLATFORM_WRITE]
-} as const;
-
-const ac = createAccessControl(statement);
-
-const ownerRole = ac.newRole(organizationRoleStatements.owner);
-const adminRole = ac.newRole(organizationRoleStatements[ROLES.ADMIN]);
-const editorRole = ac.newRole(organizationRoleStatements[ROLES.EDITOR]);
-const viewerRole = ac.newRole(organizationRoleStatements[ROLES.VIEWER]);
-const systemRole = ac.newRole(organizationRoleStatements[ROLES.SYSTEM]);
+/**
+ * Session JWTs are signed ES384 (ECDSA P-384). The 2026 NSA advisory keeps
+ * P-384/P-521 for classical signatures and flags Ed25519 (Better Auth's
+ * default) and P-256 for replacement. These tokens are published at the JWKS
+ * endpoint for any verifier, including third-party OAuth/OIDC clients that
+ * cannot verify ML-DSA, and Better Auth may carry them in a cookie (JWT cookie
+ * cache), where a ~5 KB ML-DSA-65 token does not fit. So: ES384 here, and
+ * ML-DSA-65 (`createAppTokenSigner` from `@forklaunch/core/http`) for tokens
+ * the app signs and verifies itself.
+ *
+ * Better Auth's types list EdDSA/ES256/ES512/PS256/RS256, but it generates
+ * and signs keys through jose, which supports ES384; the cast only widens the
+ * type. ES384 rather than ES512 because the Rust framework's verifier
+ * (`jsonwebtoken`) has no ES512. Apps generated earlier keep their own copy
+ * of this module (EdDSA); every ForkLaunch verifier still accepts EdDSA. An
+ * app that switches keeps signing with its newest stored key (its `alg` is
+ * recorded) until that key is rotated.
+ */
+const SESSION_JWT_KEY_PAIR = { alg: 'ES384' } as unknown as JWKOptions;
 
 const plugins = [
   jwt({
+    // ES384 in every mode; a FIPS process also replaces a stored EdDSA key
+    // (the validated module has no Ed25519) and skips Better Auth's
+    // non-validated private-key wrapping.
+    jwks: jwksOptions(SESSION_JWT_KEY_PAIR),
     jwt: {
       definePayload: async ({
         user,
@@ -37,7 +61,10 @@ const plugins = [
         sub: user.id,
         sessionId: session.id,
         email: user.email,
-        activeOrganizationId: (session.activeOrganizationId as string) ?? null
+        activeOrganizationId:
+          typeof session.activeOrganizationId === 'string'
+            ? session.activeOrganizationId
+            : null
       })
     }
   }),
@@ -155,7 +182,10 @@ export const betterAuthConfig = ({
       }
     }),
     emailAndPassword: {
-      enabled: true
+      enabled: true,
+      // PBKDF2-HMAC-SHA256 in a FIPS process, Better Auth's scrypt otherwise;
+      // either kind of stored hash verifies in either mode.
+      password: { hash: hashPassword, verify: verifyPassword }
     },
     session: {
       expiresIn: 60 * 60 * 24, // 24 hours

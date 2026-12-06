@@ -11,13 +11,13 @@
 use crate::http::{ErrorKind, ErrorResponse};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use forklaunch_core::contract::RbacConfig;
-use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
 
 pub mod jwt;
+
+/// ML-DSA-65 (FIPS 204) JSON Web Signatures per RFC 9964.
+pub mod ml_dsa;
 
 #[cfg(feature = "session-client")]
 pub mod session_client;
@@ -30,8 +30,6 @@ pub mod typescript;
 
 /// TypeScript-compatible service-to-service request signatures.
 pub mod request_hmac;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// An authenticated caller, enriched from a verified credential.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,31 +221,18 @@ pub fn issue_jwt_hs256(claims: &JwtClaims, signature_key: &[u8]) -> Result<Strin
 }
 
 /// Computes the base64-encoded HMAC-SHA256 signature for `payload`.
-/// # Panics
-///
-/// Panics if the HMAC implementation rejects the key; SHA-256 accepts any key size.
 #[must_use]
 pub fn hmac_sign(secret: &[u8], payload: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any size");
-    mac.update(payload);
-    STANDARD.encode(mac.finalize().into_bytes())
+    STANDARD.encode(crate::crypto::hmac_sha256(secret, payload))
 }
 
 /// Verifies a base64-encoded HMAC-SHA256 signature in constant time.
-/// # Panics
-///
-/// Panics if the HMAC implementation rejects the key; SHA-256 accepts any key size.
 #[must_use]
 pub fn hmac_verify(secret: &[u8], payload: &[u8], signature: &str) -> bool {
     let Ok(provided) = STANDARD.decode(signature) else {
         return false;
     };
-
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any size");
-    mac.update(payload);
-    let expected = mac.finalize().into_bytes();
-
-    expected.len() == provided.len() && bool::from(expected[..].ct_eq(provided.as_slice()))
+    crate::crypto::ct_eq(&crate::crypto::hmac_sha256(secret, payload), &provided)
 }
 
 /// Enforces an [`RbacConfig`] against a principal.

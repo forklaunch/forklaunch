@@ -50,7 +50,7 @@ const client={async send(command){
 const exports={};
 vm.runInNewContext(compile(await readFile(path.join(root,'framework/infrastructure/S3/index.ts'),'utf8')),{exports,Date,Number,require(name){
  if(name==='@aws-sdk/client-s3')return {PutObjectCommand,GetObjectCommand,DeleteObjectCommand,DeleteObjectsCommand};
- if(['@aws-sdk/s3-presigned-post','@aws-sdk/lib-storage','@aws-sdk/s3-request-presigner'].includes(name))return {};
+ if(['@aws-sdk/s3-presigned-post','@aws-sdk/lib-storage','@aws-sdk/s3-request-presigner','@aws-sdk/client-sts'].includes(name))return {};
  if(name==='stream')return {Readable};
  throw new Error(`Unexpected runtime import ${name}`);
 }});

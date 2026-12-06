@@ -6,6 +6,15 @@ license.workspace = true
 authors.workspace = true
 description = "{{{description}}}"
 
+[features]
+# FIPS 140-3 build (`cargo build --features fips`, which the Dockerfile runs when
+# FORKLAUNCH_FIPS is set): forklaunch-core and every crate it unifies with use
+# the validated AWS-LC module. Forwarded through forklaunch-axum, a runtime
+# dependency only: "forklaunch-core/fips" would also reach the build script's
+# forklaunch-core and put proc macros on the FIPS library, which is a shared
+# library on macOS that rustc cannot load them with.
+fips = ["forklaunch-axum/fips"]
+
 [dependencies]
 serde_json = {}
 axum = {}
@@ -19,4 +28,4 @@ forklaunch-ecommerce-paypal = { path = "../../.forklaunch/blueprint-rs/crates/im
 forklaunch-worker-interface = { path = "../../.forklaunch/blueprint-rs/crates/interfaces/worker-interface" }
 forklaunch-worker-database = { path = "../../.forklaunch/blueprint-rs/crates/implementations/worker/worker-database", features = ["postgres", "runtime", "http-control"] }
 jsonwebtoken = {}
-sqlx = { default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+sqlx = { default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"] }

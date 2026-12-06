@@ -234,6 +234,10 @@ pub(crate) struct ReleaseEntityCompliance {
 pub(crate) struct ReleaseRetentionConfig {
     pub duration: String,
     pub action: String,
+    /// Date property the duration counts from when it is not `createdAt`.
+    /// Additive: omitted for the default, and older manifests still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -313,6 +317,12 @@ pub(crate) struct ServiceConfig {
     pub privileged: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serves: Option<Vec<ServingPortDefinition>>,
+    /// The manifest's `stopTimeout`, in seconds (see ProjectMetadata).
+    #[serde(rename = "stopTimeout", skip_serializing_if = "Option::is_none")]
+    pub stop_timeout: Option<u32>,
+    /// The manifest's `taskProtection` (see ProjectMetadata).
+    #[serde(rename = "taskProtection", skip_serializing_if = "Option::is_none")]
+    pub task_protection: Option<bool>,
 }
 
 /// Release-manifest shape of a `[[projects.serves]]` entry. The platform
@@ -709,6 +719,66 @@ fn project_build_context(
     Some(manifest.modules_path.clone())
 }
 
+/// The Dockerfiles, and the ignore files Docker reads with them, that the
+/// release manifest points the platform's image build at: every component's
+/// `dockerfile` in its `buildContext`, as absolute paths that exist.
+///
+/// The platform reads a Dockerfile containing `/` from the release root and
+/// any other from the build context; Compose reads it from the context. Both
+/// readings are checked, so whichever the build uses is found.
+pub(crate) fn release_build_files(
+    app_root: &Path,
+    manifest: &ApplicationManifestData,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut add = |path: PathBuf| {
+        if path.is_file() && !files.contains(&path) {
+            files.push(path);
+        }
+    };
+    for project in &manifest.projects {
+        let context = app_root.join(
+            project_build_context(app_root, manifest, project).unwrap_or_else(|| ".".to_string()),
+        );
+        let dockerfile = project_dockerfile(app_root, manifest, project);
+        let mut candidates = vec![context.join(&dockerfile)];
+        if dockerfile.contains('/') {
+            candidates.push(app_root.join(&dockerfile));
+        }
+        for candidate in candidates {
+            let Some(candidate) = normalize_path(&candidate) else {
+                continue;
+            };
+            let ignore = PathBuf::from(format!("{}.dockerignore", candidate.display()));
+            add(candidate);
+            add(ignore);
+        }
+        if let Some(context) = normalize_path(&context) {
+            add(context.join(".dockerignore"));
+        }
+    }
+    files
+}
+
+/// Resolve `.` and `..` without touching the filesystem; None if `..` climbs
+/// past the start of the path.
+fn normalize_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 fn project_native_worker_role(project: &ProjectEntry, role: &str) -> Option<String> {
     if !project_is_rust(project) {
         return None;
@@ -903,6 +973,8 @@ pub(crate) fn generate_release_manifest(
                     is_worker_service: None,
                     privileged: project.metadata.as_ref().and_then(|m| m.privileged),
                     serves: serving_ports(project),
+                    stop_timeout: project.metadata.as_ref().and_then(|m| m.stop_timeout),
+                    task_protection: project.metadata.as_ref().and_then(|m| m.task_protection),
                 }),
                 build_context: project_build_context(app_root, manifest, project),
                 dockerfile: Some(project_dockerfile(app_root, manifest, project)),
@@ -1044,6 +1116,8 @@ pub(crate) fn generate_release_manifest(
                         is_worker_service: Some(true),
                         privileged: project.metadata.as_ref().and_then(|m| m.privileged),
                         serves: serving_ports(project),
+                        stop_timeout: project.metadata.as_ref().and_then(|m| m.stop_timeout),
+                        task_protection: project.metadata.as_ref().and_then(|m| m.task_protection),
                     }),
                     build_context: project_build_context(app_root, manifest, project),
                     dockerfile: Some(project_dockerfile(app_root, manifest, project)),
@@ -1258,6 +1332,7 @@ fn release_compliance_entities(
                 .map(|r| ReleaseRetentionConfig {
                     duration: r.duration.clone(),
                     action: r.action.clone(),
+                    from: r.from.clone(),
                 });
             ReleaseEntityCompliance {
                 name: key.entity,
@@ -1495,6 +1570,7 @@ mod tests {
             RetentionInfo {
                 duration: "P7Y".to_string(),
                 action: "anonymize".to_string(),
+                from: None,
             },
         );
 
@@ -1842,6 +1918,116 @@ mod tests {
             panic!("email worker should have worker config");
         };
         assert_eq!(worker_config.worker_type, WorkerType::PostgreSQL);
+    }
+
+    fn typescript_release_test_manifest() -> ApplicationManifestData {
+        let mut manifest = rust_release_test_manifest();
+        manifest.modules_path = "src/modules".to_string();
+        manifest.runtime = "node".to_string();
+        manifest.language = Some("typescript".to_string());
+        manifest.application_language = Some("typescript".to_string());
+        manifest.cargo_workspace = None;
+        for project in &mut manifest.projects {
+            if let Some(metadata) = project.metadata.as_mut() {
+                metadata.language = Some("typescript".to_string());
+            }
+        }
+        manifest
+    }
+
+    fn write_files(root: &Path, files: &[&str]) {
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn release_build_files_finds_the_scaffolds_root_dockerfile() {
+        // The TypeScript scaffold: Dockerfile at the app root, built with the
+        // app root as context; the pnpm workspace lives in src/modules.
+        let root = TempDir::new().unwrap();
+        let manifest = typescript_release_test_manifest();
+        write_files(
+            root.path(),
+            &[
+                "Dockerfile",
+                "Dockerfile.dockerignore",
+                "src/modules/package.json",
+            ],
+        );
+        let services: String = manifest
+            .projects
+            .iter()
+            .map(|p| {
+                format!(
+                    "  {}:\n    build: {{context: ., dockerfile: Dockerfile}}\n",
+                    p.name
+                )
+            })
+            .collect();
+        std::fs::write(
+            root.path().join("docker-compose.yaml"),
+            format!("services:\n{services}"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            release_build_files(root.path(), &manifest),
+            vec![
+                root.path().join("Dockerfile"),
+                root.path().join("Dockerfile.dockerignore"),
+            ]
+        );
+    }
+
+    #[test]
+    fn release_build_files_follows_a_compose_context_inside_modules() {
+        let root = TempDir::new().unwrap();
+        let manifest = typescript_release_test_manifest();
+        write_files(
+            root.path(),
+            &[
+                "Dockerfile",
+                "src/modules/Dockerfile",
+                "src/modules/.dockerignore",
+                "src/modules/package.json",
+            ],
+        );
+        let services: String = manifest
+            .projects
+            .iter()
+            .map(|p| {
+                format!(
+                    "  {}:\n    build: {{context: src/modules, dockerfile: Dockerfile}}\n",
+                    p.name
+                )
+            })
+            .collect();
+        std::fs::write(
+            root.path().join("docker-compose.yaml"),
+            format!("services:\n{services}"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            release_build_files(root.path(), &manifest),
+            vec![
+                root.path().join("src/modules/Dockerfile"),
+                root.path().join("src/modules/.dockerignore"),
+            ]
+        );
+    }
+
+    #[test]
+    fn release_build_files_skips_missing_files_and_paths_above_the_root() {
+        let root = TempDir::new().unwrap();
+        let mut manifest = typescript_release_test_manifest();
+        manifest.dockerfile = Some("../../../../../../../../../../Elsewhere.Dockerfile".into());
+        assert!(release_build_files(root.path(), &manifest).is_empty());
+        manifest.dockerfile = None;
+        assert!(release_build_files(root.path(), &manifest).is_empty());
     }
 
     #[test]
@@ -2308,9 +2494,52 @@ mod tests {
             is_worker_service: None,
             privileged: None,
             serves: None,
+            stop_timeout: None,
+            task_protection: None,
         };
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["hostingType"], "ecs-ec2");
+    }
+
+    #[test]
+    fn test_service_config_carries_stop_timeout_and_task_protection() {
+        let metadata: ProjectMetadata =
+            toml::from_str("type = \"database\"\nstopTimeout = 120\ntaskProtection = true\n")
+                .unwrap();
+        assert_eq!(metadata.stop_timeout, Some(120));
+        assert_eq!(metadata.task_protection, Some(true));
+        let config = ServiceConfig {
+            service_type: ConfigType::Service,
+            controllers: None,
+            integrations: None,
+            open_api_spec: None,
+            dependencies: None,
+            runtime_dependencies: None,
+            instance_size: None,
+            hosting_type: None,
+            health_check: None,
+            is_worker_service: Some(true),
+            privileged: None,
+            serves: None,
+            stop_timeout: metadata.stop_timeout,
+            task_protection: metadata.task_protection,
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["stopTimeout"], 120);
+        assert_eq!(json["taskProtection"], true);
+        // Kept when the manifest is written back.
+        let written = toml::to_string(&metadata).unwrap();
+        assert!(written.contains("stopTimeout = 120"), "{written}");
+        assert!(written.contains("taskProtection = true"), "{written}");
+
+        let absent = ServiceConfig {
+            stop_timeout: None,
+            task_protection: None,
+            ..config
+        };
+        let json = serde_json::to_value(&absent).unwrap();
+        assert!(json.get("stopTimeout").is_none());
+        assert!(json.get("taskProtection").is_none());
     }
 
     #[test]
@@ -2328,6 +2557,8 @@ mod tests {
             is_worker_service: None,
             privileged: None,
             serves: None,
+            stop_timeout: None,
+            task_protection: None,
         };
         let json = serde_json::to_value(&config).unwrap();
         assert!(

@@ -26,6 +26,9 @@ pub struct EntityComplianceInfo {
 pub struct RetentionInfo {
     pub duration: String,
     pub action: String,
+    /// The date property the duration counts from (`retention.from`); `None`
+    /// means the framework default, `createdAt`.
+    pub from: Option<String>,
 }
 
 /// Known base property sets and their classifications.
@@ -527,6 +530,7 @@ fn extract_retention(expr: &Expression) -> Option<RetentionInfo> {
 
     let mut duration = None;
     let mut action = None;
+    let mut from = None;
 
     for prop in &obj.properties {
         if let ObjectPropertyKind::ObjectProperty(obj_prop) = prop {
@@ -542,6 +546,11 @@ fn extract_retention(expr: &Expression) -> Option<RetentionInfo> {
                         action = Some(s.value.display().to_string());
                     }
                 }
+                Some("from") => {
+                    if let Expression::StringLiteral(s) = &obj_prop.value {
+                        from = Some(s.value.display().to_string());
+                    }
+                }
                 _ => {}
             }
         }
@@ -551,6 +560,7 @@ fn extract_retention(expr: &Expression) -> Option<RetentionInfo> {
         (Some(d), Some(a)) => Some(RetentionInfo {
             duration: d,
             action: a,
+            from,
         }),
         _ => None,
     }
@@ -777,6 +787,34 @@ mod tests {
             "pii"
         );
         assert_eq!(entities[0].field_classifications.get("ssn").unwrap(), "phi");
+    }
+
+    #[test]
+    fn test_extract_retention_counting_from_another_field() {
+        // `from` names the date the duration counts from: an account kept while
+        // open and deleted 30 days after it is closed still declares retention.
+        let source = r#"
+        export const User = defineComplianceEntity({
+            name: 'User',
+            retention: { duration: RetentionDuration.days(30), action: 'delete', from: 'deletedAt' },
+            properties: {
+                ...sqlBaseProperties,
+                email: fp.string().compliance('pii'),
+                deletedAt: fp.datetime().nullable().compliance('none')
+            }
+        });
+        export const Event = defineComplianceEntity({
+            name: 'Event',
+            retention: { duration: 'P1Y', action: 'delete' },
+            properties: { id: fp.uuid().primary().compliance('none') }
+        });
+        "#;
+        let entities = extract_compliance_from_source(source).unwrap();
+        let user = entities[0].retention.as_ref().unwrap();
+        assert_eq!(user.duration, "P30D");
+        assert_eq!(user.action, "delete");
+        assert_eq!(user.from.as_deref(), Some("deletedAt"));
+        assert_eq!(entities[1].retention.as_ref().unwrap().from, None);
     }
 
     #[test]

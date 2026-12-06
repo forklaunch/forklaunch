@@ -14,14 +14,14 @@
 //! endpoints the deploy flow already uses, which upsert only the keys they are
 //! given and never sweep.
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use dialoguer::{Confirm, theme::ColorfulTheme};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
-use super::CliCommand;
+use super::{CliCommand, components, gate};
 use crate::{
     constants::{ERROR_FAILED_TO_SEND_REQUEST, get_platform_management_api_url},
     core::{
@@ -261,6 +261,18 @@ impl CliCommand for UnsetCommand {
             .unwrap_or_else(|| "application".to_string());
         let skip_confirm = matches.get_flag("yes");
 
+        // Both checks ask the platform what the deploy reads; see gate.rs.
+        gate::require_deployable_environment(&app, environment, region, "unset")?;
+        let requirements = gate::checkable_region(region)
+            .then(|| gate::fetch_requirements(&app, environment, region))
+            .flatten();
+        if let Some(message) = requirements
+            .as_ref()
+            .and_then(|requirements| gate::scope_mismatch(key, &scope, requirements, "unset"))
+        {
+            bail!("{}", message);
+        }
+
         // Read-only: used to resolve the component id behind a named scope and
         // to find out whether a value is about to be destroyed. Nothing from
         // this response is written back.
@@ -284,18 +296,19 @@ impl CliCommand for UnsetCommand {
         let target = if scope == "application" {
             ScopeTarget::Application
         } else {
-            let scope_id = find_scope_id(&current, &scope).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Scope '{}' not found in the current configuration. Known scopes appear as '# <name> (id)' section headers in `forklaunch config pull` output.",
-                    scope
-                )
-            })?;
-            classify_scope(&manifest.projects, &scope, scope_id).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Scope '{}' is not a service or worker in this application's manifest, so there is no way to tell which endpoint owns it.",
-                    scope
-                )
-            })?
+            // The pulled section gives the id and the local manifest the
+            // kind. When either is missing (a region with no configuration
+            // yet, a checkout that predates the component), the platform,
+            // which deploys the component, says which it is.
+            match find_scope_id(&current, &scope)
+                .and_then(|id| classify_scope(&manifest.projects, &scope, id))
+            {
+                Some(target) => target,
+                None => components::resolve_on_platform(
+                    components::fetch(&app).as_ref(),
+                    &scope,
+                )?,
+            }
         };
 
         let state = key_state(&current, &scope, key);
@@ -309,7 +322,7 @@ impl CliCommand for UnsetCommand {
                 );
 
                 if !skip_confirm {
-                    if !std::io::stdin().is_terminal() {
+                    if !crate::core::interactive::is_interactive() {
                         bail!(
                             "refusing to destroy the stored value of {} without confirmation — re-run with --yes if that is intended",
                             key
@@ -354,6 +367,25 @@ impl CliCommand for UnsetCommand {
         if !response.status().is_success() {
             let err_text = response.text()?;
             bail!("Failed to unset variable: {}", err_text);
+        }
+
+        // Stored is not the same as seen by the deploy: ask again.
+        if requirements.is_some() {
+            if let Some(after) = gate::fetch_requirements(&app, environment, region) {
+                let missed = gate::still_unanswered(key, &scope, &after, &["tombstoned", "set"]);
+                if !missed.is_empty() {
+                    bail!(
+                        "Marked {} unset in scope '{}' for {} ({}), but the deploy still requires it for {}. Run `forklaunch environment status -e {} -r {}` to see where the deploy reads each variable.",
+                        key,
+                        scope,
+                        environment,
+                        region,
+                        missed.join(", "),
+                        environment,
+                        region
+                    );
+                }
+            }
         }
 
         log_ok!(

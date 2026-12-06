@@ -9,11 +9,13 @@ repository.workspace = true
 
 [features]
 default = []
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 encryption = ["forklaunch-core/encryption", "dep:serde"]
-aws-sdk = ["dep:aws-sdk-s3", "dep:aws-config", "dep:tokio", "dep:base64", "dep:chrono", "dep:hmac", "dep:sha2", "dep:serde_json", "dep:url", "dep:zeroize", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:aws-runtime"]
+aws-sdk = ["dep:aws-sdk-s3", "dep:aws-config", "dep:tokio", "dep:base64", "dep:chrono", "forklaunch-core/crypto", "dep:serde_json", "dep:url", "dep:zeroize", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:aws-runtime"]
 
 [dependencies]
-forklaunch-core = { version = "0.5.0", path = "../core" }
+forklaunch-core = { version = "0.5.2", path = "../core" }
 serde = { version = "1", optional = true }
 
 aws-sdk-s3 = { version = "=1.159.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"], optional = true }
@@ -25,8 +27,6 @@ aws-smithy-runtime-api = { version = "1", features = ["client"], optional = true
 aws-smithy-types = { version = "1", optional = true }
 base64 = { version = "0.23", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
-hmac = { version = "0.13", optional = true }
-sha2 = { version = "0.11", optional = true }
 serde_json = { version = "=1.0.151", optional = true }
 url = { version = "2", optional = true }
 zeroize = { version = "1", optional = true }

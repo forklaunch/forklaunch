@@ -50,6 +50,40 @@ The ForkLaunch CLI provides commands for managing your application development.
 | `-h, --help` | Show help |
 | `-V, --version` | Show version |
 
+## Using the CLI from an agent
+
+Coding agents, CI and scripts run the CLI with no terminal. The CLI treats a run as
+non-interactive when stdin is not a terminal, or `CI` or `FORKLAUNCH_NONINTERACTIVE`
+is set (to anything but `0`/`false`). In that mode it never waits on a prompt:
+
+- A prompt with a safe, documented default uses it (`deploy create`: `NODE_ENV`
+  is `production`, `--compute` is `auto`; `release create`: local packaging;
+  a pinned CLI version is installed and the command re-runs with it).
+- Any other prompt fails at once with one line naming what to pass:
+  `missing --node-env <production|development>; no terminal to ask (...)`.
+- Destructive or irreversible prompts never default to yes. Pass `--yes`
+  (`delete`, `eject`, `infra delete|stop`, `environment delete`, `config unset`,
+  `org members remove`), `--confirm` (`sync`, `change` when it must purge
+  runtime files, `managed instance destroy`) or `--confirm-host`.
+- `sync` prompts are answered with `--prompts '{"<project>":{"<field>":"<value>"}}'`.
+- A deploy the platform refuses prints the platform's message and exits non-zero.
+- `run` (one command in a copy of a component with its environment's settings) needs
+  `--yes` for production and exits with the command's own exit code; `shell` needs a
+  terminal and points agents at `run`. See [run and shell](/docs/cli/run.md).
+
+A fresh app, start to finish, with no prompts:
+
+```bash
+forklaunch init application my-app --path ./my-app -o src/modules -d postgresql -v zod \
+  -f prettier -l oxlint -F express -r node -t vitest -D "My app" -A "Me" -L MIT
+cd my-app
+forklaunch init service records -d postgresql -D "Records" -p .
+forklaunch app create --name my-app --description "My app" --path .
+forklaunch release create --version 0.1.0 --local --yes
+forklaunch deploy create --release 0.1.0 -e staging --region us-east-1 \
+  --create-environment --node-env production --cluster-type platform-shared
+```
+
 ## Detailed Documentation
 
 For detailed information about specific commands:
@@ -73,6 +107,9 @@ For detailed information about specific commands:
 - [authentication](/docs/cli/authentication.md) - Login, logout, and user management
 - [domain](/docs/cli/domain.md) - Custom domain, subdomain routes and custom email sender (`app domain`)
 - [payments](/docs/cli/payments.md) - Stripe payments onboarding and status for an instance or app environment
+- [sms](/docs/cli/sms.md) - Register your own toll-free texting number with carriers (instance, product or app environment)
+- [evidence](/docs/cli/evidence.md) - Your organization's Evidence Engine keys and plan (`evidence keys`, `evidence plan`)
+- [gateway](/docs/cli/gateway.md) - An app environment's managed gateway settings: limits, models, fees (`gateway settings`)
 
 
 
@@ -157,8 +194,13 @@ For detailed information about specific commands:
 - [authentication](/docs/cli/authentication.md) - Login, logout, and user management
 - [domain](/docs/cli/domain.md) - Custom domain, subdomain routes and custom email sender (`app domain`)
 - [payments](/docs/cli/payments.md) - Stripe payments onboarding and status for an instance or app environment
+- [sms](/docs/cli/sms.md) - Register your own toll-free texting number with carriers (instance, product or app environment)
+- [evidence](/docs/cli/evidence.md) - Your organization's Evidence Engine keys and plan (`evidence keys`, `evidence plan`)
+- [gateway](/docs/cli/gateway.md) - An app environment's managed gateway settings: limits, models, fees (`gateway settings`)
 - [integrate](/docs/cli/integrate.md) - Link local app with platform
 - [release](/docs/cli/release.md) - Create and manage releases
 - [deploy](/docs/cli/deploy.md) - Deploy releases to environments
+- [run and shell](/docs/cli/run.md) - Run one command, or open a shell, in a throwaway copy of a component with its environment's settings
+- [database snapshots](/docs/cli/snapshot.md) - Take and list snapshots of a deployed Postgres database
 
 

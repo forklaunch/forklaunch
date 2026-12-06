@@ -259,8 +259,11 @@ impl Verifier {
                         );
                         Ok(value)
                     }
-                    // Neither changes which routes are assembled.
-                    (Value::Router(router), "with_state" | "with_cors_origins") => {
+                    // None of these changes which routes are assembled.
+                    (
+                        Value::Router(router),
+                        "with_state" | "with_cors_origins" | "with_mcp_authenticate",
+                    ) => {
                         ensure!(
                             !call
                                 .args

@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use termcolor::{ColorChoice, StandardStream, WriteColor};
 
-use super::{CliCommand, declared::confirm_if_undeclared, push::reconstruct_env_content};
+use super::{
+    CliCommand, components, declared::confirm_if_undeclared, gate, push::reconstruct_env_content,
+    unset::ScopeTarget,
+};
 use crate::{
     constants::{ERROR_FAILED_TO_SEND_REQUEST, get_platform_management_api_url},
     core::{
@@ -34,6 +37,16 @@ fn header_matches_scope(header: &str, scope: &str) -> bool {
         .next()
         .unwrap_or("");
     name == scope
+}
+
+/// The section header for a component scope that has no section in the
+/// pulled configuration yet: `# name (id)`, the form `config push` resolves
+/// to exactly one component.
+fn new_scope_header(scope: &str, target: &ScopeTarget) -> String {
+    match target {
+        ScopeTarget::Service(id) | ScopeTarget::Worker(id) => format!("# {} ({})", scope, id),
+        ScopeTarget::Application => "# application".to_string(),
+    }
 }
 
 /// Drop valueless entries from a scope that is about to be pushed back, except
@@ -98,7 +111,7 @@ impl CliCommand for SetCommand {
             Arg::new("force")
                 .long("force")
                 .short('f')
-                .help("Set the variable even when no component declares it")
+                .help("Set the variable even when no component declares it, or at a scope the latest release does not read it from")
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -168,6 +181,19 @@ impl CliCommand for SetCommand {
             .cloned()
             .unwrap_or_else(|| "application".to_string());
 
+        // Both checks ask the platform what the deploy reads; see gate.rs.
+        gate::require_deployable_environment(&app, environment, region, "set")?;
+        let requirements = gate::checkable_region(region)
+            .then(|| gate::fetch_requirements(&app, environment, region))
+            .flatten();
+        if let Some(requirements) = &requirements {
+            if !matches.get_flag("force") {
+                if let Some(message) = gate::scope_mismatch(key, &scope, requirements, "set") {
+                    bail!("{}", message);
+                }
+            }
+        }
+
         // The push endpoint is authoritative per scope: any var present in
         // the pushed scope but missing from the payload is cleared. So a
         // single-var set must round-trip the FULL current scope.
@@ -230,10 +256,12 @@ impl CliCommand for SetCommand {
             }
         }
         if !scope_seen && scope != "application" {
-            bail!(
-                "Scope '{}' not found in the current configuration. Known scopes appear as '# <name> (id)' section headers in `forklaunch config pull` output.",
-                scope
-            );
+            // No section for it in this region yet (a region with no
+            // configuration has none): ask the platform whether the
+            // application has such a component, and write to it by id.
+            let target =
+                components::resolve_on_platform(components::fetch(&app).as_ref(), &scope)?;
+            scoped.push(EnvFileItem::SectionHeader(new_scope_header(&scope, &target)));
         }
         if scoped.is_empty() {
             scoped.push(EnvFileItem::SectionHeader(format!("# {}", scope)));
@@ -254,6 +282,24 @@ impl CliCommand for SetCommand {
             http_client::post(&push_url, body).with_context(|| ERROR_FAILED_TO_SEND_REQUEST)?;
 
         if response.status().is_success() {
+            // Stored is not the same as seen by the deploy: ask again.
+            if requirements.is_some() {
+                if let Some(after) = gate::fetch_requirements(&app, environment, region) {
+                    let missed = gate::still_unanswered(key, &scope, &after, &["set"]);
+                    if !missed.is_empty() {
+                        bail!(
+                            "Stored {} in scope '{}' for {} ({}), but the deploy still reads it as missing for {}. Run `forklaunch environment status -e {} -r {}` to see where the deploy reads each variable.",
+                            key,
+                            scope,
+                            environment,
+                            region,
+                            missed.join(", "),
+                            environment,
+                            region
+                        );
+                    }
+                }
+            }
             // "Added" versus "Updated" is the only signal that a name was
             // never seen before, and it was easy to miss as one word in one
             // line. Each outcome now says what it means on its own line.
@@ -315,6 +361,20 @@ mod tests {
                 EnvFileItem::SectionHeader(_) => None,
             })
             .collect()
+    }
+
+    /// 2026-12-05: `config set -s <service>` in a region with no
+    /// configuration refused a service the platform deploys. The new section
+    /// header names the component by id, and reads back as that scope.
+    #[test]
+    fn a_scope_new_to_the_region_gets_a_header_by_id() {
+        let header = new_scope_header("billing", &ScopeTarget::Service("svc-7".into()));
+        assert_eq!(header, "# billing (svc-7)");
+        assert!(header_matches_scope(&header, "billing"));
+        assert_eq!(
+            new_scope_header("jobs-worker", &ScopeTarget::Worker("w-1".into())),
+            "# jobs-worker (w-1)"
+        );
     }
 
     #[test]

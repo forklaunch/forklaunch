@@ -110,7 +110,7 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Bump framework-rs and blueprint-rs together
@@ -171,7 +171,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
@@ -204,14 +204,18 @@ jobs:
       - name: Install staged registry crates and verify (framework also starts HTTP/MCP)
         run: |
           framework=()
-          # A version PR moves the framework too, and it is not on crates.io until
-          # the merge. Serve it from this checkout, beside the blueprint.
-          if [ "${{ matrix.scope }}" = blueprint ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && ! python3 scripts/rust_release.py check-published --scope framework; then
+          # Pull requests serve this checkout's framework beside the blueprint:
+          # a version PR's framework is not on crates.io until the merge, and a
+          # change to both workspaces (a blueprint crate using a new framework
+          # feature) is released with the framework at one version, so the
+          # published crates at the current version are not what it ships with.
+          # Release runs still verify against the published framework.
+          if [ "${{ matrix.scope }}" = blueprint ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             python3 scripts/rust_release.py prepare --scope framework --output "$RUNNER_TEMP/rust-release-framework"
             framework=(--framework-release "$RUNNER_TEMP/rust-release-framework")
           fi
           python3 scripts/rust_release.py verify --output "$RUNNER_TEMP/rust-release" --target-dir "$RUNNER_TEMP/rust-release-target" "${framework[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rust-crate-release-${{ matrix.scope }}-${{ github.sha }}
           retention-days: 30
@@ -239,10 +243,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: rust-crate-release-${{ inputs.scope }}-${{ github.sha }}
           path: ${{ runner.temp }}/rust-release
@@ -290,7 +294,7 @@ jobs:
         run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/rust-release/publication.json" --clobber
       - name: Preserve publication receipt, including partial releases
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rust-${{ inputs.scope }}-publication-${{ github.sha }}
           if-no-files-found: ignore
@@ -315,7 +319,7 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Every crate is on crates.io

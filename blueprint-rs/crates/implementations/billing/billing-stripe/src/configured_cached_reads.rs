@@ -157,9 +157,11 @@ impl<S: BillingStore> StripeBillingService<S> {
                 "Invalid billing input",
             ));
         }
+        // Through the base service, so an expired cache entry is restored from
+        // its durable row when the database backup is on (as the TypeScript
+        // configured reads do through the base getters).
         let raw = self
             .base()
-            .store()
             .get_configured_cached(kind, id)
             .await?
             .ok_or_else(invalid)?;

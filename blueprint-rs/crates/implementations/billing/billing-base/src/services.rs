@@ -57,7 +57,9 @@ impl Scope {
     }
 }
 /// Stores are tenant-bound. Cache expiry is independent of the DTO's provider expiry.
-/// Cache failures propagate, matching the TypeScript billing services.
+/// Cache failures propagate. (The TypeScript checkout-session and payment-link
+/// reads treat a failed cache read as a miss, because its Redis cache throws on
+/// a miss; this store reports a miss as `None`, so a real failure stays an error.)
 pub trait BillingStore: Send + Sync {
     fn insert(
         &self,
@@ -246,6 +248,58 @@ impl<S: BillingStore> BaseBillingService<S> {
         }
         Ok(output)
     }
+    /// A cached record, or, once its cache entry has expired, the durable row
+    /// when the database backup is on, which is then cached again. The cache TTL
+    /// is far shorter than a payment link's life (months) or a Stripe checkout
+    /// session's (24 hours). Only checkout sessions and payment links fall back,
+    /// as in the TypeScript base services; `None` when neither scope has it.
+    async fn read_cached(&self, kind: BillingKind, id: &str) -> BlueprintResult<Option<Value>> {
+        if let Some(cached) = self.store.get(Scope::Cache, kind, id).await? {
+            return Ok(Some(cached));
+        }
+        if !self.falls_back_to_durable(kind) {
+            return Ok(None);
+        }
+        let Some(row) = self.store.get(Scope::Durable, kind, id).await? else {
+            return Ok(None);
+        };
+        self.store
+            .insert(Scope::Cache, kind, row.clone(), self.cache_ttl)
+            .await?;
+        Ok(Some(row))
+    }
+    const fn falls_back_to_durable(&self, kind: BillingKind) -> bool {
+        self.database_backup
+            && matches!(
+                kind,
+                BillingKind::CheckoutSession | BillingKind::PaymentLink
+            )
+    }
+    /// The configured Checkout/`PaymentLink` cache DTO (see
+    /// [`BillingStore::get_configured_cached`]) with the same expired-entry
+    /// fallback as the generic reads: with the database backup on, a record
+    /// missing from the cache is read from its durable row and cached again.
+    /// # Errors
+    /// Returns storage failures and configured cache DTO date failures.
+    pub async fn get_configured_cached(
+        &self,
+        kind: BillingKind,
+        id: &str,
+    ) -> BlueprintResult<Option<Value>> {
+        if let Some(cached) = self.store.get_configured_cached(kind, id).await? {
+            return Ok(Some(cached));
+        }
+        if !self.falls_back_to_durable(kind) {
+            return Ok(None);
+        }
+        let Some(row) = self.store.get(Scope::Durable, kind, id).await? else {
+            return Ok(None);
+        };
+        self.store
+            .insert(Scope::Cache, kind, row, self.cache_ttl)
+            .await?;
+        self.store.get_configured_cached(kind, id).await
+    }
     async fn get<O: DeserializeOwned>(
         &self,
         kind: BillingKind,
@@ -253,12 +307,12 @@ impl<S: BillingStore> BaseBillingService<S> {
         cached: bool,
     ) -> BlueprintResult<O> {
         validate_id(id)?;
-        decode(
-            self.store
-                .get(if cached { Scope::Cache } else { Scope::Durable }, kind, id)
-                .await?
-                .ok_or_else(not_found)?,
-        )
+        let record = if cached {
+            self.read_cached(kind, id).await?
+        } else {
+            self.store.get(Scope::Durable, kind, id).await?
+        };
+        decode(record.ok_or_else(not_found)?)
     }
     async fn update<I: Serialize, O: DeserializeOwned>(
         &self,
@@ -274,12 +328,9 @@ impl<S: BillingStore> BaseBillingService<S> {
             .ok_or_else(invalid)?
             .insert("updatedAt".to_owned(), json!(timestamp()));
         if cached {
-            // Check the primary cache before touching an optional database backup.
-            let existing = self
-                .store
-                .get(Scope::Cache, kind, &id)
-                .await?
-                .ok_or_else(not_found)?;
+            // Check the primary cache before touching an optional database backup;
+            // an expired payment-link entry is restored from its durable row.
+            let existing = self.read_cached(kind, &id).await?.ok_or_else(not_found)?;
             decode::<O>(merge(existing, &patch)?)?;
             if self.database_backup {
                 self.store
@@ -323,6 +374,15 @@ impl<S: BillingStore> BaseBillingService<S> {
     }
     async fn expire(&self, kind: BillingKind, id: &str) -> BlueprintResult<()> {
         validate_id(id)?;
+        if self.falls_back_to_durable(kind) {
+            // The session exists while its durable row does, even after the
+            // cache entry has expired; expiring it only clears the cache.
+            if self.read_cached(kind, id).await?.is_none() {
+                return Err(not_found());
+            }
+            self.store.delete(Scope::Cache, kind, id).await?;
+            return Ok(());
+        }
         if !self.store.delete(Scope::Cache, kind, id).await? {
             return Err(not_found());
         }

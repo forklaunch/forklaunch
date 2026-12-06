@@ -9,13 +9,15 @@ repository.workspace = true
 
 [features]
 default = []
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 redis-client = ["dep:redis"]
 encryption = ["forklaunch-core/encryption", "dep:serde"]
 # A Redis `ApprovalStore` so agent approvals are single-use across replicas.
 agent = ["redis-client", "forklaunch-core/agent", "dep:tokio"]
 
 [dependencies]
-forklaunch-core = { version = "0.5.0", path = "../core" }
+forklaunch-core = { version = "0.5.2", path = "../core" }
 
 redis = { version = "1.7", default-features = false, features = ["tls-rustls", "tls-rustls-webpki-roots"], optional = true }
 serde = { version = "1", optional = true }

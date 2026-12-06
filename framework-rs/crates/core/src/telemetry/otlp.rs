@@ -47,6 +47,7 @@ impl TelemetryRuntime {
         version: impl Into<String>,
     ) -> FrameworkResult<Self> {
         let service = service.into();
+        crate::fips::enforce();
         let version = version.into();
         tokio::task::spawn_blocking(move || Self::install(&service, &version))
             .await
