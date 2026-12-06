@@ -1,8 +1,7 @@
 //! Authenticated public metadata, separate from encryption and equality indexes.
 use super::{EnvelopeKey, SecurityError};
+use crate::crypto::{self, HmacSha256};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 impl EnvelopeKey {
@@ -23,7 +22,7 @@ impl EnvelopeKey {
         let mac = self.metadata_mac(id, tenant, resource, purpose, bytes)?;
         Ok(format!(
             "pm1.{id}.{}",
-            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+            URL_SAFE_NO_PAD.encode(mac.finalize())
         ))
     }
     /// Constant-time verification accepts configured retained keys during rotation.
@@ -54,9 +53,14 @@ impl EnvelopeKey {
         let expected = URL_SAFE_NO_PAD
             .decode(encoded)
             .map_err(|_| SecurityError::InvalidInput)?;
-        self.metadata_mac(id, tenant, resource, purpose, bytes)?
-            .verify_slice(&expected)
-            .map_err(|_| SecurityError::Encryption)
+        if self
+            .metadata_mac(id, tenant, resource, purpose, bytes)?
+            .verify(&expected)
+        {
+            Ok(())
+        } else {
+            Err(SecurityError::Encryption)
+        }
     }
     fn metadata_mac(
         &self,
@@ -65,18 +69,21 @@ impl EnvelopeKey {
         resource: Uuid,
         purpose: &str,
         bytes: &[u8],
-    ) -> Result<Hmac<Sha256>, SecurityError> {
+    ) -> Result<HmacSha256, SecurityError> {
         if tenant.is_nil() || resource.is_nil() || bytes.len() > 2_097_152 {
             return Err(SecurityError::InvalidInput);
         }
         let master = self.keys.get(id).ok_or(SecurityError::Encryption)?;
         let aad = self.aad("pm1", Some(id), tenant, resource, purpose)?;
         let mut derived = Zeroizing::new([0u8; 32]);
-        hkdf::Hkdf::<Sha256>::new(Some(b"forklaunch-public-metadata"), master.as_ref())
-            .expand(&aad, &mut *derived)
-            .map_err(|_| SecurityError::Encryption)?;
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(derived.as_ref())
-            .map_err(|_| SecurityError::Encryption)?;
+        crypto::hkdf_sha256(
+            b"forklaunch-public-metadata",
+            master.as_ref(),
+            &aad,
+            &mut *derived,
+        )
+        .map_err(|_| SecurityError::Encryption)?;
+        let mut mac = HmacSha256::new(derived.as_ref());
         mac.update(bytes);
         Ok(mac)
     }

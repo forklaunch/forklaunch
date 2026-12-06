@@ -253,6 +253,7 @@ where
     H: JobHandler,
     F: Future<Output = ()> + Send,
 {
+    forklaunch_core::fips::enforce();
     run_with_publisher(
         queue, handler, config, policy, http, control, None, shutdown,
     )
@@ -279,6 +280,7 @@ where
     H: JobHandler,
     F: Future<Output = ()> + Send,
 {
+    forklaunch_core::fips::enforce();
     config.validate()?;
     if let Some(policy) = policy {
         policy.validate()?;

@@ -8,6 +8,8 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+# FIPS 140-3 cryptography and TLS (see forklaunch-core's `fips`).
+fips = ["forklaunch-core/fips"]
 default = []
 worker = ["dep:forklaunch-worker-interface", "dep:forklaunch-worker-database"]
 postgres = ["forklaunch-core/postgres", "forklaunch-core/encryption", "dep:sqlx", "forklaunch-worker-database?/postgres"]

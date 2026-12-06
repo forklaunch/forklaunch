@@ -7,13 +7,11 @@
 //! `SHA-256("forklaunch-agent-continuation:" + HMAC_SECRET_KEY)`, the same
 //! layout the TypeScript framework uses.
 use super::types::ToolCallRecord;
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use crate::crypto;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 /// Largest encoded token.
 pub const MAX_CONTINUATION_BYTES: usize = 256 * 1024;
@@ -90,16 +88,15 @@ impl<'a> ContinuationBinding<'a> {
 /// Fails when the system has no randomness.
 pub fn new_continuation_id() -> Result<String, ContinuationError> {
     let mut id = [0_u8; 16];
-    getrandom::fill(&mut id).map_err(|_| ContinuationError::Encoding)?;
+    crypto::random_fill(&mut id).map_err(|_| ContinuationError::Encoding)?;
     Ok(URL_SAFE_NO_PAD.encode(id))
 }
 
-fn cipher(secret: &str) -> Aes256Gcm {
-    let mut hasher = Sha256::new();
-    hasher.update(b"forklaunch-agent-continuation:");
-    hasher.update(secret.as_bytes());
-    let key: [u8; 32] = hasher.finalize().into();
-    Aes256Gcm::new(&Key::<Aes256Gcm>::from(key))
+fn cipher_key(secret: &str) -> [u8; 32] {
+    crypto::Sha256::new()
+        .chain_update(b"forklaunch-agent-continuation:")
+        .chain_update(secret.as_bytes())
+        .finalize()
 }
 
 /// Encrypts a continuation.
@@ -111,12 +108,9 @@ pub fn seal_continuation(value: &Continuation, secret: &str) -> Result<String, C
     if (plain.len() + IV + TAG).div_ceil(3) * 4 > MAX_CONTINUATION_BYTES {
         return Err(ContinuationError::TooLarge);
     }
-    let mut iv = [0_u8; IV];
-    getrandom::fill(&mut iv).map_err(|_| ContinuationError::Encoding)?;
-    let sealed = cipher(secret)
-        .encrypt(&Nonce::from(iv), plain.as_slice())
+    let (iv, sealed) = crypto::aes256gcm_seal_random_nonce(&cipher_key(secret), b"", &plain)
         .map_err(|_| ContinuationError::Encoding)?;
-    // aes-gcm appends the tag; the token carries it before the ciphertext.
+    // The seal appends the tag; the token carries it before the ciphertext.
     let (body, tag) = sealed.split_at(sealed.len() - TAG);
     let mut raw = Vec::with_capacity(IV + TAG + body.len());
     raw.extend_from_slice(&iv);
@@ -154,9 +148,8 @@ pub fn open_continuation(
     sealed.extend_from_slice(body);
     sealed.extend_from_slice(tag);
     // GCM verifies the tag in constant time before releasing plaintext.
-    let plain = cipher(secret)
-        .decrypt(&Nonce::try_from(iv).ok()?, sealed.as_slice())
-        .ok()?;
+    let iv: [u8; IV] = iv.try_into().ok()?;
+    let plain = crypto::aes256gcm_open(&cipher_key(secret), iv, b"", &sealed).ok()?;
     let value: Continuation = serde_json::from_slice(&plain).ok()?;
     (value.v == CONTINUATION_VERSION
         && !value.id.is_empty()

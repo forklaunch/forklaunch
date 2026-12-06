@@ -1,10 +1,10 @@
 //! Immutable dependency reservations and explicitly trusted publication.
 use super::super::{db_error, invalid, storage_error};
 use super::{PostgresBillingStore, StripeBindingScope, conflict};
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 mod expiration;

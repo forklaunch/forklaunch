@@ -11,9 +11,9 @@ use forklaunch_billing_base::services::postgres::{
     PostgresBillingStore, StripeBindingScope,
 };
 use forklaunch_billing_interface::services::CreatePaymentLinkDto;
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintResult;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Explicit server-owned managed profile; never populated from public provider fields.

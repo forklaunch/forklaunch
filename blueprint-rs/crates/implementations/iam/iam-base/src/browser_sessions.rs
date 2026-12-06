@@ -2,13 +2,13 @@
 #[cfg(feature = "oidc-sessions")]
 mod oidc;
 
+use forklaunch_core::crypto::Sha256;
 use forklaunch_core::domain::BlueprintError;
 use forklaunch_core::domain::BlueprintResult;
 use forklaunch_core::persistence::{
     TenantContext, begin_tenant_transaction, encryption::FieldEncryptor,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{fmt, sync::Arc};
 use tower_sessions::{

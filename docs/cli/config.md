@@ -25,6 +25,7 @@ forklaunch config [COMMAND]
 | `push`  | Push environment configuration to platform   |
 | `set`   | Set a single variable without touching the rest of the scope |
 | `unset` | Mark a variable as deliberately absent so the deploy gate stops requiring it |
+| `copy`  | Copy an environment's configuration from one region to another |
 
 ### pull
 
@@ -131,6 +132,34 @@ Without a terminal to ask on, it refuses unless `--yes` is given. A variable tha
 holds no value is unset with no prompt.
 
 Unlike `config push`, this touches only the key you name.
+
+### copy
+
+```bash
+forklaunch config copy --environment <env> --from-region <region> --to-region <region> [options]
+```
+
+Copies every stored variable of the environment, at application scope and for every service and worker, from one region to another. The copy happens on the platform: values, secrets included, are never printed or sent to your machine. The report names each key that was copied or skipped, and why.
+
+- A value that is exactly the source region (`AWS_REGION`, `AWS_DEFAULT_REGION`, or any other key) is rewritten to the target region.
+- A value that only mentions the source region (a bucket URL, say) is copied unchanged and flagged so you can check it.
+- Variables the platform writes at deploy time (database hosts and the like) are skipped; the deploy to the new region writes its own.
+- Values the target region already has are kept unless `--overwrite` is given.
+
+**Optional:**
+- `--include-secrets` - Copy sensitive values too (copied on the platform, never shown)
+- `--overwrite` - Replace values the target region already has
+- `--dry-run` - Report what would be copied and change nothing
+- `-p, --path <path>` - Path to application root
+
+Moving staging from us-east-1 to us-west-2:
+
+```bash
+forklaunch config copy -e staging --from-region us-east-1 --to-region us-west-2 --include-secrets
+forklaunch deploy create --release 1.4.0 -e staging --region us-west-2
+```
+
+`deploy create` to a region with no configuration prints this command when another region of the environment has some.
 
 ### Examples
 
