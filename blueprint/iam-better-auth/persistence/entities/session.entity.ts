@@ -7,7 +7,9 @@ export const Session = defineComplianceEntity({
   name: 'Session',
   properties: {
     ...sqlBaseProperties,
-    user: () => fp.manyToOne(User),
+    // Cascade: deleting a user (e.g. by retention after the account is
+    // closed) removes their sessions and accounts with it.
+    user: () => fp.manyToOne(User).deleteRule('cascade'),
     token: fp.string().compliance('none'),
     expiresAt: fp.datetime().compliance('none'),
     ipAddress: fp.string().nullable().compliance('none'),
