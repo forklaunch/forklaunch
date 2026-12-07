@@ -110,6 +110,7 @@ For detailed information about specific commands:
 - [sms](/docs/cli/sms.md) - Register your own toll-free texting number with carriers (instance, product or app environment)
 - [evidence](/docs/cli/evidence.md) - Your organization's Evidence Engine keys and plan (`evidence keys`, `evidence plan`)
 - [gateway](/docs/cli/gateway.md) - An app environment's managed gateway settings: limits, models, fees (`gateway settings`)
+- [admin](/docs/cli/admin.md) - Platform operators: assign texting and WhatsApp numbers (`admin numbers`)
 
 
 
@@ -197,6 +198,7 @@ For detailed information about specific commands:
 - [sms](/docs/cli/sms.md) - Register your own toll-free texting number with carriers (instance, product or app environment)
 - [evidence](/docs/cli/evidence.md) - Your organization's Evidence Engine keys and plan (`evidence keys`, `evidence plan`)
 - [gateway](/docs/cli/gateway.md) - An app environment's managed gateway settings: limits, models, fees (`gateway settings`)
+- [admin](/docs/cli/admin.md) - Platform operators: assign texting and WhatsApp numbers (`admin numbers`)
 - [integrate](/docs/cli/integrate.md) - Link local app with platform
 - [release](/docs/cli/release.md) - Create and manage releases
 - [deploy](/docs/cli/deploy.md) - Deploy releases to environments
