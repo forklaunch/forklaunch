@@ -63,3 +63,5 @@ impl CliCommand for ReleaseCommand {
 }
 
 mod prebuilt;
+
+mod website;

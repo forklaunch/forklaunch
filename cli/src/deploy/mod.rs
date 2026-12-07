@@ -12,7 +12,7 @@ use crate::{CliCommand, core::command::command};
 
 mod approvals;
 mod cancel;
-mod create;
+pub(crate) mod create;
 mod destroy;
 mod info;
 mod logs;
