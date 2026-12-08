@@ -2970,11 +2970,28 @@ struct RustDockerfileTemplate {
     runtime_stage: String,
 }
 
+fn rust_dockerfile_before_entrypoint() -> String {
+    rust_dockerfile_with_stages(
+        &crate::core::runtime_image::rust_template_builder_stage(),
+        &crate::core::runtime_image::rust_template_runtime_stage(),
+    )
+}
+
+/// Start the process passed by Compose or the platform; a single-binary image also runs directly.
+fn rust_image_entrypoint() -> String {
+    let script = include_str!("../templates/rust/application/container-entrypoint.sh");
+    format!(
+        "COPY --chmod=0755 <<'FORKLAUNCH_START' /usr/local/bin/forklaunch-start\n{script}FORKLAUNCH_START\nENTRYPOINT [\"/usr/local/bin/forklaunch-start\", \"/app/bin\"]\n"
+    )
+}
+
 pub(super) fn render_static_rust_template(template_path: &str) -> String {
     if template_path == RUST_DOCKERFILE_TEMPLATE {
-        return rust_dockerfile_with_stages(
-            &crate::core::runtime_image::rust_template_builder_stage(),
-            &crate::core::runtime_image::rust_template_runtime_stage(),
+        let base = rust_dockerfile_before_entrypoint();
+        return format!(
+            "{}\n\nRUN ln -s /app/target/release /app/bin\n{}",
+            base.trim_end(),
+            rust_image_entrypoint()
         );
     }
     render_rust_template(template_path, &EmptyRustTemplate {})
@@ -3059,6 +3076,7 @@ pub(super) fn is_generated_rust_dockerfile(actual: &str) -> bool {
     let actual = actual.trim_end();
     let current = render_static_rust_template(RUST_DOCKERFILE_TEMPLATE);
     without_pins(actual) == without_pins(current.trim_end())
+        || without_pins(actual) == without_pins(rust_dockerfile_before_entrypoint().trim_end())
         || without_pins(actual) == without_pins(rust_dockerfile_hardened_pre_fips().trim_end())
         || actual == rust_dockerfile_bookworm().trim_end()
         || actual == rust_dockerfile_previous().trim_end()
@@ -5443,13 +5461,69 @@ mod dockerfile_template_tests {
         );
         assert_eq!(
             bookworm
+                .trim_end()
                 .replace(RUST_DOCKERFILE_BOOKWORM_BUILDER, "<builder>")
                 .replace(RUST_DOCKERFILE_BOOKWORM_RUNTIME, "<runtime>"),
-            current
+            rust_dockerfile_before_entrypoint()
+                .trim_end()
                 .replace(&rust_template_builder_stage(), "<builder>")
                 .replace(&rust_template_runtime_stage(), "<runtime>")
         );
         assert!(bookworm.contains("FROM rust:1.98.0-slim-bookworm AS builder\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_starts_the_selected_process_and_preserves_arguments() {
+        use std::{os::unix::fs::PermissionsExt, process::Command};
+
+        let image = render_static_rust_template(RUST_DOCKERFILE_TEMPLATE);
+        assert!(image.contains("RUN ln -s /app/target/release /app/bin\n"));
+        assert!(
+            image.ends_with("ENTRYPOINT [\"/usr/local/bin/forklaunch-start\", \"/app/bin\"]\n")
+        );
+        let script = image
+            .split_once(" /usr/local/bin/forklaunch-start\n")
+            .unwrap()
+            .1
+            .split_once("FORKLAUNCH_START\n")
+            .unwrap()
+            .0;
+        let root = tempfile::tempdir().unwrap();
+        let launcher = root.path().join("start.sh");
+        let bins = root.path().join("bin");
+        create_dir_all(&bins).unwrap();
+        write(&launcher, script).unwrap();
+        let run = |args: &[&str]| {
+            Command::new("sh")
+                .arg(&launcher)
+                .arg(&bins)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+
+        assert_eq!(run(&[]).status.code(), Some(64));
+        let api = bins.join("api");
+        write(&api, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(&api, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(run(&[]).status.success());
+        let direct = run(&["--migrate"]);
+        assert!(direct.status.success());
+        assert_eq!(
+            String::from_utf8(direct.stdout).unwrap(),
+            format!("{}\n--migrate\n", api.display())
+        );
+
+        let worker = bins.join("worker");
+        std::fs::copy(&api, &worker).unwrap();
+        assert_eq!(run(&[]).status.code(), Some(64));
+        let selected = run(&[worker.to_str().unwrap(), "--worker", "two words"]);
+        assert!(selected.status.success());
+        assert_eq!(
+            String::from_utf8(selected.stdout).unwrap(),
+            format!("{}\n--worker\ntwo words\n", worker.display())
+        );
     }
 
     /// `FORKLAUNCH_FIPS` is a builder-stage build argument: set, the build
@@ -5725,7 +5799,11 @@ mod dockerfile_template_tests {
     #[test]
     fn unedited_rust_dockerfiles_refresh_and_edited_ones_are_kept() {
         let current = render_static_rust_template(RUST_DOCKERFILE_TEMPLATE);
-        for legacy in [rust_dockerfile_bookworm(), rust_dockerfile_previous()] {
+        for legacy in [
+            rust_dockerfile_before_entrypoint(),
+            rust_dockerfile_bookworm(),
+            rust_dockerfile_previous(),
+        ] {
             let root = rust_app(&legacy);
             assert!(refresh_rust_dockerfile(root.path()).unwrap());
             assert_eq!(

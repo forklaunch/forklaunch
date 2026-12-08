@@ -319,9 +319,10 @@ pub(super) fn plan(root: &Path) -> Result<(String, Vec<String>, Vec<String>)> {
         ));
     }
     docker.push_str(
-        "ENV HOST=0.0.0.0 PROTOCOL=http PORT=8000 VERSION=v1 DOCS_PATH=/docs\nUSER 65532:65532\n",
+        "ENV HOST=0.0.0.0 PROTOCOL=http PORT=8000 VERSION=v1 DOCS_PATH=/docs\n",
     );
-    // Process selection belongs to explicit Compose commands; no arbitrary default.
+    docker.push_str(&super::rust_image_entrypoint());
+    docker.push_str("USER 65532:65532\n");
 
     Ok((docker, inputs, runnable.into_iter().collect()))
 }
@@ -563,6 +564,7 @@ mod tests {
         assert!(ca < traverse && traverse < nonroot);
         assert!(docker.contains("/app/bin/api"));
         assert!(docker.contains("/app/bin/jobs-worker"));
+        assert!(docker.contains(&super::super::rust_image_entrypoint()));
         let compose =
             read_or_create_rust_docker_compose(&root.path().join("docker-compose.yaml")).unwrap();
         assert_eq!(
