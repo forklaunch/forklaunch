@@ -142,8 +142,8 @@ impl CliCommand for ScoreCommand {
                 .value_name("SCOPE")
                 .help(
                     "What the share link shows: scores (the default: scores, counts and \
-                     requirement titles, no findings or code) or full (the report as you see it \
-                     signed in: overview, findings, data flows; expires sooner). Ignored with \
+                     requirement titles, no findings or code) or full (the report with \
+                     overview, findings and data flows). Ignored with \
                      --no-share and --offline.",
                 )
                 .value_parser(["scores", "full"])
@@ -154,10 +154,10 @@ impl CliCommand for ScoreCommand {
                 .long("share-expires")
                 .value_name("never|DAYS")
                 .help(
-                    "How long the share link works: a number of days, or never (scores links \
-                     only: the link then works until you revoke it). Defaults to the platform's \
-                     default (30 days for scores, 14 for full). A full link always expires, at \
-                     most 30 days.",
+                    "Days until expiry, or never to keep the link active until you revoke it. \
+                     Defaults: 30 days for scores, 14 for full. A permanent full link publishes \
+                     the findings and flow summaries with private evidence withheld. Timed \
+                     full links allow up to 30 days.",
                 )
                 .value_parser(parse_share_expiry),
         )
@@ -216,7 +216,7 @@ impl CliCommand for ScoreCommand {
                 .get_one::<ShareExpiry>("share_expires")
                 .copied()
                 .unwrap_or(ShareExpiry::Default),
-        )?;
+        );
         if let Some(job_id) = matches.get_one::<String>("cancel") {
             return cancel_job(&AuthMode::detect(), job_id, matches.get_flag("json"));
         }
@@ -827,7 +827,7 @@ enum ShareExpiry {
     Default,
     /// A number of days (the platform caps it: 365 for scores, 30 for full).
     Days(u32),
-    /// No end date: a scores link that works until it is revoked.
+    /// Explicitly request a link that works until it is revoked.
     Never,
 }
 
@@ -851,19 +851,11 @@ struct ShareSpec {
 }
 
 impl ShareSpec {
-    /// A full link carries findings and code and always expires; refuse
-    /// `never` for it here rather than send a request the platform refuses.
-    fn new(scope: &str, expires: ShareExpiry) -> Result<Self> {
-        if scope == "full" && expires == ShareExpiry::Never {
-            anyhow::bail!(
-                "a full report link always expires (at most 30 days). Only a scores link \
-                 (--share scores) can be made permanent with --share-expires never."
-            );
-        }
-        Ok(Self {
+    fn new(scope: &str, expires: ShareExpiry) -> Self {
+        Self {
             scope: scope.to_string(),
             expires,
-        })
+        }
     }
 }
 
@@ -897,9 +889,7 @@ fn share_url_of(body: &Value) -> Option<String> {
 }
 
 /// The share request. `scores` is the redacted card (scores, counts and
-/// requirement titles); `full` is the card its owner sees, findings and data
-/// flows included, which the platform expires sooner and never makes
-/// permanent.
+/// requirement titles). A permanent full link uses the public findings and flow projection.
 fn share_request(source: ShareSource<'_>, spec: &ShareSpec) -> Value {
     let mut body = match source {
         ShareSource::Job(job_id) => json!({ "jobId": job_id, "scope": spec.scope }),
@@ -977,6 +967,7 @@ fn reshare(
             "scope": body.get("scope"),
             "expiresAt": body.get("expiresAt"),
             "permanent": body.get("permanent"),
+            "disclosure": body.get("disclosure"),
             "applicationId": body.get("applicationId"),
             "cardId": body.get("cardId"),
         });
@@ -1477,8 +1468,8 @@ mod tests {
     /// exactly "full" as the redacted card.
     #[test]
     fn the_share_request_carries_its_scope() {
-        let full = ShareSpec::new("full", ShareExpiry::Default).unwrap();
-        let scores = ShareSpec::new("scores", ShareExpiry::Default).unwrap();
+        let full = ShareSpec::new("full", ShareExpiry::Default);
+        let scores = ShareSpec::new("scores", ShareExpiry::Default);
         assert_eq!(
             share_request(ShareSource::Job("j1"), &full)["scope"],
             "full"
@@ -1505,21 +1496,28 @@ mod tests {
     }
 
     #[test]
-    fn a_permanent_link_is_a_scores_link() {
-        let never = ShareSpec::new("scores", ShareExpiry::Never).unwrap();
+    fn share_duration_and_scope_are_explicit() {
+        let never = ShareSpec::new("scores", ShareExpiry::Never);
         let body = share_request(ShareSource::Job("j1"), &never);
         assert_eq!(body["noExpiry"], true);
         assert!(body.get("ttlDays").is_none());
-        let days = ShareSpec::new("scores", ShareExpiry::Days(90)).unwrap();
+        let days = ShareSpec::new("scores", ShareExpiry::Days(90));
         assert_eq!(share_request(ShareSource::Job("j1"), &days)["ttlDays"], 90);
-        // A full link carries findings and code: it always expires.
-        assert!(ShareSpec::new("full", ShareExpiry::Never).is_err());
-        assert!(ShareSpec::new("full", ShareExpiry::Days(7)).is_ok());
+        let full = ShareSpec::new("full", ShareExpiry::Never);
+        assert_eq!(
+            share_request(ShareSource::Link("tok-1"), &full),
+            json!({"fromShare": "tok-1", "scope": "full", "noExpiry": true})
+        );
+        let timed_full = ShareSpec::new("full", ShareExpiry::Days(7));
+        assert_eq!(
+            share_request(ShareSource::Job("j1"), &timed_full),
+            json!({"jobId": "j1", "scope": "full", "ttlDays": 7})
+        );
     }
 
     #[test]
     fn reshare_names_the_link_not_a_job() {
-        let never = ShareSpec::new("scores", ShareExpiry::Never).unwrap();
+        let never = ShareSpec::new("scores", ShareExpiry::Never);
         let body = share_request(ShareSource::Link("tok-1"), &never);
         assert_eq!(body["fromShare"], "tok-1");
         assert!(body.get("jobId").is_none());
