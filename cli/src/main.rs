@@ -1,4 +1,5 @@
 use account::AccountCommand;
+use admin::AdminCommand;
 use alerts::AlertsCommand;
 use analyze::AnalyzeCommand;
 use anyhow::Result;
@@ -17,6 +18,7 @@ use dlq::DlqCommand;
 use drift::DriftCommand;
 use eject::EjectCommand;
 use environment::EnvironmentCommand;
+use evidence::EvidenceCommand;
 use gateway::GatewayCommand;
 use github::GithubCommand;
 use infra::InfraCommand;
@@ -34,7 +36,6 @@ use payments::PaymentsCommand;
 use release::ReleaseCommand;
 use run::{RunCommand, ShellCommand};
 use score::ScoreCommand;
-use evidence::EvidenceCommand;
 use sms::SmsCommand;
 use sync::SyncCommand;
 use version::VersionCommand;
@@ -50,6 +51,7 @@ mod score;
 #[macro_use]
 mod core;
 mod account;
+mod admin;
 mod app;
 mod change;
 mod cloud_account;
@@ -135,6 +137,7 @@ fn main() -> Result<()> {
     let evidence = EvidenceCommand::new();
     let sms = SmsCommand::new();
     let gateway = GatewayCommand::new();
+    let admin = AdminCommand::new();
     let release = ReleaseCommand::new();
     let run = RunCommand::new();
     let shell = ShellCommand::new();
@@ -188,6 +191,7 @@ fn main() -> Result<()> {
         .subcommand(evidence.command())
         .subcommand(sms.command())
         .subcommand(gateway.command())
+        .subcommand(admin.command())
         .subcommand(release.command())
         .subcommand(run.command())
         .subcommand(shell.command())
@@ -243,6 +247,7 @@ fn main() -> Result<()> {
         Some(("evidence", sub_matches)) => evidence.handler(sub_matches),
         Some(("sms", sub_matches)) => sms.handler(sub_matches),
         Some(("gateway", sub_matches)) => gateway.handler(sub_matches),
+        Some(("admin", sub_matches)) => admin.handler(sub_matches),
         Some(("release", sub_matches)) => release.handler(sub_matches),
         Some(("run", sub_matches)) => run.handler(sub_matches),
         Some(("shell", sub_matches)) => shell.handler(sub_matches),
