@@ -52,7 +52,7 @@
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "jest": "^30.5.2",
-    "lint-staged": "^17.6.3",
+    "lint-staged": "^17.7.0",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
     "prettier": "^3.10.2",
