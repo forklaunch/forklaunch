@@ -81,6 +81,6 @@ opener = "0.9"
 toml_edit = "0.25.17"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal", "process"] }
+nix = { version = "0.32", features = ["signal", "process"] }
 
 
