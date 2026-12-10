@@ -608,7 +608,8 @@ mod tests {
         assert!(bookworm.contains("FROM debian:bookworm-slim\n\nWORKDIR /app\nRUN apt-get update \\\n    && apt-get upgrade -y"));
         assert!(!current.contains("debian") && !current.contains("apt-get upgrade"));
 
-        for legacy in [&previous, &bookworm] {
+        let pre_entrypoint = include_str!("../../../tests/fixtures/rust-pre-entrypoint.Dockerfile");
+        for legacy in [previous.as_str(), bookworm.as_str(), pre_entrypoint] {
             let root = fixture();
             write(root.path().join("Dockerfile.rust"), legacy).unwrap();
             reconcile(root.path()).unwrap();
