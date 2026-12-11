@@ -22,7 +22,10 @@
  * - Without that table, or without the Better Auth tables, nothing runs: an
  *   iam-base service that never ran Better Auth pays one query at start.
  */
-import { withEncryptionContext } from '@forklaunch/core/persistence';
+import {
+  getSuperAdminContext,
+  withEncryptionContext
+} from '@forklaunch/core/persistence';
 import type { EntityManager } from '@mikro-orm/core';
 import {
   ENTITIES,
@@ -364,10 +367,13 @@ export async function startBetterAuthSync(
     (orm.config.get('schema' as never) as string | undefined) || undefined;
   const once = () =>
     // forklaunch-tenancy: allow the Better Auth import copies the IAM service's own auth tables (users, sessions, organizations of every tenant) by design; it never reads business data
-    syncBetterAuth(orm.em.fork() as EntityManager, {
-      open: options.open,
-      schema
-    });
+    syncBetterAuth(
+      getSuperAdminContext(orm.em as EntityManager) as EntityManager,
+      {
+        open: options.open,
+        schema
+      }
+    );
   const first = await once();
   if (!first) return null;
   options.info(describeSync(first));

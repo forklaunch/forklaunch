@@ -20,7 +20,10 @@ import {
   BaseRoleService,
   BaseUserService
 } from '@forklaunch/implementation-iam-base/services';
-import { wrapEmWithTenantContext } from '@forklaunch/core/persistence';
+import {
+  getSuperAdminContext,
+  wrapEmWithTenantContext
+} from '@forklaunch/core/persistence';
 import { EntityManager, ForkOptions, MikroORM } from '@mikro-orm/core';
 import { OrganizationStatus } from './domain/enum/organizationStatus.enum';
 import {
@@ -151,6 +154,20 @@ const runtimeDependencies = environmentConfig.chain({
   }
 });
 
+/**
+ * The user directory spans organizations: users are looked up by id before
+ * their organization is known (decodeResource, surfaceRoles/Permissions), and
+ * the controllers check the caller's organization themselves. So the user and
+ * organization services opt out of the tenant filter explicitly unless the
+ * scope bound a tenant.
+ */
+// forklaunch-tenancy: allow the IAM directory resolves users across organizations by design; controllers compare the target's organization with the session's
+const directoryEntityManager = (
+  em: EntityManager,
+  context?: { tenantId?: string }
+): EntityManager =>
+  context?.tenantId ? em : (getSuperAdminContext(em) as EntityManager);
+
 //! defines the service dependencies for the application
 const serviceDependencies = runtimeDependencies.chain({
   OrganizationService: {
@@ -163,9 +180,12 @@ const serviceDependencies = runtimeDependencies.chain({
     >,
     factory: ({ EntityManager, OtelCollector }, context, resolve) =>
       new BaseOrganizationService(
-        context?.entityManagerOptions
-          ? resolve?.('EntityManager', context)
-          : EntityManager,
+        directoryEntityManager(
+          context?.entityManagerOptions
+            ? resolve?.('EntityManager', context)
+            : EntityManager,
+          context
+        ),
         OtelCollector,
         schemaValidator,
         {
@@ -225,7 +245,7 @@ const serviceDependencies = runtimeDependencies.chain({
     >,
     factory: ({ EntityManager, OtelCollector }, context, resolve) =>
       new BaseUserService(
-        EntityManager,
+        directoryEntityManager(EntityManager, context),
         () => resolve('RoleService', context),
         () => resolve('OrganizationService', context),
         OtelCollector,

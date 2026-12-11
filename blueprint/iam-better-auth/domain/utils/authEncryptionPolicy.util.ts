@@ -1,6 +1,7 @@
 import {
   getBoundTenantId,
   withEncryptionContext,
+  withoutTenantScope,
   wrapEmWithTenantContext
 } from '@forklaunch/core/persistence';
 
@@ -9,7 +10,13 @@ export const AUTH_ENCRYPTION_POLICY = 'iam-service-v1' as const;
 /** Accounts are global identities across organizations; signing keys also belong to this IAM service. */
 export const AUTH_ENCRYPTION_CONTEXT = 'iam:identity-service:v1';
 export function withAuthEncryptionPolicy<T>(fn: () => T): T {
-  return withEncryptionContext(AUTH_ENCRYPTION_CONTEXT, fn);
+  // Better Auth looks members, invitations, teams and organization roles up
+  // before (and across) any one organization, so its adapter runs outside
+  // the tenant filter on purpose.
+  return withoutTenantScope(
+    'better-auth adapter: identities and memberships span organizations',
+    () => withEncryptionContext(AUTH_ENCRYPTION_CONTEXT, fn)
+  );
 }
 type AnyEm = Record<string, (...args: any[]) => any>;
 /** Mark new auth ciphertext and reject legacy rows. Business-data tenant binding is unchanged. */

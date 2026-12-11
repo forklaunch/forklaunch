@@ -184,7 +184,9 @@ export const updateUser = handlers.put(
     if (tooHigh.length > 0) {
       return res
         .status(403)
-        .send(`Forbidden: cannot grant a role above your own (${tooHigh.join(', ')})`);
+        .send(
+          `Forbidden: cannot grant a role above your own (${tooHigh.join(', ')})`
+        );
     }
 
     await serviceFactory().updateUser(req.body);
@@ -400,6 +402,13 @@ const scopeOf = (params: {
   sessionId: params.sessionId
 });
 
+/** A fork bound to the organization in the HMAC-signed path (tenant filter). */
+const tenantBoundFork = (scope: { organizationId: string }) => {
+  const em = orm.em.fork();
+  em.setFilterParams('tenant', { tenantId: scope.organizationId });
+  return em;
+};
+
 /**
  * Roles of the user's membership in the session's active organization, for
  * the exact session (HMAC). Used by other services' createSurfaceRoles.
@@ -413,7 +422,7 @@ export const surfaceScopedRoles = handlers.get(
   async (req, res) => {
     const roles = await scopedRoles(
       // forklaunch-tenancy: allow auth sessions and memberships belong to the IAM service, not a business tenant; the lookup is pinned to the organization, user and session in the HMAC-signed path (domain/auth/scopedSurfacing.ts)
-      orm.em.fork(),
+      tenantBoundFork(scopeOf(req.params)),
       scopeOf(req.params)
     );
     res.status(200).json(roles.map((name) => ({ name })));
@@ -430,7 +439,7 @@ export const surfaceScopedPermissions = handlers.get(
   async (req, res) => {
     const permissions = await scopedPermissions(
       // forklaunch-tenancy: allow auth sessions and memberships belong to the IAM service, not a business tenant; the lookup is pinned to the organization, user and session in the HMAC-signed path (domain/auth/scopedSurfacing.ts)
-      orm.em.fork(),
+      tenantBoundFork(scopeOf(req.params)),
       scopeOf(req.params)
     );
     res.status(200).json(permissions.map((slug) => ({ slug })));

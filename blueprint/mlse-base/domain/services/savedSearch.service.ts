@@ -1,4 +1,4 @@
-import { deanon, withEncryptionContext } from '@forklaunch/core/persistence';
+import { deanon, withEncryptionContext, withoutTenantScope } from '@forklaunch/core/persistence';
 import { EntityManager } from '@mikro-orm/core';
 import { GeneratedAnswer } from '../../persistence/entities/generatedAnswer.entity';
 import { SavedSearch } from '../../persistence/entities/savedSearch.entity';
@@ -89,8 +89,11 @@ export class SavedSearchService {
   // Answer audit rows are kept for safety review, but lose the query text
   // and the link to the user.
   async eraseUser(userId: string): Promise<{ entitiesAffected: string[]; recordsDeleted: number }> {
-    const saved = await this.em.nativeDelete(SavedSearch, { userId });
-    const history = await this.em.nativeDelete(SearchHistory, { userId });
+    // Cross-organization by design, like the raw update below.
+    const { saved, history } = await withoutTenantScope('GDPR erase covers the user in every organization', async () => ({
+      saved: await this.em.nativeDelete(SavedSearch, { userId }),
+      history: await this.em.nativeDelete(SearchHistory, { userId })
+    }));
     // forklaunch-tenancy: allow GDPR erase (platform system roles only) covers the user's answer rows in every organization; nulls columns, no decryption
     const answers: { id: string }[] = await this.em.getConnection().execute(
       `update generated_answer set query = null, user_id = null, updated_at = now()
