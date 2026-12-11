@@ -1,4 +1,11 @@
-import { withEncryptionContext } from '../persistence/encryptedType';
+import {
+  getBoundTenantId,
+  withEncryptionContext
+} from '../persistence/encryptedType';
+import {
+  bindTenantFilter,
+  withoutTenantScope
+} from '../persistence/tenantFilter';
 import type { MetricsDefinition } from '../http/types/openTelemetryCollector.types';
 import type { OpenTelemetryCollector } from '../http/telemetry/openTelemetryCollector';
 import type { ComplianceOrm } from './complianceDataService';
@@ -179,6 +186,34 @@ export class RetentionService<
     stats: { deleted: number; anonymized: number; errors: number },
     dryRun: boolean
   ): Promise<void> {
+    const tenantId = getBoundTenantId();
+    const pass = () =>
+      this.enforceEntityForTenant(
+        entityName,
+        policy,
+        batchSize,
+        stats,
+        dryRun,
+        tenantId
+      );
+    // A pass under a tenant reads only that tenant's rows. With no tenant
+    // named, retention sweeps every tenant, which is a deliberate opt-out.
+    return tenantId
+      ? pass()
+      : withoutTenantScope(
+          'retention sweep with no tenant named applies to every tenant',
+          pass
+        );
+  }
+
+  private async enforceEntityForTenant(
+    entityName: string,
+    policy: RetentionPolicy,
+    batchSize: number,
+    stats: { deleted: number; anonymized: number; errors: number },
+    dryRun: boolean,
+    tenantId: string | undefined
+  ): Promise<void> {
     const metadata = [...this.orm.getMetadata().getAll().values()].find(
       (m) => m.className === entityName
     );
@@ -232,6 +267,7 @@ export class RetentionService<
     // Dry run: use count instead of fetching records
     if (dryRun) {
       const em = this.orm.em.fork();
+      bindTenantFilter(em, tenantId);
       try {
         const count = await em.count(entityClass, filter);
         this.otel.info('[RetentionService] Dry run — would process', {
@@ -257,6 +293,7 @@ export class RetentionService<
     while (true) {
       batchNum++;
       const em = this.orm.em.fork();
+      bindTenantFilter(em, tenantId);
 
       try {
         const records = await em.find(entityClass, filter, {

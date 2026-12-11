@@ -2,6 +2,7 @@ import { MikroORM, wrap, type EntityManager } from '@mikro-orm/libsql';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   FieldEncryptor,
+  getSuperAdminContext,
   TenantMismatchError,
   UnboundTenantError,
   defineComplianceEntity,
@@ -11,6 +12,7 @@ import {
   registerEncryptor,
   setupTenantFilter,
   withEncryptionContext,
+  withoutTenantScope,
   wrapEmWithTenantContext,
   type ComplianceAccessEvent
 } from '../src/persistence';
@@ -145,7 +147,7 @@ describe('compliant fields keep the tenant they were loaded under', () => {
     const idA = await seed(A, 'Ada');
     const idB = await seed(B, 'Bea');
     // One unfiltered manager, two loads under two bound tenants.
-    const em = orm.em.fork();
+    const em = getSuperAdminContext(orm.em.fork());
     const fromA = await withEncryptionContext(A, () =>
       em.findOneOrFail(Member, idA)
     );
@@ -175,7 +177,9 @@ describe('compliant fields keep the tenant they were loaded under', () => {
 
   it('needs a bound tenant to read a row loaded with none bound', async () => {
     const id = await seed(A, 'Ada');
-    const member = await orm.em.fork().findOneOrFail(Member, id);
+    const member = await withoutTenantScope('test: load with no tenant', () =>
+      orm.em.fork().findOneOrFail(Member, id)
+    );
     expect(() => member.name.deanon).toThrow(UnboundTenantError);
     expect(withEncryptionContext(A, () => member.name.deanon)).toBe('Ada');
   });
@@ -258,7 +262,7 @@ describe('writes stay with the tenant a value belongs to', () => {
 
 async function getSuperAdminRow(id: number) {
   return withEncryptionContext(A, () =>
-    orm.em.fork().findOneOrFail(Member, id)
+    getSuperAdminContext(orm.em.fork()).findOneOrFail(Member, id)
   );
 }
 

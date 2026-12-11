@@ -69,6 +69,12 @@ import { assertBindableTenantId, withEncryptionContext } from './encryptedType';
  * touches one now fails with `UnboundTenantError` rather than quietly using
  * the empty key.
  *
+ * Such an EM is not unscoped. With `setupTenantFilter` registered, a query
+ * through it on a tenant-scoped entity throws `MissingTenantContextError`
+ * instead of returning every tenant's rows. Work that is cross-tenant by
+ * design must say so with `withoutTenantScope(reason, fn)` (or use
+ * `getSuperAdminContext(em)`).
+ *
  * @param em        a freshly forked `EntityManager` from `orm.em.fork(...)`
  * @param tenantId  the org/tenant id to bind; `''` throws;
  *                  `undefined` skips wrapping entirely
