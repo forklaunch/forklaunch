@@ -2099,12 +2099,15 @@ export class ForklaunchExpressLikeRouter<
     for (const route of router.routes) {
       const auth = route.contractDetails.auth;
       const access = route.contractDetails.access;
-      if (!auth || access !== 'protected') continue;
+      if (!auth || access === 'public') continue;
 
       const routeAuth = auth as Record<string, unknown>;
       const routeName = route.contractDetails.name;
+      // RBAC is enforced on 'protected' routes and on routes that declare no
+      // access level; scope is enforced on every non-public route.
+      const enforcesRbac = access === 'protected' || access == null;
 
-      if (hasPermissionChecks(auth)) {
+      if (enforcesRbac && hasPermissionChecks(auth)) {
         if (
           !routeAuth['surfacePermissions'] &&
           !globalAuth?.surfacePermissions
@@ -2116,7 +2119,7 @@ export class ForklaunchExpressLikeRouter<
         }
       }
 
-      if (hasRoleChecks(auth)) {
+      if (enforcesRbac && hasRoleChecks(auth)) {
         if (!routeAuth['surfaceRoles'] && !globalAuth?.surfaceRoles) {
           throw new Error(
             `Route '${routeName}': declares allowedRoles or forbiddenRoles ` +

@@ -426,6 +426,15 @@ export type AuthMethodsBase = TokenOptions &
  * - `'authenticated'` — JWT or Basic auth required, any valid user. RBAC not allowed.
  * - `'protected'` — JWT or Basic auth required. Must declare roles, permissions, or scope.
  * - `'internal'` — HMAC auth required (inter-service communication).
+ *
+ * Routes fail closed. Only `'public'` skips authentication; every other level
+ * must configure an `auth` method, and a route that does not is rejected when
+ * it is defined (and again, with a 500, if one reaches a request).
+ *
+ * An undeclared `access` (possible only from JavaScript or a cast) is never
+ * public: with an `auth` method the route requires a valid credential and
+ * enforces every role, permission and scope it declares; without one the
+ * route is rejected when it is defined.
  */
 export type AccessLevel = 'public' | 'authenticated' | 'protected' | 'internal';
 
