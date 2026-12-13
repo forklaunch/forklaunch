@@ -58,7 +58,7 @@ impl CliCommand for AuditCommand {
             )
             .arg(
                 Arg::new("environment").short('e').long("environment").help(
-                    "Environment name to associate with the report (e.g. production, staging)",
+                    "Environment name required for a platform upload (e.g. production, staging)",
                 ),
             )
             .arg(
@@ -323,7 +323,12 @@ impl CliCommand for AuditCommand {
             Ok(resp) => {
                 if show_all || show_risk_score {
                     writeln!(stdout)?;
-                    print_audit_readiness(&mut stdout, resp.risk_score, &resp.risk_level, "  ")?;
+                    print_audit_readiness(
+                        &mut stdout,
+                        Some(resp.risk_score),
+                        &resp.risk_level,
+                        "  ",
+                    )?;
                     print_scorecard(&mut stdout, resp)?;
                     print_findings(&mut stdout, resp)?;
                 }
@@ -358,7 +363,7 @@ impl CliCommand for AuditCommand {
                 if !offline && report.rust_declarations.projects.is_empty() {
                     log_info!(
                         stdout,
-                        "For audit readiness, data flow diagrams, and DPIA, log in with `forklaunch login` and set platform_application_id in manifest.toml"
+                        "For audit readiness, data flow diagrams, and DPIA, log in with `forklaunch login`, set platform_application_id in manifest.toml and pass --environment <name>"
                     );
                 }
             }
@@ -633,7 +638,7 @@ fn print_scorecard(out: &mut StandardStream, resp: &PlatformAuditResponse) -> Re
 
 fn print_audit_readiness(
     out: &mut impl WriteColor,
-    risk_score: f64,
+    risk_score: Option<f64>,
     risk_level: &str,
     indent: &str,
 ) -> Result<()> {
@@ -646,7 +651,7 @@ fn print_audit_readiness(
     };
 
     write!(out, "{indent}Audit readiness: ")?;
-    if (0.0..=100.0).contains(&risk_score) {
+    if let Some(risk_score) = risk_score.filter(|score| (0.0..=100.0).contains(score)) {
         // Match the platform's display for older audits with fractional risk.
         let readiness = 100.0 - risk_score.round();
         out.set_color(ColorSpec::new().set_fg(Some(risk_color)).set_bold(true))?;
@@ -949,9 +954,8 @@ fn print_dpia(out: &mut impl WriteColor, resp: &PlatformAuditResponse) -> Result
             writeln!(out, "  Risk Assessment:")?;
             out.reset()?;
 
-            if let Some(score) = assessment.get("score").and_then(serde_json::Value::as_f64) {
-                print_audit_readiness(out, score, &resp.risk_level, "    ")?;
-            }
+            let score = assessment.get("score").and_then(serde_json::Value::as_f64);
+            print_audit_readiness(out, score, &resp.risk_level, "    ")?;
             if let Some(findings) = assessment.get("findings") {
                 writeln!(out, "    Total findings: {}", findings)?;
             }
@@ -1509,7 +1513,7 @@ mod audit_readiness_tests {
             let mut summary = termcolor::Buffer::no_color();
             print_audit_readiness(
                 &mut summary,
-                response.risk_score,
+                Some(response.risk_score),
                 &response.risk_level,
                 "  ",
             )
@@ -1529,10 +1533,34 @@ mod audit_readiness_tests {
     }
 
     #[test]
+    fn dpia_without_a_numeric_score_shows_unavailable() {
+        for assessment in [
+            serde_json::json!({}),
+            serde_json::json!({"score": null}),
+            serde_json::json!({"score": "invalid"}),
+        ] {
+            let response: PlatformAuditResponse = serde_json::from_value(serde_json::json!({
+                "id": "audit",
+                "riskScore": 37,
+                "riskLevel": "High",
+                "dpia": {"riskAssessment": assessment},
+                "findings": [],
+                "createdAt": "2026-12-13T00:00:00Z"
+            }))
+            .unwrap();
+            let mut out = termcolor::Buffer::no_color();
+            print_dpia(&mut out, &response).unwrap();
+            let text = std::str::from_utf8(out.as_slice()).unwrap();
+            assert!(text.contains("Audit readiness: Unavailable"));
+            assert!(!text.contains("/100"));
+        }
+    }
+
+    #[test]
     fn invalid_risk_has_no_readiness_score() {
         for risk in [-0.1, 100.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut out = termcolor::Buffer::no_color();
-            print_audit_readiness(&mut out, risk, "Unknown", "  ").unwrap();
+            print_audit_readiness(&mut out, Some(risk), "Unknown", "  ").unwrap();
             let text = std::str::from_utf8(out.as_slice()).unwrap();
             assert!(text.contains("Audit readiness: Unavailable"));
             assert!(!text.contains("/100"));

@@ -52,7 +52,7 @@ ForkLaunch provides several security controls that map to compliance requirement
 
 ## Audit readiness
 
-Run `forklaunch compliance audit --risk-score` to see audit readiness, the risk level and findings. The GDPR assessment (`--dpia`) uses the same scale. Sign in with `forklaunch login` and set `platform_application_id` in your manifest to get a scored audit from the platform. Offline audits show local checks only.
+Sign in with `forklaunch login` and set `platform_application_id` in your manifest. Run `forklaunch compliance audit --environment staging --risk-score` to upload a report and see audit readiness, the risk level and findings. Replace `staging` with your environment name. The platform requires `--environment` to score an audit. The GDPR assessment (`--dpia`) uses the same scale. Offline audits show local checks only.
 
 **Higher readiness is better.** Readiness equals 100 minus the platform risk score rounded to the nearest whole number. For example, a risk score of 37 gives 63/100 readiness and a High risk level. The score reflects the checks performed and does not certify compliance.
 
