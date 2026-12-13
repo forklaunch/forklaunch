@@ -1,4 +1,9 @@
 import { HmacMethods } from '../types/contractDetails.types';
+import { hasFeatureChecks } from './hasFeatureChecks';
+import { hasPermissionChecks } from './hasPermissionChecks';
+import { hasRoleChecks } from './hasRoleChecks';
+import { hasScopeChecks } from './hasScopeChecks';
+import { hasSubscriptionChecks } from './hasSubscriptionChecks';
 
 /**
  * Type guard to determine if the provided value is an HmacMethods object.
@@ -14,5 +19,22 @@ export function isHmacMethod(
     maybeHmacMethod !== null &&
     'hmac' in maybeHmacMethod &&
     maybeHmacMethod.hmac != null
+  );
+}
+
+/** A signed service request has no user session to supply these checks.
+ * Surfacing hooks by themselves may be shared by other routes. */
+export function hasUnsupportedHmacChecks(
+  auth: unknown,
+  access: string | undefined
+): boolean {
+  return (
+    isHmacMethod(auth) &&
+    (access === 'protected' ||
+      hasScopeChecks(auth) ||
+      hasRoleChecks(auth) ||
+      hasPermissionChecks(auth) ||
+      hasFeatureChecks(auth) ||
+      hasSubscriptionChecks(auth))
   );
 }

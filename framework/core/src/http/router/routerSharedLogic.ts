@@ -5,7 +5,7 @@ import { hasRoleChecks } from '../guards/hasRoleChecks';
 import { hasScopeChecks } from '../guards/hasScopeChecks';
 import { hasVersionedSchema } from '../guards/hasVersionedSchema';
 import { isExpressLikeSchemaHandler } from '../guards/isExpressLikeSchemaHandler';
-import { isHmacMethod } from '../guards/isHmacMethod';
+import { hasUnsupportedHmacChecks, isHmacMethod } from '../guards/isHmacMethod';
 import { isHttpContractDetails } from '../guards/isHttpContractDetails';
 import { isPathParamHttpContractDetails } from '../guards/isPathParamContractDetails';
 import { isTypedHandler } from '../guards/isTypedHandler';
@@ -531,6 +531,13 @@ export function validateContractDetails<
         );
       }
     }
+  }
+
+  if (hasUnsupportedHmacChecks(auth, access)) {
+    throw new Error(
+      `Route '${contractDetails.name}': HMAC cannot enforce requiredScope, roles, permissions, features or subscriptions. ` +
+        'Use a session-based auth method for these checks.'
+    );
   }
 
   if (contractDetails.versions) {

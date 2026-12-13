@@ -74,6 +74,16 @@ alongside the registrations. Single and batch role reads now load only
 permissions. Custom role mappers that rely on other relations must load
 them explicitly in the appropriate tenant scope.
 
+When updating existing IAM registrations, include the directory manager
+helper. It preserves an existing tenant binding and keeps unbound directory
+writes inside the caller's transaction. Keep organization checks in the
+controllers and test rollback before deploying the change.
+
+Review routes that use HMAC alongside these IAM changes. A signed service
+request supplies no user session. ForkLaunch now rejects HMAC routes that
+require a user scope, role, permission, feature or subscription. Use
+session authentication wherever those requirements apply.
+
 ## Why this change matters
 
 If your entities use `EncryptedType` (any column declared with

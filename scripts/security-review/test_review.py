@@ -62,7 +62,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_postgres_requires_all_fixture_assertions(self):
         with patch.object(review, "execute") as run:
-            for count in [0, 7, 8]:
+            for count in [0, 8, 14, 15]:
                 run.return_value = f"{count} PostgreSQL tenant assertions passed on synthetic records."
                 result = review.evaluate({"postgres": review.postgres})
-                self.assertEqual(result[0]["status"], "passed" if count == 8 else "failed")
+                self.assertEqual(result[0]["status"], "passed" if count == 15 else "failed")

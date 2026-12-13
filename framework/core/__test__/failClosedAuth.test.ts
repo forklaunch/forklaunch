@@ -119,6 +119,46 @@ describe('route definition fails closed', () => {
   });
 });
 
+describe('HMAC configuration', () => {
+  const hmac = { secretKeys: {} };
+
+  it.each(['protected', 'internal', 'authenticated', undefined])(
+    'rejects requiredScope with access %s even with a scope mapper',
+    async (access) => {
+      const surfaceScopes = vi.fn(() => new Set(['billing:read']));
+      const details = {
+        access,
+        auth: { hmac, requiredScope: 'billing:read', surfaceScopes }
+      };
+      expect(() => validate(details)).toThrow(
+        /HMAC cannot enforce requiredScope/
+      );
+      expect(await run(details)).toMatchObject({ status: 500, passed: false });
+      expect(surfaceScopes).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { allowedRoles: new Set(['member']) },
+    { forbiddenPermissions: new Set(['billing:write']) },
+    { requiredFeatures: ['billing'] },
+    { requireActiveSubscription: true }
+  ])('rejects session requirements on internal routes: %o', async (checks) => {
+    const details = { access: 'internal', auth: { hmac, ...checks } };
+    expect(() => validate(details)).toThrow(/HMAC cannot enforce/);
+    expect(await run(details)).toMatchObject({ status: 500, passed: false });
+  });
+
+  it('allows plain internal HMAC with shared surfacing hooks', async () => {
+    const details = { access: 'internal', auth: { hmac } };
+    const surfaceScopes = vi.fn();
+    expect(() => validate(details)).not.toThrow();
+    const result = await run(details, { globalAuth: { surfaceScopes } });
+    expect(result).toMatchObject({ status: 401, passed: false });
+    expect(surfaceScopes).not.toHaveBeenCalled();
+  });
+});
+
 describe('request auth fails closed', () => {
   it.each(['authenticated', 'protected', 'internal', undefined])(
     'rejects access %s with no auth method (defence in depth)',

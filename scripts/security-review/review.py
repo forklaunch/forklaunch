@@ -71,7 +71,7 @@ def iam():
 
 def postgres():
     output = execute("blueprint", "node", "../scripts/security-review/tenant-postgres.mjs")
-    return matched_count(output, r"^(\d+) PostgreSQL tenant assertions passed on synthetic records\.$", 8)
+    return matched_count(output, r"^(\d+) PostgreSQL tenant assertions passed on synthetic records\.$", 15)
 
 
 def starter(kind):
@@ -84,7 +84,7 @@ SUITES = {
         name: partial(vitest, name, minimum)
         for name, minimum in (
             ("pinoLoggerQueryPrivacy", 4),
-            ("failClosedAuth", 20),
+            ("failClosedAuth", 29),
             ("tenantEmEmptyTenant", 10),
             ("tenantFilter", 21),
             ("tenantFilterFailClosed", 8),

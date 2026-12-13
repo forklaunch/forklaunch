@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { directoryEntityManager } from '../../blueprint/iam-base/domain/utils/directoryEntityManager.ts';
 import {
   setupTenantFilter,
   bindTenantFilter,
@@ -89,7 +90,37 @@ try {
     (await fork('b').findOneOrFail(Document, { id: 2 })).label,
     'second'
   );
-  console.log('8 PostgreSQL tenant assertions passed on synthetic records.');
+  const scoped = fork('a');
+  assert.equal(directoryEntityManager(scoped, { tenantId: 'a' }), scoped);
+  assert.equal(
+    await directoryEntityManager(scoped).findOne(Document, { id: 2 }),
+    null
+  );
+
+  // The IAM directory can run before a tenant is selected. Give it a real
+  // caller transaction and verify isolation from a second pooled connection.
+  const caller = fork();
+  await caller.begin();
+  try {
+    const directory = directoryEntityManager(caller);
+    assert.equal(directory.getTransactionContext(), caller.getTransactionContext());
+    assert.equal(
+      await directory.nativeUpdate(Document, { id: 2 }, { label: 'pending' }),
+      1
+    );
+    await assert.rejects(caller.find(Document, {}), MissingTenantContextError);
+    assert.equal(
+      (await fork('b').findOneOrFail(Document, { id: 2 })).label,
+      'second'
+    );
+  } finally {
+    await caller.rollback();
+  }
+  assert.equal(
+    (await fork('b').findOneOrFail(Document, { id: 2 })).label,
+    'second'
+  );
+  console.log('15 PostgreSQL tenant assertions passed on synthetic records.');
 } finally {
   try {
     if (created) await db.execute('drop table "' + table + '"');

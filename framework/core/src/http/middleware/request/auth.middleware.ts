@@ -12,7 +12,10 @@ import { hasPermissionChecks } from '../../guards/hasPermissionChecks';
 import { hasRoleChecks } from '../../guards/hasRoleChecks';
 import { hasScopeChecks } from '../../guards/hasScopeChecks';
 import { hasSubscriptionChecks } from '../../guards/hasSubscriptionChecks';
-import { isHmacMethod } from '../../guards/isHmacMethod';
+import {
+  hasUnsupportedHmacChecks,
+  isHmacMethod
+} from '../../guards/isHmacMethod';
 import { meta } from '../../telemetry/pinoLogger';
 import { authLogContext, jwtFailureReason } from './authLogContext';
 import {
@@ -171,6 +174,11 @@ async function checkAuthorizationToken<
     BaseRequest
   > &
     Exclude<ExpressLikeGlobalAuthOptions<SV, SessionSchema>, false | undefined>;
+
+  // Recheck the effective configuration in case it changed after registration.
+  if (hasUnsupportedHmacChecks(collapsedAuthorizationMethod, access)) {
+    return invalidInstantiation;
+  }
 
   if (authorizationToken == null) {
     return authorizationTokenRequired;

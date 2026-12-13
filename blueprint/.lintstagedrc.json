@@ -1,4 +1,4 @@
 {
   "**/*.{ts,tsx}": ["pnpm lint:fix", "pnpm exec biome format --write"],
-  "**/*.json": ["pnpm exec biome format --write"]
+  "**/*.json": ["pnpm exec biome format --write --no-errors-on-unmatched"]
 }
