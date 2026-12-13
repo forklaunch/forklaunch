@@ -30,13 +30,5 @@
     "package": "chrono",
     "version": "0.4.45",
     "review": "Maintenance notice with no identified vulnerability and no patched version. Reaches the blueprint through forklaunch-core's date types and rmcp 3.10.0; the blueprint follows the framework's reviewed use. Re-review on any chrono vulnerability advisory, and when the framework changes date library."
-  },
-  {
-    "scope": "cli",
-    "kind": "unmaintained",
-    "id": "RUSTSEC-2026-0543",
-    "package": "chrono",
-    "version": "0.4.45",
-    "review": "Maintenance notice with no identified vulnerability and no patched version. The CLI uses chrono for local timestamps and for parsing and printing platform dates; it parses no untrusted time-zone data. Re-review on any chrono vulnerability advisory; replace alongside the framework's date library."
   }
 ]

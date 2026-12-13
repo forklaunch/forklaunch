@@ -1,5 +1,5 @@
 //! Ordered, application-owned session validation and grant callbacks.
-use super::{TypeScriptRbacPolicy, configured, denied, granted};
+use super::{TypeScriptRbacPolicy, denied, granted};
 use crate::http::{ErrorKind, ErrorResponse};
 use forklaunch_core::contract::AccessLevel;
 use serde_json::Value;
@@ -24,7 +24,7 @@ pub trait TypeScriptSessionResolver: Sync {
         Ok(())
     }
 
-    /// Resolve scopes; an absent callback skips scope checking in this profile.
+    /// Resolve scopes when the policy declares a required scope.
     fn scopes(
         &self,
         _claims: &Value,
@@ -40,7 +40,7 @@ pub trait TypeScriptSessionResolver: Sync {
         async { Ok(None) }
     }
 
-    /// Resolve roles only when permission rules do not take precedence.
+    /// Resolve configured roles after any permission checks have passed.
     fn roles(
         &self,
         _claims: &Value,
@@ -68,7 +68,7 @@ pub trait TypeScriptSessionResolver: Sync {
 impl TypeScriptRbacPolicy {
     /// Authorize already verified claims using TypeScript callback ordering.
     /// Public access skips all work. Otherwise validation precedes scopes,
-    /// permissions or roles, subscription and features. A rejection stops later
+    /// permissions, roles, subscription and features. A rejection stops later
     /// callbacks; authenticated/internal access skips permissions and roles.
     /// Original claims remain unchanged, including unknown fields.
     ///
@@ -91,53 +91,38 @@ impl TypeScriptRbacPolicy {
             return Ok(());
         }
         resolver.validate_session(claims)?;
-        if let Some(required) = &self.required_scope
-            && let Some(scopes) = resolver.scopes(claims).await?
-            && let Some(hierarchy) = &self.scope_hierarchy
-            && !required.is_empty()
-            && (!scopes.contains(required) || scopes.iter().any(|scope| !hierarchy.contains(scope)))
-        {
-            return Err(denied("Invalid scope for operation."));
+        if let Some(required) = &self.required_scope {
+            let scopes = resolver
+                .scopes(claims)
+                .await?
+                .ok_or_else(|| missing("No scope surfacing function provided."))?;
+            self.check_scope(required, &scopes)?;
         }
-        if !matches!(
-            access,
-            Some(AccessLevel::Authenticated | AccessLevel::Internal)
-        ) {
-            if configured(
+        let (check_permissions, check_roles) = self.grant_checks(access)?;
+        if check_permissions {
+            let permissions = resolver
+                .permissions(claims)
+                .await?
+                .ok_or_else(|| missing("No permission surfacing function provided."))?;
+            if !granted(
+                &permissions,
                 self.allowed_permissions.as_deref(),
                 self.forbidden_permissions.as_deref(),
             ) {
-                let permissions = resolver
-                    .permissions(claims)
-                    .await?
-                    .ok_or_else(|| missing("No permission surfacing function provided."))?;
-                if !granted(
-                    &permissions,
-                    self.allowed_permissions.as_deref(),
-                    self.forbidden_permissions.as_deref(),
-                ) {
-                    return Err(denied("Invalid Authorization permissions."));
-                }
-            } else if configured(
+                return Err(denied("Invalid Authorization permissions."));
+            }
+        }
+        if check_roles {
+            let roles = resolver
+                .roles(claims)
+                .await?
+                .ok_or_else(|| missing("No role surfacing function provided."))?;
+            if !granted(
+                &roles,
                 self.allowed_roles.as_deref(),
                 self.forbidden_roles.as_deref(),
             ) {
-                let roles = resolver
-                    .roles(claims)
-                    .await?
-                    .ok_or_else(|| missing("No role surfacing function provided."))?;
-                if !granted(
-                    &roles,
-                    self.allowed_roles.as_deref(),
-                    self.forbidden_roles.as_deref(),
-                ) {
-                    return Err(denied("Invalid Authorization roles."));
-                }
-            } else if access == Some(AccessLevel::Protected) {
-                return Err(ErrorResponse::new(
-                    ErrorKind::Unauthorized,
-                    "Invalid Authorization method.",
-                ));
+                return Err(denied("Invalid Authorization roles."));
             }
         }
         if self.require_active_subscription {
@@ -173,6 +158,7 @@ fn missing(message: &str) -> ErrorResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Principal;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -180,17 +166,16 @@ mod tests {
     impl TypeScriptSessionResolver for Missing {}
 
     #[tokio::test]
-    async fn absent_callbacks_keep_scope_and_required_grant_behavior_distinct() {
+    async fn missing_required_callbacks_are_configuration_errors() {
         let claims = json!({"sub":"already-verified"});
-        TypeScriptRbacPolicy {
-            required_scope: Some("team".into()),
-            scope_hierarchy: Some(vec![]),
-            ..TypeScriptRbacPolicy::default()
-        }
-        .authorize_session(&claims, None, &Missing)
-        .await
-        .unwrap();
         for (policy, message) in [
+            (
+                TypeScriptRbacPolicy {
+                    required_scope: Some("team".into()),
+                    ..TypeScriptRbacPolicy::default()
+                },
+                "No scope surfacing function provided.",
+            ),
             (
                 TypeScriptRbacPolicy {
                     allowed_permissions: Some(vec!["read".into()]),
@@ -231,6 +216,74 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    struct Grants(Principal);
+
+    impl TypeScriptSessionResolver for Grants {
+        async fn scopes(&self, _: &Value) -> Result<Option<Vec<String>>, ErrorResponse> {
+            Ok(Some(self.0.scopes.clone()))
+        }
+
+        async fn permissions(&self, _: &Value) -> Result<Option<Vec<String>>, ErrorResponse> {
+            Ok(Some(self.0.permissions.clone()))
+        }
+
+        async fn roles(&self, _: &Value) -> Result<Option<Vec<String>>, ErrorResponse> {
+            Ok(Some(self.0.roles.clone()))
+        }
+    }
+
+    async fn assert_protected(
+        policy: &TypeScriptRbacPolicy,
+        grants: &Grants,
+        expected: Option<&str>,
+    ) {
+        let access = Some(AccessLevel::Protected);
+        for result in [
+            policy.authorize(&grants.0, access),
+            policy.authorize_session(&Value::Null, access, grants).await,
+        ] {
+            assert_eq!(
+                result.err().as_ref().map(|error| error.message.as_str()),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scope_alone_satisfies_protected_access_and_requires_an_exact_match() {
+        let mut policy = TypeScriptRbacPolicy {
+            required_scope: Some("team".into()),
+            ..Default::default()
+        };
+        let mut grants = Grants(Principal::new("verified"));
+        grants.0.scopes.push("admin".into());
+        assert_protected(&policy, &grants, Some("Invalid scope for operation.")).await;
+        grants.0.scopes.push("team".into());
+        assert_protected(&policy, &grants, None).await;
+        policy.scope_hierarchy = Some(vec!["team".into()]);
+        assert_protected(&policy, &grants, Some("Invalid scope for operation.")).await;
+        policy.required_scope = None;
+        assert_protected(&policy, &grants, Some("Invalid Authorization method.")).await;
+    }
+
+    #[tokio::test]
+    async fn permissions_and_roles_must_both_pass_in_order() {
+        let policy = TypeScriptRbacPolicy {
+            allowed_permissions: Some(vec!["read".into()]),
+            allowed_roles: Some(vec!["admin".into()]),
+            forbidden_roles: Some(vec!["blocked".into()]),
+            ..Default::default()
+        };
+        let mut grants = Grants(Principal::new("verified"));
+        assert_protected(&policy, &grants, Some("Invalid Authorization permissions.")).await;
+        grants.0.permissions.push("read".into());
+        assert_protected(&policy, &grants, Some("Invalid Authorization roles.")).await;
+        grants.0.roles.push("admin".into());
+        assert_protected(&policy, &grants, None).await;
+        grants.0.roles.push("blocked".into());
+        assert_protected(&policy, &grants, Some("Invalid Authorization roles.")).await;
     }
 
     struct Pending {

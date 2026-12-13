@@ -15,7 +15,7 @@ edition="2024"
 ordered=["serde_json/preserve_order"]
 [dependencies]
 forklaunch-core={path='''+json.dumps(str(repo/'framework-rs/crates/core'))+''',features=["build"]}
-serde_json="=1.0.151"
+serde_json="=1.0.157"
 ''')
     (root/'src/main.rs').write_text('''use forklaunch_core::{contract::*,codegen::{SdkTarget,SdkGenerationPlan}};
 fn main(){

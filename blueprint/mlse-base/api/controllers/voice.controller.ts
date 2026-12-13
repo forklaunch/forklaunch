@@ -57,7 +57,7 @@ export const voiceQuery = handlers.post(
       return;
     }
     try {
-      const result = await voiceServiceFactory().query(req.body);
+      const result = await voiceServiceFactory({ context: { tenantId: req.body.organizationId } }).query(req.body);
       res.status(200).json({
         spokenSummary: result.spokenSummary,
         identifiersRemoved: result.identifiersRemoved,
@@ -87,7 +87,7 @@ export const listVoiceSettings = handlers.get(
     responses: { 200: array(SettingSchema) }
   },
   async (req, res) => {
-    res.status(200).json(await voiceServiceFactory().listSettings(req.query.organizationId));
+    res.status(200).json(await voiceServiceFactory({ context: { tenantId: req.query.organizationId } }).listSettings(req.query.organizationId));
   }
 );
 
@@ -111,7 +111,7 @@ export const setVoiceSetting = handlers.put(
   async (req, res) => {
     try {
       const { organizationId, area, enabled, updatedBy } = req.body;
-      res.status(200).json(await voiceServiceFactory().setSetting(organizationId, area, enabled, updatedBy));
+      res.status(200).json(await voiceServiceFactory({ context: { tenantId: organizationId } }).setSetting(organizationId, area, enabled, updatedBy));
     } catch (error) {
       if (error instanceof InvalidCareAreaError) {
         res.status(400).send(error.message);

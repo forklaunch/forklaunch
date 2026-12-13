@@ -238,7 +238,7 @@ impl CliCommand for AuditCommand {
         let report = ComplianceReport {
             rust_declarations,
             local_check_coverage: "TypeScript source and dependency lockfiles; Rust declaration coverage is reported separately",
-            generated_at: chrono::Utc::now().to_rfc3339(),
+            generated_at: crate::core::clock::report_now(),
             routes,
             modules: module_ctx.module_reports(),
             entities,

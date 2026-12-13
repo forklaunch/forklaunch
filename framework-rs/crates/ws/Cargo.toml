@@ -20,7 +20,7 @@ transport = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
 validation = ["forklaunch-core/ws-validation"]
 
 [dependencies]
-serde_json = { version = "=1.0.151", features = ["raw_value"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["net", "time"], optional = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"], optional = true }

@@ -170,7 +170,7 @@ fn application_for(matches: &ArgMatches) -> Result<(String, Option<String>)> {
 }
 
 fn session_label(identity: &Identity) -> String {
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::core::clock::unix_seconds();
     let remaining = identity.expires_at.map(|at| at - now);
     let validity = match remaining {
         Some(secs) if secs <= 0 => "token expired".to_string(),

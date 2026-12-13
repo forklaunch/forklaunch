@@ -79,7 +79,7 @@ RUST_GENERATION = (E2E_RUST, PACKAGED, CLI_TESTS)
 CLI_PLATFORM_MODULES = (
     'account', 'alerts', 'analyze', 'app', 'cloud_account', 'compliance', 'config', 'context', 'evidence', 'mcp',
     'data', 'deploy', 'dlq', 'drift', 'gateway', 'github', 'integrate', 'logout', 'managed', 'model',
-    'notifiers', 'observe', 'org', 'payments', 'run', 'score', 'sms', 'version', 'voice', 'whoami', 'worker',
+    'notifiers', 'observe', 'org', 'payments', 'run', 'score', 'security', 'sms', 'version', 'voice', 'whoami', 'worker',
 )
 # CLI modules that write or edit projects (everything E2E exercises).
 CLI_GENERATION_MODULES = (
@@ -141,6 +141,8 @@ INERT = [
 RULES = [
     # --- CI itself -------------------------------------------------------
     Rule(['.github/ci/**', '.github/workflows/changes.yml'], ALL),
+    # Security review spans framework, blueprint, Rust and generated packages.
+    Rule(['.github/workflows/security-review.yml', 'scripts/security-review/**'], ALL),
     # cli/src/core/github_configs.rs reads this file in a unit test.
     Rule('.github/workflows/e2e_tests.yml', *GENERATION),
     Rule('.github/actions/rust-build-cache/**', E2E_RUST, PACKAGED, CLI_TESTS, DEPCHECK, RUST_SECURITY),

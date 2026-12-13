@@ -30,6 +30,9 @@ def copy_universal_sdk(repo, destination):
     package['devDependencies'] = {name: spec for name, spec in package.get('devDependencies', {}).items() if name in BUILD_TOOLS}
     # The shared base config loads vitest's global types.
     package['devDependencies']['vitest'] = json.loads((framework / 'package.json').read_text())['devDependencies']['vitest']
+    # The isolated npm install has no workspace lock. Use the framework's
+    # locked build pair so tsup and its declaration helper share Rollup.
+    package['devDependencies'].update({'tsup': '9.0.0', 'rollup': '4.69.3'})
     for section in ('dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies'):
         for name, spec in package.get(section, {}).items():
             if spec.startswith('workspace:'):

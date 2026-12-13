@@ -1,0 +1,14 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+
+export const serviceName = '{{service}}' as const;
+
+/** Creating a server does not start a transport or import any service routes. */
+export function createServer() {
+  const server = new McpServer(
+    { name: '{{name}}', version: '0.1.0' },
+    { capabilities: { tools: {} } }
+  );
+  // Register individual reviewed tools here. Each handler must enforce
+  // the service's normal access rules for the caller.
+  return server;
+}

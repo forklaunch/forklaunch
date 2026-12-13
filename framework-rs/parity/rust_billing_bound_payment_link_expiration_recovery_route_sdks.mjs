@@ -26,7 +26,7 @@ const historical=await inspect({params:{publicId,operationId},headers:{authoriza
 const scratch=mkdtempSync(path.join(tmpdir(),'fl-payment-link-expiration-recovery-sdk-'));
 try {
  mkdirSync(path.join(scratch,'src'));
- writeFileSync(path.join(scratch,'Cargo.toml'),'[package]\nname="bound-payment-link-expiration-recovery-sdk-proof"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\nforklaunch-universal-sdk={path="'+path.join(root,'framework-rs/crates/universal-sdk')+'"}\nreqwest={version="0.13",default-features=false,features=["json","query"]}\nserde={version="1",features=["derive"]}\nserde_json="=1.0.151"\ntokio={version="1",features=["rt-multi-thread","macros"]}\n');
+ writeFileSync(path.join(scratch,'Cargo.toml'),'[package]\nname="bound-payment-link-expiration-recovery-sdk-proof"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\nforklaunch-universal-sdk={path="'+path.join(root,'framework-rs/crates/universal-sdk')+'"}\nreqwest={version="0.13",default-features=false,features=["json","query"]}\nserde={version="1",features=["derive"]}\nserde_json="=1.0.157"\ntokio={version="1",features=["rt-multi-thread","macros"]}\n');
  writeFileSync(path.join(scratch,'src/main.rs'),readFileSync(rsFile,'utf8')+`
 #[tokio::main] async fn main(){
  let args:Vec<_>=std::env::args().collect();let client=BoundPaymentLinkExpirationClient::new(&args[1]);

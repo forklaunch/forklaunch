@@ -90,6 +90,29 @@ forklaunch init library [OPTIONS] [name]
 | `-D, --description` | Library description | _string_ |
 | `-n, --dryrun` | Preview changes | Flag |
 
+### Initialize a local SDK or MCP package
+
+From an existing ForkLaunch app, select one registered service.
+
+```bash
+fl init sdk billing-client --service billing --dryrun
+fl init mcp billing-tools --service billing --dryrun
+```
+
+Omit `--dryrun` to create the package under the application root.
+Use `--path` to select an existing app and `--language typescript` to
+specify the default and currently supported output. Use a new lowercase
+name for each package. Both commands refuse existing directories.
+
+The SDK starts with a typed health method. The MCP package starts with
+zero tools and a standard input/output launcher. Follow the generated
+README to build locally and opt in to each tool. The packages stay private
+and independent of deployment, dependency installation and generated output.
+
+`fl sdk generate` still builds clients from contracts. `fl mcp` still serves
+the CLI's skills, and `fl init agent --mcp NAME=URL` connects an agent to
+an existing MCP server.
+
 ### Initialize Router
 ```bash
 forklaunch init router [OPTIONS] [name]

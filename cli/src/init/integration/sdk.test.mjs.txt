@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createClient } from './dist/index.js';
+
+test('health uses the selected service prefix and reports a failed check', async () => {
+  const client = createClient({
+    baseUrl: new URL('https://example.invalid/api'),
+    fetch: async (url, init) => {
+      assert.equal(url.href, 'https://example.invalid/api/health');
+      assert.equal(init.redirect, 'error');
+      return new Response(null, { status: 503 });
+    }
+  });
+  assert.equal(client.serviceName, '{{service}}');
+  assert.deepEqual(await client.health(), { ok: false, status: 503 });
+});

@@ -185,7 +185,8 @@ function generateOperationObject<SV extends AnySchemaValidator>(
     HeadersObject<SV>,
     VersionSchema<SV, Method>,
     unknown
-  >
+  >,
+  access?: string
 ) {
   const typedSchemaValidator = schemaValidator as SchemaValidator;
 
@@ -346,7 +347,62 @@ function generateOperationObject<SV extends AnySchemaValidator>(
     }
   }
 
+  // Machine-readable guard so tools can tell public routes from guarded ones
+  // without inferring it from `security` (HMAC routes, for one, look like
+  // bearer routes there).
+  operationObject['x-forklaunch-access'] = effectiveAccessLevel(access, auth);
+  const roles = setValues(auth, 'allowedRoles');
+  if (roles) {
+    operationObject['x-forklaunch-roles'] = roles;
+  }
+  const permissions = setValues(auth, 'allowedPermissions');
+  if (permissions) {
+    operationObject['x-forklaunch-permissions'] = permissions;
+  }
+
   return operationObject;
+}
+
+/**
+ * The access level a route is enforced at. A declared level is used as is;
+ * an undeclared one is derived from the auth the route carries, the same way
+ * the auth middleware treats it (never public when auth is present).
+ */
+export function effectiveAccessLevel(
+  access: string | undefined,
+  auth: unknown
+): 'public' | 'authenticated' | 'protected' | 'internal' {
+  if (
+    access === 'public' ||
+    access === 'authenticated' ||
+    access === 'protected' ||
+    access === 'internal'
+  ) {
+    return access;
+  }
+  if (auth == null || typeof auth !== 'object') {
+    return 'public';
+  }
+  if ('hmac' in auth && auth.hmac != null) {
+    return 'internal';
+  }
+  if (
+    setValues(auth, 'allowedRoles') ||
+    setValues(auth, 'forbiddenRoles') ||
+    setValues(auth, 'allowedPermissions') ||
+    setValues(auth, 'forbiddenPermissions') ||
+    ('requiredScope' in auth && auth.requiredScope != null)
+  ) {
+    return 'protected';
+  }
+  return 'authenticated';
+}
+
+function setValues(auth: unknown, key: string): string[] | undefined {
+  if (auth == null || typeof auth !== 'object') return undefined;
+  const value = (auth as Record<string, unknown>)[key];
+  if (!(value instanceof Set) || value.size === 0) return undefined;
+  return Array.from(value as Set<unknown>, String).sort();
 }
 
 /**
@@ -395,6 +451,7 @@ export function generateOpenApiSpecs<SV extends AnySchemaValidator>(
 
       const { name, summary, params, versions, auth, options } =
         route.contractDetails;
+      const access = (route.contractDetails as { access?: string }).access;
 
       if (!(
         options?.openapi ??
@@ -445,7 +502,8 @@ export function generateOpenApiSpecs<SV extends AnySchemaValidator>(
             requestHeaders,
             query,
             body,
-            auth
+            auth,
+            access
           );
 
           if (route.method !== 'middleware') {
@@ -495,7 +553,8 @@ export function generateOpenApiSpecs<SV extends AnySchemaValidator>(
           requestHeaders,
           query,
           body,
-          auth
+          auth,
+          access
         );
 
         if (route.method !== 'middleware') {

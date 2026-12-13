@@ -11,6 +11,13 @@ import {
 export class SurfacingService {
   constructor(private readonly em: EntityManager) {}
 
+  /** A fork bound to the organization being authorized (tenant filter). */
+  private scopedEm(scope: AuthorizationScope): EntityManager {
+    const em = this.em.fork();
+    em.setFilterParams('tenant', { tenantId: scope.organizationId });
+    return em;
+  }
+
   private async currentMember(
     scope: AuthorizationScope
   ): Promise<Member | null> {
@@ -22,8 +29,9 @@ export class SurfacingService {
       })
     )
       return null;
+    const em = this.scopedEm(scope);
     // Never choose another session for this user, even if it is newer.
-    const session = await this.em.findOne(
+    const session = await em.findOne(
       Session,
       {
         id: scope.sessionId,
@@ -34,7 +42,7 @@ export class SurfacingService {
       { refresh: true }
     );
     if (!session) return null;
-    return this.em.findOne(
+    return em.findOne(
       Member,
       {
         userId: scope.userId,
@@ -53,7 +61,7 @@ export class SurfacingService {
     if (!member) return [];
     const builtin = builtinOrganizationPermissions(member.role);
     if (builtin.length) return builtin;
-    const orgRoles = await this.em.find(
+    const orgRoles = await this.scopedEm(scope).find(
       OrganizationRole,
       {
         organizationId: scope.organizationId,

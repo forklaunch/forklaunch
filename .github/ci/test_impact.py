@@ -39,6 +39,14 @@ class Scenarios(unittest.TestCase):
                      'cli/src/managed/mod.rs', 'cli/src/core/report_card.rs', 'cli/assets/skills.toml'):
             self.assertEqual(run(path)['impacts'], ['cli-tests'], path)
 
+    def test_security_reviews(self):
+        self.assertEqual(run('cli/src/security.rs')['impacts'], ['cli-tests'])
+        for path in ('.github/workflows/security-review.yml', 'scripts/security-review/review.py',
+                     'scripts/security-review/tenant-postgres.mjs'):
+            result = run(path)
+            self.assertEqual(result['unclassified'], [], path)
+            self.assertEqual(set(result['impacts']), set(impact.EVERYTHING), path)
+
     def test_rust_template_runs_rust_jobs(self):
         result = run('cli/src/templates/rust/apalis-worker/bootstrapper.rs')
         self.assertEqual(result['impacts'], ['cli-tests', 'e2e-rust', 'packaged-cli'])

@@ -1,10 +1,12 @@
-import { deanon, withEncryptionContext } from '@forklaunch/core/persistence';
+import * as persistence from '@forklaunch/core/persistence';
 import { EntityManager } from '@mikro-orm/core';
 import { GeneratedAnswer } from '../../persistence/entities/generatedAnswer.entity';
 import { SavedSearch } from '../../persistence/entities/savedSearch.entity';
 import { SearchHistory } from '../../persistence/entities/searchHistory.entity';
 import { organizationsOfUser } from '../tenants';
 import { NO_ORGANIZATION_TENANT, tenantEm } from '../tenantEm';
+
+const { deanon, withEncryptionContext } = persistence;
 
 export class SavedSearchNotFoundError extends Error {
   constructor(id: string) {
@@ -26,17 +28,35 @@ export class SavedSearchService {
 
   async list(organizationId: string, userId: string) {
     const em = tenantEm(this.em, organizationId);
-    const saved = await em.find(SavedSearch, { organizationId, userId }, { orderBy: { createdAt: 'desc' } });
+    const saved = await em.find(
+      SavedSearch,
+      { organizationId, userId },
+      { orderBy: { createdAt: 'desc' } }
+    );
     return saved.map(view);
   }
 
-  async save(organizationId: string, userId: string, name: string, query: string, topicSlug?: string) {
+  async save(
+    organizationId: string,
+    userId: string,
+    name: string,
+    query: string,
+    topicSlug?: string
+  ) {
     const em = tenantEm(this.em, organizationId);
     const count = await em.count(SavedSearch, { organizationId, userId });
     if (count >= MAX_SAVED_PER_USER) {
-      throw new Error(`A user can keep at most ${MAX_SAVED_PER_USER} saved searches`);
+      throw new Error(
+        `A user can keep at most ${MAX_SAVED_PER_USER} saved searches`
+      );
     }
-    const saved = em.create(SavedSearch, { organizationId, userId, name, query, topicSlug: topicSlug ?? null });
+    const saved = em.create(SavedSearch, {
+      organizationId,
+      userId,
+      name,
+      query,
+      topicSlug: topicSlug ?? null
+    });
     await em.flush();
     return view(saved);
   }
@@ -72,25 +92,53 @@ export class SavedSearchService {
       const em = tenantEm(this.em, organizationId);
       if (organizationId !== NO_ORGANIZATION_TENANT) {
         savedSearches.push(...(await this.list(organizationId, userId)));
-        const entries = await em.find(SearchHistory, { organizationId, userId }, { orderBy: { createdAt: 'desc' } });
+        const entries = await em.find(
+          SearchHistory,
+          { organizationId, userId },
+          { orderBy: { createdAt: 'desc' } }
+        );
         history.push(...entries.map(historyView));
       }
       const asked = await em.find(
         GeneratedAnswer,
-        organizationId === NO_ORGANIZATION_TENANT ? { userId, organizationId: null } : { userId, organizationId },
+        organizationId === NO_ORGANIZATION_TENANT
+          ? { userId, organizationId: null }
+          : { userId, organizationId },
         { orderBy: { createdAt: 'desc' } }
       );
       answers.push(...asked.map((a) => answerView(a, organizationId)));
     }
-    return { SavedSearch: savedSearches, SearchHistory: history, GeneratedAnswer: answers };
+    return {
+      SavedSearch: savedSearches,
+      SearchHistory: history,
+      GeneratedAnswer: answers
+    };
   }
 
   // Deleting needs no decryption, so it runs across organizations at once.
   // Answer audit rows are kept for safety review, but lose the query text
   // and the link to the user.
-  async eraseUser(userId: string): Promise<{ entitiesAffected: string[]; recordsDeleted: number }> {
-    const saved = await this.em.nativeDelete(SavedSearch, { userId });
-    const history = await this.em.nativeDelete(SearchHistory, { userId });
+  async eraseUser(
+    userId: string
+  ): Promise<{ entitiesAffected: string[]; recordsDeleted: number }> {
+    // Cross-organization by design, like the raw update below.
+    const erase = async () => ({
+      saved: await this.em.nativeDelete(SavedSearch, { userId }),
+      history: await this.em.nativeDelete(SearchHistory, { userId })
+    });
+    // Core 4.8 has no opt-out API. Keep the filter on this manager intact
+    // under both versions, including any tenant already bound by the caller.
+    const eraseAcrossOrganizations = () => {
+      if (!('withoutTenantScope' in persistence)) return erase();
+      const { withoutTenantScope } = persistence;
+      if (typeof withoutTenantScope !== 'function')
+        throw new Error('Invalid tenant scope API');
+      return withoutTenantScope(
+        'GDPR erase covers the user in every organization',
+        erase
+      );
+    };
+    const { saved, history } = await eraseAcrossOrganizations();
     // forklaunch-tenancy: allow GDPR erase (platform system roles only) covers the user's answer rows in every organization; nulls columns, no decryption
     const answers: { id: string }[] = await this.em.getConnection().execute(
       `update generated_answer set query = null, user_id = null, updated_at = now()
@@ -108,9 +156,21 @@ export class SavedSearchService {
   }
 
   // Records a GET /search call (answers record their own history).
-  async recordSearch(organizationId: string, userId: string, query: string | null, queryClass: string) {
+  async recordSearch(
+    organizationId: string,
+    userId: string,
+    query: string | null,
+    queryClass: string
+  ) {
     const em = tenantEm(this.em, organizationId);
-    em.create(SearchHistory, { organizationId, userId, query, queryClass, channel: 'search', answerId: null });
+    em.create(SearchHistory, {
+      organizationId,
+      userId,
+      query,
+      queryClass,
+      channel: 'search',
+      answerId: null
+    });
     await em.flush();
   }
 }
@@ -120,7 +180,9 @@ export class SavedSearchService {
 // Decryption needs the row's organization bound at the moment of the read,
 // not only during the query, so each row is read under its own.
 function view(entity: SavedSearch) {
-  const saved = withEncryptionContext(entity.organizationId, () => deanon(entity));
+  const saved = withEncryptionContext(entity.organizationId, () =>
+    deanon(entity)
+  );
   return {
     id: saved.id,
     name: saved.name,
@@ -142,7 +204,9 @@ function answerView(entity: GeneratedAnswer, tenant: string) {
 }
 
 function historyView(entity: SearchHistory) {
-  const entry = withEncryptionContext(entity.organizationId, () => deanon(entity));
+  const entry = withEncryptionContext(entity.organizationId, () =>
+    deanon(entity)
+  );
   return {
     id: entry.id,
     // null for queries not stored (patient-specific, prescription,

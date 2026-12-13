@@ -280,9 +280,9 @@ fn verify_exemptions(root: &Path, project: &str, routes: &[RawRoute]) -> Result<
             item.owner == project && !item.reason.trim().is_empty(),
             "Unmanaged route exemption needs owning project and reason"
         );
-        let expires = chrono::NaiveDate::parse_from_str(&item.expires, "%Y-%m-%d")?;
+        let expires = crate::core::clock::parse_date(&item.expires)?;
         ensure!(
-            expires >= chrono::Utc::now().date_naive(),
+            expires >= crate::core::clock::today_utc(),
             "Unmanaged route exemption expired"
         );
     }

@@ -1,5 +1,6 @@
 import type { Request, Response } from '@forklaunch/blueprint-core';
 import type { OpenTelemetryCollector } from '@forklaunch/core/http';
+import { getSuperAdminContext } from '@forklaunch/core/persistence';
 import type { Metrics } from '@forklaunch/blueprint-monitoring';
 import type { EntityManager } from '@mikro-orm/core';
 import type {
@@ -40,7 +41,7 @@ export function createAuthDeps(
   return {
     config,
     // forklaunch-tenancy: allow the auth API's accounts, sessions and signing keys belong to the IAM service, not a business tenant; every call runs under withEncryptionContext(AUTH_ENCRYPTION_CONTEXT) (domain/auth/router.ts)
-    em: () => orm.em.fork() as EntityManager,
+    em: () => getSuperAdminContext(orm.em as EntityManager) as EntityManager,
     keys: new SigningKeys(),
     email: createGatewayEmailSender(config.emailGateway),
     fetch: (...args) => fetch(...args),

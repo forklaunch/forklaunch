@@ -3,6 +3,7 @@ use anyhow::Result;
 use application::ApplicationCommand;
 use clap::{ArgMatches, Command};
 use frontend::FrontendCommand;
+use integration::Integration;
 use job::JobCommand;
 use library::LibraryCommand;
 use module::ModuleCommand;
@@ -15,6 +16,7 @@ use crate::{CliCommand, core::command::command};
 pub(crate) mod agent;
 pub(crate) mod application;
 pub(crate) mod frontend;
+mod integration;
 pub(crate) mod job;
 pub(crate) mod library;
 pub(crate) mod module;
@@ -68,6 +70,8 @@ impl CliCommand for InitCommand {
             .subcommand(self.library.command())
             .subcommand(self.module.command())
             .subcommand(self.router.command())
+            .subcommand(Integration::Sdk.command())
+            .subcommand(Integration::Mcp.command())
             .subcommand(self.service.command())
             .subcommand(self.worker.command())
     }
@@ -80,6 +84,8 @@ impl CliCommand for InitCommand {
             Some(("job", sub_matches)) => self.job.handler(sub_matches),
             Some(("frontend", sub_matches)) => self.frontend.handler(sub_matches),
             Some(("agent", sub_matches)) => self.agent.handler(sub_matches),
+            Some(("sdk", sub_matches)) => Integration::Sdk.handler(sub_matches),
+            Some(("mcp", sub_matches)) => Integration::Mcp.handler(sub_matches),
             Some(("application", sub_matches)) => self.application.handler(sub_matches),
             Some(("library", sub_matches)) => self.library.handler(sub_matches),
             Some(("module", sub_matches)) => self.module.handler(sub_matches),

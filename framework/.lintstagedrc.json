@@ -1,5 +1,9 @@
 {
-  "**/*.{ts,tsx}": ["pnpm lint:fix"],
-  "**/*.{ts,tsx,json}": ["pnpm format"],
-  "!**/package.json": []
+  "**/*.{ts,tsx}": [
+    "pnpm exec eslint -c eslint.config.mjs --fix",
+    "pnpm exec prettier --ignore-path=.prettierignore --config .prettierrc --write"
+  ],
+  "**/*.json": [
+    "pnpm exec prettier --ignore-path=.prettierignore --config .prettierrc --write"
+  ]
 }

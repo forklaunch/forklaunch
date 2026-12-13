@@ -29,11 +29,10 @@ pub struct TypeScriptRbacPolicy {
 }
 
 impl TypeScriptRbacPolicy {
-    /// Apply the repository TypeScript middleware's session rules. Permissions
-    /// take precedence over roles; authenticated/internal access skips those
-    /// two checks, while scope, subscription and feature checks still apply.
-    /// A declared hierarchy requires the exact requested scope and rejects
-    /// surfaced scopes outside that hierarchy; it does not imply other scopes.
+    /// Apply the TypeScript session rules. Check permissions and then roles
+    /// when both are configured. Authenticated/internal access skips both.
+    /// A required scope must match exactly, even without a hierarchy. A
+    /// hierarchy additionally rejects surfaced scopes outside it.
     /// `None` access represents legacy contracts without an access declaration.
     ///
     /// # Errors
@@ -47,48 +46,27 @@ impl TypeScriptRbacPolicy {
         if access == Some(AccessLevel::Public) {
             return Ok(());
         }
-        if let (Some(required), Some(hierarchy)) = (&self.required_scope, &self.scope_hierarchy)
-            && !required.is_empty()
-            && (!principal.scopes.contains(required)
-                || principal
-                    .scopes
-                    .iter()
-                    .any(|scope| !hierarchy.contains(scope)))
-        {
-            return Err(denied("Invalid scope for operation."));
+        if let Some(required) = &self.required_scope {
+            self.check_scope(required, &principal.scopes)?;
         }
-        if !matches!(
-            access,
-            Some(AccessLevel::Authenticated | AccessLevel::Internal)
-        ) {
-            if configured(
+        let (check_permissions, check_roles) = self.grant_checks(access)?;
+        if check_permissions
+            && !granted(
+                &principal.permissions,
                 self.allowed_permissions.as_deref(),
                 self.forbidden_permissions.as_deref(),
-            ) {
-                if !granted(
-                    &principal.permissions,
-                    self.allowed_permissions.as_deref(),
-                    self.forbidden_permissions.as_deref(),
-                ) {
-                    return Err(denied("Invalid Authorization permissions."));
-                }
-            } else if configured(
+            )
+        {
+            return Err(denied("Invalid Authorization permissions."));
+        }
+        if check_roles
+            && !granted(
+                &principal.roles,
                 self.allowed_roles.as_deref(),
                 self.forbidden_roles.as_deref(),
-            ) {
-                if !granted(
-                    &principal.roles,
-                    self.allowed_roles.as_deref(),
-                    self.forbidden_roles.as_deref(),
-                ) {
-                    return Err(denied("Invalid Authorization roles."));
-                }
-            } else if access == Some(AccessLevel::Protected) {
-                return Err(ErrorResponse::new(
-                    ErrorKind::Unauthorized,
-                    "Invalid Authorization method.",
-                ));
-            }
+            )
+        {
+            return Err(denied("Invalid Authorization roles."));
         }
         if self.require_active_subscription && !principal.active_subscription {
             return Err(denied("Active subscription required."));
@@ -101,6 +79,46 @@ impl TypeScriptRbacPolicy {
             return Err(denied("Required features not available."));
         }
         Ok(())
+    }
+
+    fn check_scope(&self, required: &str, scopes: &[String]) -> Result<(), ErrorResponse> {
+        if !scopes.iter().any(|scope| scope == required)
+            || self
+                .scope_hierarchy
+                .as_ref()
+                .is_some_and(|hierarchy| scopes.iter().any(|scope| !hierarchy.contains(scope)))
+        {
+            return Err(denied("Invalid scope for operation."));
+        }
+        Ok(())
+    }
+
+    fn grant_checks(&self, access: Option<AccessLevel>) -> Result<(bool, bool), ErrorResponse> {
+        if matches!(
+            access,
+            Some(AccessLevel::Authenticated | AccessLevel::Internal)
+        ) {
+            return Ok((false, false));
+        }
+        let permissions = configured(
+            self.allowed_permissions.as_deref(),
+            self.forbidden_permissions.as_deref(),
+        );
+        let roles = configured(
+            self.allowed_roles.as_deref(),
+            self.forbidden_roles.as_deref(),
+        );
+        if access == Some(AccessLevel::Protected)
+            && !permissions
+            && !roles
+            && self.required_scope.is_none()
+        {
+            return Err(ErrorResponse::new(
+                ErrorKind::Unauthorized,
+                "Invalid Authorization method.",
+            ));
+        }
+        Ok((permissions, roles))
     }
 }
 

@@ -37,7 +37,7 @@ fn policy() -> SessionPolicy {
         authenticate,
         TypeScriptRbacPolicy {
             allowed_permissions: Some(vec!["read".into()]),
-            allowed_roles: Some(vec!["ignored-by-permission-precedence".into()]),
+            allowed_roles: Some(vec!["reader".into()]),
             required_scope: Some("notes".into()),
             scope_hierarchy: Some(vec!["notes".into()]),
             required_features: vec!["notes".into()],
@@ -50,7 +50,7 @@ fn claims() -> JwtClaims {
     JwtClaims {
         sub: "verified-user".into(),
         exp: usize::MAX / 2,
-        roles: vec![],
+        roles: vec!["reader".into()],
         permissions: vec!["read".into()],
         scopes: vec!["notes".into()],
         features: vec!["notes".into()],
@@ -75,6 +75,8 @@ async fn actual_signed_jwt_and_shared_authorization_gate_native_static_handler()
     let base = claims();
     let mut no_permission = base.clone();
     no_permission.permissions.clear();
+    let mut no_role = base.clone();
+    no_role.roles.clear();
     let mut no_scope = base.clone();
     no_scope.scopes.clear();
     let mut no_feature = base.clone();
@@ -86,6 +88,7 @@ async fn actual_signed_jwt_and_shared_authorization_gate_native_static_handler()
     for (claims, key, status) in [
         (base, KEY, 200),
         (no_permission, KEY, 403),
+        (no_role, KEY, 403),
         (no_scope, KEY, 403),
         (no_feature, KEY, 403),
         (inactive, KEY, 403),

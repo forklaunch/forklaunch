@@ -5,7 +5,7 @@ import { hasRoleChecks } from '../guards/hasRoleChecks';
 import { hasScopeChecks } from '../guards/hasScopeChecks';
 import { hasVersionedSchema } from '../guards/hasVersionedSchema';
 import { isExpressLikeSchemaHandler } from '../guards/isExpressLikeSchemaHandler';
-import { isHmacMethod } from '../guards/isHmacMethod';
+import { hasUnsupportedHmacChecks, isHmacMethod } from '../guards/isHmacMethod';
 import { isHttpContractDetails } from '../guards/isHttpContractDetails';
 import { isPathParamHttpContractDetails } from '../guards/isPathParamContractDetails';
 import { isTypedHandler } from '../guards/isTypedHandler';
@@ -474,6 +474,17 @@ export function validateContractDetails<
     string | undefined;
   const auth = (contractDetails as Record<string, unknown>)['auth'];
 
+  // Fail closed: a route is public only when it says so. A route with no
+  // access level and no auth used to be served to anyone; it is now refused
+  // at definition time, matching the Rust framework.
+  if (access == null && auth == null) {
+    throw new Error(
+      `Route '${contractDetails.name}': no access level and no auth configured. ` +
+        `Declare access: 'public' to serve it without authentication, or declare ` +
+        `access ('authenticated', 'protected' or 'internal') with an auth method.`
+    );
+  }
+
   if (access != null) {
     const validAccess = ['public', 'authenticated', 'protected', 'internal'];
     if (!validAccess.includes(access)) {
@@ -486,6 +497,12 @@ export function validateContractDetails<
     if (access === 'public' && auth != null) {
       throw new Error(
         `Route '${contractDetails.name}': access 'public' cannot have auth configured`
+      );
+    }
+
+    if (access === 'authenticated' && !auth) {
+      throw new Error(
+        `Route '${contractDetails.name}': access 'authenticated' requires an auth method (jwt or basic)`
       );
     }
 
@@ -514,6 +531,13 @@ export function validateContractDetails<
         );
       }
     }
+  }
+
+  if (hasUnsupportedHmacChecks(auth, access)) {
+    throw new Error(
+      `Route '${contractDetails.name}': HMAC cannot enforce requiredScope, roles, permissions, features or subscriptions. ` +
+        'Use a session-based auth method for these checks.'
+    );
   }
 
   if (contractDetails.versions) {

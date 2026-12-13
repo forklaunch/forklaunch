@@ -18,7 +18,7 @@ path = "lib.rs"
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 forklaunch-universal-sdk = { path = "''' + str(framework / "crates/universal-sdk") + '''" }
 forklaunch-core = { path = "''' + str(framework / "crates/core") + '''", features = ["schema-validation"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }

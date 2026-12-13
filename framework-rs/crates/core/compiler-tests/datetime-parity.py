@@ -43,7 +43,7 @@ edition="2024"
 path="client.rs"
 [dependencies]
 serde={version="1",features=["derive"]}
-serde_json="=1.0.151"
+serde_json="=1.0.157"
 reqwest={version="0.13",default-features=false,features=["json","query","stream","multipart","rustls"]}
 futures-util="0.3"
 tokio-tungstenite="0.30"

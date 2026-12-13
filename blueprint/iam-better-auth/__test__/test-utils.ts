@@ -1,4 +1,5 @@
 import { getEnvVar } from '@forklaunch/common';
+import { setupTenantFilter } from '@forklaunch/core/persistence';
 import {
   BlueprintTestHarness,
   clearTestDatabase,
@@ -61,7 +62,14 @@ export const setupTestDatabase = async (): Promise<TestSetupResult> => {
     }
   });
 
-  return await harness.setup();
+  const result = await harness.setup();
+  if (!result.orm) throw new Error('ORM not initialized');
+
+  // Fixtures and the service use separate ORM instances. Match server.ts on both.
+  const { ci, tokens } = await import('../bootstrapper');
+  setupTenantFilter(result.orm);
+  setupTenantFilter(ci.resolve(tokens.Orm));
+  return result;
 };
 
 export const cleanupTestDatabase = async (): Promise<void> => {
