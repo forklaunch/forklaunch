@@ -9,7 +9,7 @@ description: Check architectural conventions, run platform regression checks, re
 | Command | Input | Result |
 | --- | --- | --- |
 | `fl security assess` | Trusted ForkLaunch platform checkout | Regression results for the platform implementation |
-| `fl security architecture` | Current project directory | Learned architectural conventions, sample exceptions and generated Lean theorems |
+| `fl security architecture` | Project directory and optional trusted architecture report | Learned conventions, differences from saved rules and generated Lean theorems |
 | `fl security conventions` | Your ForkLaunch service and an earlier trusted commit | Differences in TypeScript controller declarations and the Lean statements checked |
 | `fl security watch` | Same checkout | Fresh results on relevant file changes |
 | `fl security report --card` | Saved version 3 report card | Historical coverage and unresolved questions |
@@ -36,16 +36,32 @@ Watch mode uses Node directory watching on supported systems. It reruns the plat
 
 ## Learn a repository's architecture
 
-Point `--project` at the project root and choose a new output directory outside the project. This command reads a single snapshot. It needs no Git history, base commit or ForkLaunch manifest. Install the trusted platform workspace dependencies, including `tsx`, and use Lean 4.36.0.
+Point `--project` at the project root and choose a new output directory outside the project. Without a baseline, the reviewer learns from the current snapshot alone. It needs no Git history, base commit or ForkLaunch manifest. Install the trusted platform workspace dependencies, including `tsx`, and use Lean 4.36.0.
 
 ```sh
 fl security architecture --project ./catalog --out ./catalog-review
 fl security report ./catalog-review --format lean --out ./catalog.lean
 ```
 
-For example, if sibling modules usually have a `views` folder, the reviewer can learn that pattern from some modules and check it against the remaining sample. It also looks for paired files, where files belong, which folders reference each other and whether relative imports stay inside a module.
+For example, if sibling modules usually have a `views` folder, the reviewer can learn that pattern and check it against at least two examples set aside during learning. It also checks file placement, paired files and module boundaries. In JavaScript and TypeScript, the reviewer can recognize a particular local module and imported symbol, including supported TypeScript path aliases. It can also observe simple call ordering and data flow in exported functions.
 
 Lean checks the counts and verdict for each learned rule against the recorded observations. It cannot establish that extraction captured every dependency or that the convention is desirable. An exception can be intentional. When the reviewer generates theorems, the report includes `conventions.lean` for export.
+
+### Check a change against saved conventions
+
+Save a report from a trusted revision, then pass its `report.json` as `--baseline` on future runs. Keep the baseline outside the project under review. For example, to compare two checkouts of the same project, run the following from their parent directory.
+
+```sh
+fl security architecture --project ./catalog-main --out ./trusted-review
+fl security architecture --project ./catalog-change \
+  --baseline ./trusted-review/report.json --out ./change-review
+```
+
+The initial report needs at least one fully matching rule checked by Lean. Older reports without baseline metadata must be regenerated. The reviewer carries forward matching rules and previously pinned rules. If a file moves, the reviewer can still check the original expectation even when the changed snapshot would no longer teach it that rule. A partial baseline still leaves gaps in coverage.
+
+In CI, read the trusted report from protected storage and write the new report separately. Review intentional changes before replacing the baseline. These results are advisory and have no effect on the security score.
+
+### Architecture exit codes
 
 | Exit code | Meaning |
 | --- | --- |

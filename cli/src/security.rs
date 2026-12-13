@@ -56,6 +56,7 @@ impl CliCommand for SecurityCommand {
             .subcommand(Command::new("architecture")
                 .about("Learn conventions from the current repository and check the sampled observations with Lean")
                 .arg(option("project","Directory containing the project to review").required(true))
+                .arg(option("baseline","Trusted architecture report.json with prior conventions to check").value_name("PATH"))
                 .arg(option("out","New report directory outside the source tree").required(true)))
             .subcommand(Command::new("conventions")
                 .about("Check your ForkLaunch service's TypeScript controller declarations against a trusted commit")
@@ -205,7 +206,8 @@ fn reviewer(studio: &Path, action: &str, args: &ArgMatches) -> Result<Process> {
     // Resolve caller-relative files before switching the child's directory.
     let paths: &[&str] = match action {
         "assess" => &["previous", "out"],
-        "architecture" | "conventions" => &["project", "out"],
+        "architecture" => &["project", "baseline", "out"],
+        "conventions" => &["project", "out"],
         "verify" => &["release", "signature", "key", "expect", "out"],
         "report" => &["card", "out"],
         _ => &[],
@@ -438,6 +440,42 @@ mod tests {
         );
         fs::create_dir(&out).unwrap();
         assert!(reviewer(&studio, action, args).is_err());
+    }
+
+    #[test]
+    fn architecture_forwards_the_callers_baseline_to_the_local_reviewer() {
+        let dir = studio_fixture();
+        let studio = checkout(None, Some(dir.path().to_owned())).unwrap();
+        let out = dir.path().join("new review");
+        let select = |baseline: &str| {
+            let matches = parse(&[
+                "security",
+                "architecture",
+                "--project",
+                "catalog",
+                "--baseline",
+                baseline,
+                "--out",
+                out.to_str().unwrap(),
+            ]);
+            let (action, args) = matches.subcommand().unwrap();
+            reviewer(&studio, action, args)
+        };
+        let baseline = "previous review/report.json";
+        let cmd = select(baseline).unwrap();
+        let argv = cmd.get_args().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            &argv[3..],
+            &[
+                PathBuf::from("--project"),
+                absolute("catalog").unwrap(),
+                PathBuf::from("--baseline"),
+                absolute(baseline).unwrap(),
+                PathBuf::from("--out"),
+                absolute(&out).unwrap(),
+            ]
+        );
+        assert!(select("").is_err());
     }
 
     #[test]
