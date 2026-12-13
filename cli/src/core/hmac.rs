@@ -1,5 +1,4 @@
 use anyhow::Result;
-use chrono::{SecondsFormat, Utc};
 // hmac 0.13 no longer surfaces `new_from_slice` through `Mac`; it comes from
 // `KeyInit`, which must now be imported explicitly.
 use hmac::{Hmac, KeyInit, Mac};
@@ -44,7 +43,7 @@ pub(crate) fn generate_hmac_auth_header(
     path: &str,
     body: Option<&Value>,
 ) -> Result<String> {
-    let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let timestamp = crate::core::clock::signed_now();
     let nonce = Uuid::new_v4().to_string();
 
     let body_string = match body {

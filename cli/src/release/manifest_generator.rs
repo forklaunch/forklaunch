@@ -876,7 +876,7 @@ pub(crate) fn generate_release_manifest(
     let normalized = crate::core::manifest::language::normalized(app_root, manifest)?;
     let manifest = &normalized;
     check_release_build_targets(app_root, manifest)?;
-    let timestamp = chrono::Utc::now().to_rfc3339();
+    let timestamp = crate::core::clock::report_now();
 
     // Create a single ImportScanner for all topology scans — its result_cache
     // persists across services/workers so shared imports are scanned only once.

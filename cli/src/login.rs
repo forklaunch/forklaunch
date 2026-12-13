@@ -405,7 +405,7 @@ fn exchange_session_for_jwt(
     }
 
     let jwt_data: JwtResponse = serde_json::from_str(&jwt_response.text()?)?;
-    let expires_at = chrono::Utc::now().timestamp() + jwt_data.expires_in.unwrap_or(604800);
+    let expires_at = crate::core::clock::unix_seconds() + jwt_data.expires_in.unwrap_or(604800);
 
     Ok(TokenData {
         access_token: jwt_data.token,
@@ -600,19 +600,14 @@ fn start_login_at(
 ) -> Result<PendingLogin> {
     let device = request_device_code(client, api_url)?;
     let pending =
-        pending_from_device_code(device, api_url, account, chrono::Utc::now().timestamp());
+        pending_from_device_code(device, api_url, account, crate::core::clock::unix_seconds());
     write_pending(pending_path, &pending)?;
     Ok(pending)
 }
 
 fn describe_expiry(expires_at: i64, now: i64) -> String {
-    let local = chrono::DateTime::from_timestamp(expires_at, 0)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%H:%M %Z")
-                .to_string()
-        })
-        .unwrap_or_else(|| expires_at.to_string());
+    let local =
+        crate::core::clock::local_expiry(expires_at).unwrap_or_else(|| expires_at.to_string());
     let minutes = ((expires_at - now).max(0) + 59) / 60;
     format!(
         "{local} (in {minutes} minute{})",
@@ -639,7 +634,7 @@ fn start_login() -> Result<()> {
 
     let client = reqwest::blocking::Client::new();
     let pending = start_login_at(&client, &api_url, account, &pending_path)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::core::clock::unix_seconds();
 
     log_info!(stdout, "Forklaunch CLI Login, step 1 of 2");
     writeln!(stdout)?;
@@ -710,7 +705,7 @@ fn finish_login_at(
             api_url
         );
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::core::clock::unix_seconds();
     if now >= pending.expires_at {
         remove_pending(pending_path);
         bail!("The login link expired before it was approved. {start_again}");
@@ -747,7 +742,7 @@ fn finish_login_at(
             bail!("The login link expired before it was approved. {start_again}");
         }
         WaitResult::NotYet { interval } => {
-            if chrono::Utc::now().timestamp() >= pending.expires_at {
+            if crate::core::clock::unix_seconds() >= pending.expires_at {
                 remove_pending(pending_path);
                 bail!("The login link expired before it was approved. {start_again}");
             }
@@ -789,7 +784,7 @@ fn not_approved_message(pending: &PendingLogin, hint: &str) -> String {
          `forklaunch login --finish{hint}` again. The link expires at {}.",
         pending.verification_url,
         pending.user_code,
-        describe_expiry(pending.expires_at, chrono::Utc::now().timestamp())
+        describe_expiry(pending.expires_at, crate::core::clock::unix_seconds())
     )
 }
 

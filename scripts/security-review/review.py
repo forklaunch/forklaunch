@@ -98,6 +98,7 @@ SUITES = {
     },
     "cli": {
         "security commands": partial(cargo, "forklaunch", "security::tests::", 9),
+        "timestamp compatibility": partial(cargo, "forklaunch", "core::clock::tests::", 4),
         "starter unit tests": partial(cargo, "forklaunch", "init::integration::tests::", 2),
         "SDK scaffold": partial(starter, "sdk"),
         "MCP scaffold": partial(starter, "mcp"),

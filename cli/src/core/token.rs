@@ -67,9 +67,9 @@ const DEFAULT_JWT_LIFETIME_SECS: i64 = 7 * 24 * 60 * 60;
 /// the platform's 7-day default.
 fn token_expires_at(token: &str, expires_in: Option<i64>) -> i64 {
     match expires_in {
-        Some(secs) => chrono::Utc::now().timestamp() + secs,
+        Some(secs) => crate::core::clock::unix_seconds() + secs,
         None => jwt_expiry(token)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp() + DEFAULT_JWT_LIFETIME_SECS),
+            .unwrap_or_else(|| crate::core::clock::unix_seconds() + DEFAULT_JWT_LIFETIME_SECS),
     }
 }
 
@@ -87,7 +87,7 @@ pub(crate) fn get_token_path() -> Result<PathBuf> {
 }
 
 fn is_token_expired(expires_at: i64) -> bool {
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::core::clock::unix_seconds();
     // Consider token expired if it expires in less than 60 seconds
     expires_at <= now + 60
 }
@@ -268,14 +268,14 @@ mod tests {
     #[test]
     fn token_expiry_prefers_explicit_expires_in() {
         let token = jwt_with(r#"{"sub":"u","exp":1}"#);
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::core::clock::unix_seconds();
         let at = token_expires_at(&token, Some(60));
         assert!(at >= now + 60 && at <= now + 61);
     }
 
     #[test]
     fn token_expiry_falls_back_to_seven_days() {
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::core::clock::unix_seconds();
         let at = token_expires_at("not-a-jwt", None);
         assert!(at >= now + DEFAULT_JWT_LIFETIME_SECS && at <= now + DEFAULT_JWT_LIFETIME_SECS + 1);
     }

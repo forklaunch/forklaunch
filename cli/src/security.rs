@@ -10,7 +10,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{SecondsFormat, Utc};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use crate::{
@@ -238,7 +237,7 @@ fn reviewer(studio: &Path, action: &str, args: &ArgMatches) -> Result<Process> {
             let at = args
                 .get_one::<String>("at")
                 .cloned()
-                .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+                .unwrap_or_else(crate::core::clock::signed_now);
             process.arg("--at").arg(at);
             if args.get_flag("pdf") {
                 process.arg("--pdf");

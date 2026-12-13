@@ -177,7 +177,7 @@ impl CliCommand for ModelCommand {
         }
         let grant: Grant = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("Invalid model credential response."))?;
-        validate(&grant, &base, chrono::Utc::now().timestamp_millis())?;
+        validate(&grant, &base, crate::core::clock::unix_millis())?;
         println!("{}", serde_json::to_string(&grant)?);
         Ok(())
     }

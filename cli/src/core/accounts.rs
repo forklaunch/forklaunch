@@ -305,7 +305,7 @@ fn open_lock(dir: &Path) -> Result<fs::File> {
 fn set_aside(dir: &Path) -> Result<PathBuf> {
     let aside = dir.join(format!(
         "token.orphan-{}",
-        chrono::Utc::now().timestamp_millis()
+        crate::core::clock::unix_millis()
     ));
     fs::rename(legacy_account_link(dir), &aside)?;
     Ok(aside)
