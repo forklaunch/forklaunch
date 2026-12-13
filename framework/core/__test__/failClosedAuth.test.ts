@@ -269,6 +269,35 @@ describe('roles and permissions are both enforced', () => {
       new Set(payload.roles ?? [])
   };
 
+  it.each([
+    ['allowedRoles', 'forbiddenRoles', 'roles'],
+    ['allowedPermissions', 'forbiddenPermissions', 'permissions']
+  ])(
+    'distinguishes omitted and empty %s with a deny list',
+    async (allow, deny, claim) => {
+      const denyOnly = {
+        access: 'protected',
+        auth: { ...jwt, [deny]: new Set(['blocked']) }
+      };
+      const emptyAllow = {
+        ...denyOnly,
+        auth: { ...denyOnly.auth, [allow]: new Set<string>() }
+      };
+      const ordinary = {
+        globalAuth,
+        bearer: await token({ [claim]: ['ordinary'] })
+      };
+      const blocked = {
+        globalAuth,
+        bearer: await token({ [claim]: ['blocked'] })
+      };
+      expect((await run(denyOnly, ordinary)).passed).toBe(true);
+      expect((await run(denyOnly, blocked)).status).toBe(403);
+      expect((await run(emptyAllow, ordinary)).status).toBe(403);
+      expect((await run(emptyAllow, blocked)).status).toBe(403);
+    }
+  );
+
   it('rejects the right permission with the wrong role', async () => {
     const outcome = await run(details, {
       bearer: await token({

@@ -446,6 +446,9 @@ async function checkAuthorizationToken<
     const permissionChecked = hasPermissionChecks(collapsedAuthorizationMethod);
     const roleChecked = hasRoleChecks(collapsedAuthorizationMethod);
 
+    // Once a role or permission check is active, an explicit empty allow
+    // set grants nothing. Omit it for a deny-only rule. The Rust adapter
+    // preserves the same distinction in TypeScriptRbacPolicy.
     if (permissionChecked) {
       if (!collapsedAuthorizationMethod.surfacePermissions) {
         return [500, 'No permission surfacing function provided.'];

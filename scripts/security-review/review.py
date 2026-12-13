@@ -84,7 +84,7 @@ SUITES = {
         name: partial(vitest, name, minimum)
         for name, minimum in (
             ("pinoLoggerQueryPrivacy", 4),
-            ("failClosedAuth", 29),
+            ("failClosedAuth", 31),
             ("tenantEmEmptyTenant", 10),
             ("tenantFilter", 21),
             ("tenantFilterFailClosed", 8),

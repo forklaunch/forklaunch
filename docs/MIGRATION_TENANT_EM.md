@@ -84,6 +84,11 @@ request supplies no user session. ForkLaunch now rejects HMAC routes that
 require a user scope, role, permission, feature or subscription. Use
 session authentication wherever those requirements apply.
 
+For a deny-only rule, omit `allowedRoles` or `allowedPermissions`.
+When a nonempty forbidden set activates the check, an explicit empty
+allow set leaves no matching grant. A protected route still needs at
+least one nonempty role or permission set or a required scope.
+
 ## Why this change matters
 
 If your entities use `EncryptedType` (any column declared with
