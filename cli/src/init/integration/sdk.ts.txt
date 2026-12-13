@@ -1,0 +1,30 @@
+export const serviceName = '{{service}}' as const;
+
+export type Health = { ok: boolean; status: number };
+export type ClientOptions = {
+  baseUrl: URL;
+  fetch?: typeof globalThis.fetch;
+};
+
+/** The caller owns the service address and any authenticated transport. */
+export function createClient(options: ClientOptions) {
+  const base = new URL(options.baseUrl);
+  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) {
+    throw new TypeError('Expected an HTTP service address without embedded credentials');
+  }
+  base.search = '';
+  base.hash = '';
+  if (!base.pathname.endsWith('/')) base.pathname += '/';
+  const send = options.fetch ?? globalThis.fetch;
+
+  return {
+    serviceName,
+    async health(signal?: AbortSignal): Promise<Health> {
+      const response = await send(new URL('health', base), { signal, redirect: 'error' });
+      await response.body?.cancel();
+      return { ok: response.ok, status: response.status };
+    }
+  };
+}
+
+export type Client = ReturnType<typeof createClient>;

@@ -221,17 +221,11 @@ const serviceDependencies = runtimeDependencies.chain({
   RoleService: {
     lifetime: Lifetime.Scoped,
     type: BaseRoleService<SchemaValidator, RoleMapperTypes, RoleDtoTypes>,
-    // Roles are global; BaseRoleService populates every relation, including
-    // MikroORM's inverse of User.roles, so a role read loads its users from
-    // every organization. Same directory opt-out as the user service.
     factory: ({ EntityManager, OtelCollector }, context, resolve) =>
       new BaseRoleService(
-        directoryEntityManager(
-          context.entityManagerOptions
-            ? resolve('EntityManager', context)
-            : EntityManager,
-          context
-        ),
+        context.entityManagerOptions
+          ? resolve('EntityManager', context)
+          : EntityManager,
         OtelCollector,
         schemaValidator,
         {

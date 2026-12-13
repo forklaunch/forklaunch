@@ -34,6 +34,7 @@ use payments::PaymentsCommand;
 use release::ReleaseCommand;
 use run::{RunCommand, ShellCommand};
 use score::ScoreCommand;
+use security::SecurityCommand;
 use evidence::EvidenceCommand;
 use sms::SmsCommand;
 use sync::SyncCommand;
@@ -85,6 +86,7 @@ mod prompt;
 mod release;
 mod run;
 mod sdk;
+mod security;
 mod sms;
 mod sync;
 mod version;
@@ -103,6 +105,7 @@ fn main() -> Result<()> {
     let init = InitCommand::new();
     let analyze = AnalyzeCommand::new();
     let score = ScoreCommand::new();
+    let security = SecurityCommand;
     let change = ChangeCommand::new();
     let account = AccountCommand::new();
     let cloud_account = CloudAccountCommand::new();
@@ -165,6 +168,7 @@ fn main() -> Result<()> {
         .subcommand(init.command())
         .subcommand(analyze.command())
         .subcommand(score.command())
+        .subcommand(security.command())
         .subcommand(delete.command())
         .subcommand(change.command())
         .subcommand(cloud_account.command())
@@ -206,7 +210,11 @@ fn main() -> Result<()> {
         .subcommand(worker.command());
     let matches = cli.clone().get_matches();
 
-    if let Some((cmd, sub_matches)) = matches.subcommand() {
+    // Offline security reviews must never select a login or run a binary
+    // pinned by the unrelated workspace where the reviewer was invoked.
+    if let Some((cmd, sub_matches)) = matches.subcommand()
+        && cmd != "security"
+    {
         // Before anything reads a token, and before a pinned binary is
         // re-executed with the account this invocation resolved.
         crate::core::accounts::init_selection(&matches, sub_matches)?;
@@ -220,6 +228,7 @@ fn main() -> Result<()> {
         Some(("init", sub_matches)) => init.handler(sub_matches),
         Some(("analyze", sub_matches)) => analyze.handler(sub_matches),
         Some(("score", sub_matches)) => score.handler(sub_matches),
+        Some(("security", sub_matches)) => security.handler(sub_matches),
         Some(("change", sub_matches)) => change.handler(sub_matches),
         Some(("cloud-account", sub_matches)) => cloud_account.handler(sub_matches),
         Some(("compliance", sub_matches)) => compliance.handler(sub_matches),
@@ -270,6 +279,9 @@ fn main() -> Result<()> {
             // tell it from a real error; everything else stays exit 1.
             let code = crate::core::exit_code::exit_code_for(&error);
             if code == 1 {
+                if matches.subcommand_name() == Some("security") {
+                    return Err(error);
+                }
                 // A failure under another organization's login reads like a
                 // missing application or a permission problem; say which
                 // stored account fits.

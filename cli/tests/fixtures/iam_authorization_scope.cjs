@@ -116,7 +116,32 @@ const members = new Map([
     { role: "viewer" },
   ],
 ]);
-const em = {
+// Each authorization lookup must use a fresh fork bound to the queried tenant.
+function fixtureManager(queries) {
+  return {
+    fork() {
+      let tenant;
+      const scoped = (operation) => (entity, query, options) => {
+        assert.ok(tenant);
+        assert.equal(
+          tenant,
+          entity === Session ? query.activeOrganizationId : query.organizationId,
+        );
+        return queries[operation](entity, query, options);
+      };
+      return {
+        setFilterParams(name, params) {
+          assert.equal(name, "tenant");
+          assert.equal(tenant, undefined);
+          tenant = params.tenantId;
+        },
+        findOne: scoped("findOne"),
+        find: scoped("find"),
+      };
+    },
+  };
+}
+const em = fixtureManager({
   findOne: async (entity, query, options) => {
     assert.equal(options.refresh, true);
     if (entity === Session) {
@@ -142,7 +167,7 @@ const em = {
       ? [{ permission: "bookings:read" }]
       : [];
   },
-};
+});
 const service = new SurfacingService(em);
 const payload = (s) => ({
   sub: s.userId,
@@ -389,11 +414,13 @@ test("malformed UUID scope refuses before any database call", async () => {
 });
 test("valid scope preserves real database failures", async () => {
   const unavailable = new Error("Synthetic database failure");
-  const isolated = new SurfacingService({
-    findOne: async () => {
-      throw unavailable;
-    },
-  });
+  const isolated = new SurfacingService(
+    fixtureManager({
+      findOne: async () => {
+        throw unavailable;
+      },
+    }),
+  );
   await assert.rejects(
     isolated.surfaceRole(scopes.a),
     (error) => error === unavailable,

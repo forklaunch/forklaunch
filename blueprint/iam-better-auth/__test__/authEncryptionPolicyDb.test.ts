@@ -1,8 +1,4 @@
-import {
-  createTenantFilterDef,
-  deanon,
-  setupTenantFilter
-} from '@forklaunch/core/persistence';
+import { createTenantFilterDef, deanon } from '@forklaunch/core/persistence';
 import {
   AUTH_ENCRYPTION_CONTEXT,
   AUTH_ENCRYPTION_POLICY,
@@ -32,7 +28,6 @@ describe('auth encryption policy check on Postgres', () => {
     const setup = await setupTestDatabase();
     if (!setup.orm) throw new Error('ORM not initialized');
     orm = setup.orm;
-    setupTenantFilter(orm, { logger: { info: () => undefined } });
   });
 
   beforeEach(async () => {

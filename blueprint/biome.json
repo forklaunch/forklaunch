@@ -1,7 +1,7 @@
 {
   "$schema": "https://biomejs.dev/schemas/latest/schema.json",
   "files": {
-    "ignore": ["**/.forklaunch/**"]
+    "includes": ["**", "!!**/.forklaunch"]
   },
   "linter": {
     "enabled": true,

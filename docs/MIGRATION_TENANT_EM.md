@@ -44,8 +44,35 @@ EntityMgr: {
 }
 ```
 
-That's the entire change. No call sites in your services / controllers
-need to be updated.
+## Upgrading to the fail-closed tenant filter
+
+Upgrade `@forklaunch/core` and `@forklaunch/testing` together. The new
+core major changes what happens when a tenant is missing. After
+`setupTenantFilter(orm)`, a query on a tenant-scoped entity throws
+`MissingTenantContextError` if no tenant is bound. Register the filter
+once per ORM at startup, including both the fixture ORM and the service
+ORM in integration tests. The matching testing package can clear fixtures
+across organizations between tests.
+
+Pass the verified organization ID to the factory above and use the
+returned manager for reads and writes. Bind a new manager for each
+organization in a background job. An explicit organization condition in
+a query still requires a bound manager.
+
+For an existing Better Auth application, check two IAM boundaries.
+
+- Better Auth handles identities and memberships before an organization
+  is selected. Keep the IAM encryption context and wrap only that handler
+  in `withoutTenantScope(reason, fn)` from `@forklaunch/core/persistence`.
+  Supply a nonempty reason. A bound tenant still applies inside the callback.
+- In `SurfacingService`, resolve the active organization from the session,
+  then bind a fresh manager to it before reading `Member` or
+  `OrganizationRole`. Keep the directory exception confined to Better Auth.
+
+For the base IAM blueprint, update `@forklaunch/implementation-iam-base`
+alongside the registrations. Single and batch role reads now load only
+permissions. Custom role mappers that rely on other relations must load
+them explicitly in the appropriate tenant scope.
 
 ## Why this change matters
 
@@ -97,11 +124,10 @@ It also still calls `em.setFilterParams('tenant', { tenantId })` so the
 existing MikroORM filter that adds `WHERE organization_id = :tenantId`
 to your queries continues to work.
 
-If you pass `tenantId === undefined`, the helper returns the bare EM
-unwrapped. This is the correct behavior for super-admin / lookup paths
-that need to query across tenants before they can determine which one
-applies (for example, the typical "load the application by id, then
-fork an EM scoped to its owning org" pattern).
+If you pass `tenantId === undefined`, the helper returns the original
+manager. Its tenant filter still applies. For an explicitly authorized
+administrative operation spanning organizations, use the fork returned
+by `getSuperAdminContext(em)` after verifying super-admin access.
 
 ## Detecting whether you have any pre-existing bad data
 
@@ -137,10 +163,8 @@ or the row's own `organization_id` column, depending on the table).
 
 ## Behavior of `setEncryptionTenantId` after this change
 
-`setEncryptionTenantId` still exists and still uses `enterWith`. The
-factory continues to call it as a best-effort seed for synchronous code
-paths that read the tenant before invoking an EM method. **It is not
-load-bearing for hydration.** The Proxy is.
+`setEncryptionTenantId` still uses `enterWith`. The factory above lets the
+proxy bind the encryption context for each manager call.
 
 Application code should still not call `setEncryptionTenantId`
 directly. If you need to run a block of code under a specific tenant
@@ -149,16 +173,15 @@ fn)`.
 
 ## Migration checklist
 
-1. Bump `@forklaunch/core` to a version that exports
-   `wrapEmWithTenantContext` (any release after this change).
+1. Upgrade the core and testing packages together and register the tenant
+   filter on each ORM as described above.
 2. Replace your `EntityMgr` (or `EntityManager`) factory body with
    `wrapEmWithTenantContext(Orm.em.fork(context?.entityManagerOptions),
    context?.tenantId)`.
 3. Add the import:
    `import { wrapEmWithTenantContext } from '@forklaunch/core/persistence';`
-4. Make `context` optional (`context?: {...}`) — this matches the rest
-   of the framework and removes a class of "unscoped lookup" call site
-   warnings.
+4. Check every caller that omits `context`. Bind a tenant before querying
+   scoped entities or document the reason for a cross-tenant operation.
 5. Restart any long-running processes (workers, dev servers) so their
    in-memory MikroORM state is reset and they pick up the new factory.
 6. If you see decrypt errors after deploying, run the diagnostic above

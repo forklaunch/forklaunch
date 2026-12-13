@@ -232,6 +232,7 @@ mod tests {
                     Some("verified") => Ok(AuthenticatedSession::new(
                         Principal {
                             permissions: vec!["read".into()],
+                            roles: vec!["reader".into()],
                             ..Principal::new("allowed")
                         },
                         serde_json::json!({"sub":"allowed"}),
@@ -248,7 +249,7 @@ mod tests {
                 assert_eq!(contract.operation_name, "profile");
                 forklaunch_core::auth::typescript::TypeScriptRbacPolicy {
                     allowed_permissions: Some(vec!["read".into()]),
-                    allowed_roles: Some(vec!["admin".into()]),
+                    allowed_roles: Some(vec!["reader".into()]),
                     ..Default::default()
                 }
                 .authorize(&session.principal, Some(contract.access))

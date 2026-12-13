@@ -1,0 +1,146 @@
+name: Security review
+
+on:
+  push:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Review ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [framework, rust, cli, iam]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    services:
+      postgres:
+        # An empty image disables this disposable service outside the IAM job.
+        image: ${{ matrix.suite == 'iam' && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_DB: forklaunch_check
+          POSTGRES_USER: fl_test
+          POSTGRES_PASSWORD: local_fixture_only
+        ports:
+          - '127.0.0.1:55432:5432'
+        options: >-
+          --health-cmd "pg_isready -U fl_test -d forklaunch_check"
+          --health-interval 3s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Initialize evidence in case checkout or the reporter fails
+        run: |
+          echo '{"status":"skipped","reason":"report unavailable"}' > "$RUNNER_TEMP/security-review.json"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the result reporter
+        run: python3 -B -m unittest discover -s scripts/security-review
+
+      - uses: actions/setup-node@v7
+        if: matrix.suite != 'rust'
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v4.4.0
+        if: matrix.suite != 'rust'
+        with:
+          version: 11.28.7
+
+      - name: Install the tested Rust toolchain
+        if: matrix.suite == 'rust' || matrix.suite == 'cli'
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          echo 'RUSTUP_TOOLCHAIN=1.100.0' >> "$GITHUB_ENV"
+
+      - name: Install locked framework dependencies
+        if: matrix.suite == 'framework' || matrix.suite == 'cli'
+        working-directory: framework
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build the two workspace packages used by core
+        if: matrix.suite == 'framework'
+        working-directory: framework
+        run: pnpm --filter @forklaunch/common --filter @forklaunch/validator run build
+
+      - name: Install locked blueprint dependencies
+        if: matrix.suite == 'iam'
+        working-directory: blueprint
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Fetch the locked Rust framework dependencies
+        if: matrix.suite == 'rust'
+        working-directory: framework-rs
+        run: cargo fetch --locked
+
+      - name: Resolve CLI dependencies and build the local binary
+        if: matrix.suite == 'cli'
+        working-directory: cli
+        # The CLI ignores Cargo.lock. Use this job's resolution for build and tests.
+        run: |
+          cargo fetch
+          cargo build --locked --offline --bin forklaunch
+
+      - name: Run required checks and record results
+        if: always()
+        env:
+          SUITE: ${{ matrix.suite }}
+          SKIP_CHECKS: ${{ job.status != 'success' }}
+        run: |
+          python3 -B scripts/security-review/review.py "$SUITE" \
+            --output "$RUNNER_TEMP/security-review.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: security-review-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-review.json
+          if-no-files-found: error
+          retention-days: 14
+
+  review:
+    name: Security review
+    if: always()
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: security-review-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-results
+
+      - name: Reconcile every suite with this revision
+        if: always()
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: |
+          rc=0
+          python3 -B scripts/security-review/aggregate.py "$RUNNER_TEMP/review-results" \
+            > "$RUNNER_TEMP/framework-summary.md" || rc=$?
+          cat "$RUNNER_TEMP/framework-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = success
+          exit "$rc"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: forklaunch-framework-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/framework-summary.md
+          if-no-files-found: error
+          retention-days: 14

@@ -169,8 +169,9 @@ the requested headers allowed; responses echo the origin with credentials and
 `SessionPolicy::new(authenticator, authorizer)` accepts the same trusted
 `session::Authenticator` and `session::Authorizer` used by the existing router.
 `SessionPolicy::with_typescript_rules(authenticator, rules)` applies the shared
-`core::auth::typescript::TypeScriptRbacPolicy`, preserving permission precedence,
-roles, scope, features and subscription semantics. The typed handler receives an
+`core::auth::typescript::TypeScriptRbacPolicy`, enforcing all configured
+permission, role, scope, feature and subscription checks for protected routes.
+The typed handler receives an
 `AuthenticatedSession`; the verified session is also installed for existing typed
 session extractors. Invalid or duplicate credentials fail before the handler.
 

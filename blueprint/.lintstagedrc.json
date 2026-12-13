@@ -1,5 +1,4 @@
 {
-  "**/*.{ts,tsx}": ["pnpm lint:fix"],
-  "**/*.{ts,tsx,json}": ["pnpm format"],
-  "!**/package.json": []
+  "**/*.{ts,tsx}": ["pnpm lint:fix", "pnpm exec biome format --write"],
+  "**/*.json": ["pnpm exec biome format --write"]
 }

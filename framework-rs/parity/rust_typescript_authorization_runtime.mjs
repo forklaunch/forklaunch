@@ -34,7 +34,8 @@ try {
  const base=await new Promise((resolve,reject)=>{let output='';server.stdout.on('data',chunk=>{output+=chunk;const match=output.match(/listening on (http:\/\/[^\s]+)/);if(match)resolve(match[1]);});server.once('exit',()=>reject(Error(errors)));});
  await probeMcp(base,['checkPermissions','checkScope','checkFeatures','checkUnconfigured','checkBasic','checkResource','checkJwtResource','checkHmac','checkSession','checkMissingSessionCallback'],'/mcp',base,`Bearer ${token({})}`);
  const cases=[
-  ['permissions',{permissions:['read']},200],['permissions',{roles:['admin']},403],
+  ['permissions',{permissions:['read'],roles:['admin']},200],
+  ['permissions',{permissions:['read']},403],['permissions',{roles:['admin']},403],
   ['scope',{scopes:['team']},200],['scope',{scopes:['admin']},403],['scope',{scopes:['team','unknown']},403],
   ['features',{active_subscription:true,features:['reports']},200],['features',{features:['reports']},403],['features',{active_subscription:true},403],
   ['unconfigured',{},401]
@@ -110,12 +111,13 @@ try {
   const result=await callTool(base,'checkHmac',headers,status===200?401:status);assert.equal(result,null);
   if(status===200)assert.deepEqual(body,{subject:'trusted-peer'});
  }
- const fullSession={scopes:['team'],permissions:['read'],active_subscription:true,features:['reports']};
+ const fullSession={scopes:['team'],permissions:['read'],roles:['admin'],active_subscription:true,features:['reports']};
  for(const [name,claims,status,message] of [
   ['session',fullSession,200,null],
   ['session',{...fullSession,sub:'invalid-session'},400,'Invalid session: Session validation failed with the following errors:\n1. Path: sub\n   Message: subject rejected\n\n2. Path: root\n   Message: session rejected'],
   ['session',{...fullSession,scopes:[]},403,'Invalid scope for operation.'],
-  ['session',{...fullSession,permissions:[],roles:['admin']},403,'Invalid Authorization permissions.'],
+  ['session',{...fullSession,permissions:[]},403,'Invalid Authorization permissions.'],
+  ['session',{...fullSession,roles:[]},403,'Invalid Authorization roles.'],
   ['session',{...fullSession,active_subscription:false},403,'Active subscription required.'],
   ['session',{...fullSession,features:[]},403,'Required features not available.'],
   ['missing-session-callback',fullSession,500,'No permission surfacing function provided.'],
