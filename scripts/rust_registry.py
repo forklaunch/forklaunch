@@ -239,7 +239,7 @@ def verify(directory: Path, target: Path):
         dependencies["forklaunch-common"]["features"] = ["zod-regex"]
     dependencies.update({
         "tokio": {"version": "1", "features": ["rt-multi-thread", "macros", "signal", "net"]},
-        "axum": "0.8", "serde_json": "=1.0.151",
+        "axum": "0.8", "serde_json": "1.0.151",
     })
     (consumer / "Cargo.toml").write_bytes(manifest_text({
         "package": {"name": "forklaunch-registry-smoke", "version": "0.0.0", "edition": "2024", "publish": False},

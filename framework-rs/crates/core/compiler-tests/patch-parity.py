@@ -41,7 +41,7 @@ edition="2024"
 path="models.rs"
 [dependencies]
 serde={version="1",features=["derive"]}
-serde_json="=1.0.151"
+serde_json="=1.0.157"
 forklaunch-core={path=''' + json.dumps(str(repo / "framework-rs/crates/core")) + ''',features=["schema-validation"]}
 ''')
     with (root / "models.rs").open("a") as handle:

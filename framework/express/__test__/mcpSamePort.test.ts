@@ -544,9 +544,9 @@ describe('MCP in front of authenticated routes', () => {
   });
 
   it('calls routes with the MCP request credential, never a tool argument', async () => {
-    const { client } = await connect(PORT, {
-      Authorization: `Bearer ${signJwt('ada')}`
-    });
+    // Re-signing after the call can change the expiry at a second boundary.
+    const token = `Bearer ${signJwt('ada')}`;
+    const { client } = await connect(PORT, { Authorization: token });
     const result = await client.callTool({
       name: 'WhoAmI',
       arguments: {
@@ -561,7 +561,7 @@ describe('MCP in front of authenticated routes', () => {
     const body = JSON.parse((result.content as { text: string }[])[0].text);
     expect(body.sub).toBe('ada');
     expect(body.tenant).toBe('acme');
-    expect(body.authorization).toBe(`Bearer ${signJwt('ada')}`);
+    expect(body.authorization).toBe(token);
     await client.close();
   });
 

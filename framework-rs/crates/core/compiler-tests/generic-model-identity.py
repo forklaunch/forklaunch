@@ -29,7 +29,7 @@ edition="2024"
 path="client.rs"
 [dependencies]
 serde={version="1",features=["derive"]}
-serde_json="=1.0.151"
+serde_json="=1.0.157"
 reqwest={version="0.13",default-features=false,features=["json","query","stream","multipart","rustls"]}
 forklaunch-universal-sdk={path='''+json.dumps(str(repo/'framework-rs/crates/universal-sdk'))+'''}
 ''')
