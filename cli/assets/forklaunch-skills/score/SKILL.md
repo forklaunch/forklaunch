@@ -39,7 +39,7 @@ report-card contract.
 | `--offline` | deterministic checks only: no upload, no auth, no cost (newer CLIs) |
 | `--no-share` | score online but skip minting the share link (newer CLIs) |
 | `--share scores\|full` | what the link shows: scores (default; no findings or code) or the full report |
-| `--share-expires never\|DAYS` | how long the link works; `never` is for scores links only (works until revoked); full links always expire, at most 30 days |
+| `--share-expires never\|DAYS` | days until expiry, or `never` to keep the link active until revoked. A permanent full link publishes findings and flow summaries with private evidence withheld. Timed full links last up to 30 days |
 | `--reshare <link>` | a new link to the card behind one of your own share links, without scoring again (takes `--share`, `--share-expires`) |
 | `--json` | the raw report card, for tooling (includes `remediationPrompt`) |
 | `--prompt` | print only the remediation prompt (no summary) |

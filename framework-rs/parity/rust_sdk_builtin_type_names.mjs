@@ -205,7 +205,7 @@ try {
   mkdirSync(path.join(work, "src"));
   writeFileSync(
     path.join(work, "Cargo.toml"),
-    '[package]\nname="fl-builtin-type-names"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\nserde={version="1",features=["derive"]}\nserde_json="=1.0.151"\n',
+    '[package]\nname="fl-builtin-type-names"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\nserde={version="1",features=["derive"]}\nserde_json="=1.0.157"\n',
   );
   // Exercise both real consumers after removing their obsolete model imports.
   const schemaPath = path.join(work, "schema.json");

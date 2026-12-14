@@ -19,7 +19,7 @@ edition="2024"
 path="lib.rs"
 [dependencies]
 framework_core={{package="forklaunch-core",path="{framework / 'crates/core'}",features=["typed-schema","schema-validation"]}}
-serde_json="=1.0.151"
+serde_json="=1.0.157"
 ''')
     (root / "lib.rs").write_text('''#[framework_core::contract::schema(rename_all="camelCase", unknown_fields="deny")]
 pub struct Note {

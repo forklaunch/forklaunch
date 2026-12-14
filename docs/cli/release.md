@@ -41,6 +41,18 @@ Before creating releases, you must:
 - `--git` - Use git-based release flow (skip mode selection prompt)
 - `--skip-sync` - Skip automatic sync of projects with manifest before creating release
 
+### Website releases
+
+Run the release command from a clean application checkout using an account with editor access.
+
+```bash
+forklaunch release create --version 1.2.3 --website
+```
+
+The CLI builds a temporary copy of the committed application. The build must produce `website/index.html` and `website/.forklaunch-website.json` containing `{"version":1}`. The CLI packages the public files with the application source and requests a checksum-bound upload before saving the release. Use a new version for each release.
+
+Add `--dry-run` to inspect `.forklaunch/release-website.tar.gz` and `.forklaunch/release-manifest.json` locally.
+
 ## Release Mode Selection
 
 When neither `--local` nor `--git` is specified, the CLI presents an interactive prompt:

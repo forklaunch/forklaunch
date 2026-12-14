@@ -10,6 +10,7 @@ pub(crate) mod bunfig;
 pub(crate) mod cargo_toml;
 pub(crate) mod choices;
 pub(crate) mod client_sdk;
+pub(crate) mod clock;
 pub(crate) mod command;
 pub(crate) mod database;
 pub(crate) mod docker;

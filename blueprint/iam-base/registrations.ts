@@ -54,6 +54,7 @@ import {
   UserDtoTypes,
   UserMapperTypes
 } from './domain/types/iamMappers.types';
+import { directoryEntityManager } from './domain/utils/directoryEntityManager';
 import mikroOrmOptionsConfig from './mikro-orm.config';
 
 //! defines the configuration schema for the application
@@ -163,9 +164,12 @@ const serviceDependencies = runtimeDependencies.chain({
     >,
     factory: ({ EntityManager, OtelCollector }, context, resolve) =>
       new BaseOrganizationService(
-        context?.entityManagerOptions
-          ? resolve?.('EntityManager', context)
-          : EntityManager,
+        directoryEntityManager(
+          context?.entityManagerOptions
+            ? resolve?.('EntityManager', context)
+            : EntityManager,
+          context
+        ),
         OtelCollector,
         schemaValidator,
         {
@@ -225,7 +229,7 @@ const serviceDependencies = runtimeDependencies.chain({
     >,
     factory: ({ EntityManager, OtelCollector }, context, resolve) =>
       new BaseUserService(
-        EntityManager,
+        directoryEntityManager(EntityManager, context),
         () => resolve('RoleService', context),
         () => resolve('OrganizationService', context),
         OtelCollector,

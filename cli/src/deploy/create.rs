@@ -969,7 +969,7 @@ fn write_missing_vars_template(
     let temp_path =
         std::env::temp_dir().join(format!("forklaunch-env-{}-{}.env", environment, region));
 
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let now = crate::core::clock::local_now();
 
     let mut content = format!(
         "# ═══════════════════════════════════════════════════════════════════\n\
@@ -1742,7 +1742,7 @@ impl CliCommand for CreateCommand {
             file_content.push_str(&format!(
                 "# Deployment Preview: {} -> {} ({})\n# Release: {}\n# Generated: {}\n#\n# Sources:\n#   [infrastructure]    = injected by Pulumi at deploy time (placeholder shown)\n#   [application]       = stored application-scoped variable\n#   [component]         = stored component-scoped variable\n#   [manifest-resolved] = resolved from manifest (key material, platform vars)\n#   [empty]             = NEEDS CONFIGURATION before deploying\n\n",
                 release_version, environment, region, release_version,
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+                crate::core::clock::local_now()
             ));
 
             if let Some(ref comp_vars) = preview.component_variables {

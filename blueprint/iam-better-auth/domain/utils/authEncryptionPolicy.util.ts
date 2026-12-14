@@ -1,15 +1,27 @@
-import {
-  getBoundTenantId,
-  withEncryptionContext,
-  wrapEmWithTenantContext
-} from '@forklaunch/core/persistence';
+import * as persistence from '@forklaunch/core/persistence';
+
+const { getBoundTenantId, withEncryptionContext, wrapEmWithTenantContext } =
+  persistence;
 
 /** Fresh scaffolds only. Existing ciphertext requires an explicit, reviewed migration. */
 export const AUTH_ENCRYPTION_POLICY = 'iam-service-v1' as const;
 /** Accounts are global identities across organizations; signing keys also belong to this IAM service. */
 export const AUTH_ENCRYPTION_CONTEXT = 'iam:identity-service:v1';
 export function withAuthEncryptionPolicy<T>(fn: () => T): T {
-  return withEncryptionContext(AUTH_ENCRYPTION_CONTEXT, fn);
+  // Better Auth looks members, invitations, teams and organization roles up
+  // before (and across) any one organization, so its adapter runs outside
+  // the tenant filter on purpose.
+  const run = () => withEncryptionContext(AUTH_ENCRYPTION_CONTEXT, fn);
+  // Published core 4.8 has no opt-out API. Preserve its existing filter and
+  // encryption behavior. Never retry a failure from the newer scope wrapper.
+  if (!('withoutTenantScope' in persistence)) return run();
+  const { withoutTenantScope } = persistence;
+  if (typeof withoutTenantScope !== 'function')
+    throw new Error('Invalid tenant scope API');
+  return withoutTenantScope(
+    'better-auth adapter: identities and memberships span organizations',
+    run
+  );
 }
 type AnyEm = Record<string, (...args: any[]) => any>;
 /** Mark new auth ciphertext and reject legacy rows. Business-data tenant binding is unchanged. */

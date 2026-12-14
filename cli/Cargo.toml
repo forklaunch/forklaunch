@@ -45,6 +45,7 @@ reqwest = { version = "0.13.5", features = ["blocking", "json", "native-tls-vend
 rustyline = "19.0.0"
 rustyline-derive = "0.13.0"
 serde = { version = "1.0", features = ["derive"] }
+serde_json_canonicalizer = "0.4.1"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 # Preserve the internal import name while replacing the unmaintained parser.
 serde_yml = { package = "serde_norway", version = "0.9.42" }
@@ -72,7 +73,7 @@ colored = "3.1.1"
 derive_more = { version = "2.1.1", features = ["from"] }
 tungstenite = { version = "0.30", features = ["native-tls"] }
 urlencoding = "2.1"
-chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 ignore = "0.4"
 tar = "0.4"
 flate2 = "1.1"

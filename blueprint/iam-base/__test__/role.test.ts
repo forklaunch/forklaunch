@@ -2,6 +2,7 @@ import {
   cleanupTestDatabase,
   clearDatabase,
   mockRoleData,
+  mockRoleResponse,
   mockUpdateRoleData,
   setupTestData,
   setupTestDatabase,
@@ -158,15 +159,7 @@ describe('Role Routes E2E Tests with PostgreSQL Container', () => {
       });
 
       expect(response.code).toBe(200);
-      expect(response.response).toBeDefined();
-      if (typeof response.response === 'object' && response.response !== null) {
-        expect(response.response.id).toBe(
-          '123e4567-e89b-12d3-a456-426614174000'
-        );
-        expect(response.response.name).toBe('admin');
-        expect(response.response.permissions).toBeDefined();
-        expect(Array.isArray(response.response.permissions)).toBe(true);
-      }
+      expect(response.response).toMatchObject(mockRoleResponse[0]);
     });
 
     it('should handle non-existent role', async () => {
@@ -203,7 +196,7 @@ describe('Role Routes E2E Tests with PostgreSQL Container', () => {
       });
 
       expect(response.code).toBe(200);
-      expect(Array.isArray(response.response)).toBe(true);
+      expect(response.response).toMatchObject(mockRoleResponse);
     });
   });
 

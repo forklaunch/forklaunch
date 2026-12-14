@@ -133,22 +133,24 @@ Applications own atomic rotation persistence and concurrent refresh coordination
 Never accept the original claims from a request.
 
 `forklaunch_core::auth::typescript::TypeScriptRbacPolicy` is an explicit compatibility
-policy for verified, server-enriched JWT/Basic sessions. It preserves omitted
-versus empty rule sets, permission-before-role precedence, access-level bypass
-of those checks, exact scope membership, and subscription-before-feature checks.
+policy for verified, server-enriched JWT/Basic sessions. It distinguishes omitted
+and empty rule sets. When a route declares both permissions and roles, both
+checks must pass. Authenticated and internal access skip those two checks.
+A required scope must match exactly, even without a hierarchy. A configured
+hierarchy also restricts the set of scopes a resolver may return.
 The `scopeHeirarchy` wire spelling matches TypeScript; `scopeHierarchy` is also
 accepted when deserializing native configuration. A protected policy with no
-configured permission/role checks returns 401. Its errors retain the upstream
+permission, role or scope requirement returns 401. Its errors retain the upstream
 status and public message; the default native HTTP response is a JSON envelope.
 Applications resolve grants before invoking this policy. HMAC routes have no
 session and bypass the session policy in TypeScript.
 
 For request-scoped grant lookups, `TypeScriptRbacPolicy::authorize_session` accepts
 a `typescript::session::TypeScriptSessionResolver`. It checks application-owned
-session validation, then awaits scopes, permissions or roles, subscription and
-features in middleware order. Earlier rejection prevents later lookups; missing
-required grant callbacks return the matching 500. Missing scope callbacks skip
-scope checks in this compatibility profile. Validation checks original claims
+session validation, then awaits scopes, permissions, roles, subscription and
+features in middleware order. Earlier rejection prevents later lookups. Missing
+required callbacks, including the scope resolver for a required scope, return
+the matching 500. Validation checks original claims
 without replacing them with defaults or transformed output. Implementations can
 hold trusted tenant/request context and must return only public callback errors.
 Call this after credential verification and before returning an authenticated

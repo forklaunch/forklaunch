@@ -136,6 +136,9 @@ export {
   setupTenantFilter,
   getSuperAdminContext,
   createTenantFilterDef,
+  withoutTenantScope,
+  getTenantScopeOptOutReason,
+  MissingTenantContextError,
   TENANT_FILTER_NAME
 } from './tenantFilter';
 

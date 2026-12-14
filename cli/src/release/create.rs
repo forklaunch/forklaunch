@@ -267,6 +267,13 @@ impl CliCommand for CreateCommand {
                     .help("Package local code and upload to S3 (skip mode selection prompt)"),
             )
             .arg(
+                Arg::new("website")
+                    .long("website")
+                    .action(clap::ArgAction::SetTrue)
+                    .conflicts_with_all(["git","prebuilt-openapi"])
+                    .help("Build the committed application and publish a checksum-verified archive including website/"),
+            )
+            .arg(
                 Arg::new("git")
                     .long("git")
                     .action(clap::ArgAction::SetTrue)
@@ -323,8 +330,37 @@ impl CliCommand for CreateCommand {
         } else {
             require_integration(&manifest)?
         };
+        let website = matches.get_flag("website");
+        let output_root = app_root.clone();
+        let snapshot = if website {
+            if auth_mode.is_hmac() {
+                bail!("Website publication requires a signed-in editor");
+            }
+            if manifest
+                .platform_application_id
+                .as_ref()
+                .is_some_and(|id| id != &application_id)
+            {
+                bail!("The selected application differs from the integrated application");
+            }
+            super::prebuilt::verify_application(
+                &application_id,
+                &crate::core::validate::require_auth()?,
+            )?;
+            Some(super::website::Snapshot::new(&app_root)?)
+        } else {
+            None
+        };
+        let (app_root, manifest) = if let Some(snapshot) = &snapshot {
+            let manifest = toml::from_str(&fs::read_to_string(
+                snapshot.root.join(".forklaunch/manifest.toml"),
+            )?)?;
+            (snapshot.root.clone(), manifest)
+        } else {
+            (app_root, manifest)
+        };
         let prebuilt = matches.get_one::<String>("prebuilt-openapi");
-        if prebuilt.is_some() {
+        if website || prebuilt.is_some() {
             super::prebuilt::validate_paths(&app_root, &manifest)?;
         }
 
@@ -333,9 +369,9 @@ impl CliCommand for CreateCommand {
             .ok_or_else(|| anyhow::anyhow!("Release version is required. Use --version <VERSION> or -v <VERSION> (e.g., --version 1.0.0)"))?;
 
         let dry_run = matches.get_flag("dry-run");
-        let flag_local = matches.get_flag("local");
+        let flag_local = website || matches.get_flag("local");
         let flag_git = matches.get_flag("git");
-        let skip_sync = matches.get_flag("skip-sync");
+        let skip_sync = website || matches.get_flag("skip-sync");
         let auto_yes = matches.get_flag("yes") || auth_mode.is_hmac();
 
         if flag_local && flag_git {
@@ -517,9 +553,23 @@ impl CliCommand for CreateCommand {
         if prebuilt.is_none() {
             install_and_build_for_release(&app_root, &modules_path, &manifest, &mut stdout)?;
         }
+        let website_bytes = if let Some(snapshot) = &snapshot {
+            let root = &snapshot.source_root;
+            let modules = get_modules_path(root)?;
+            Some(super::website::archive(
+                root,
+                &release_code_source_path(root, &modules, &manifest),
+                &release_build_files(root, &manifest),
+                &app_root,
+            )?)
+        } else {
+            None
+        };
 
         // Step 1: Detect git metadata
-        let (git_commit, git_branch) = if is_git_repo() {
+        let (git_commit, git_branch) = if let Some(snapshot) = &snapshot {
+            (snapshot.commit.clone(), Some(snapshot.branch.clone()))
+        } else if is_git_repo() {
             match get_git_commit() {
                 Ok(commit) => {
                     let branch = get_git_branch().ok();
@@ -1155,7 +1205,7 @@ impl CliCommand for CreateCommand {
         }
 
         // Handle local mode: create tarball and upload to S3
-        let code_source_url = if local_mode && !dry_run {
+        let code_source_url = if local_mode && !dry_run && !website {
             log_info!(stdout, "Packaging local code...");
 
             let tarball_path = app_root.join(".forklaunch").join("release-code.tar.gz");
@@ -1198,48 +1248,49 @@ impl CliCommand for CreateCommand {
         };
 
         // Upload OpenAPI specs to S3 (skip for dry-run, specs stay inline)
-        let openapi_s3_keys: HashMap<String, String> = if !dry_run && !openapi_specs.is_empty() {
-            // Wrap each spec as { "v1": specObject } to match the expected
-            // Record<string, OpenAPIObject> shape, and serialize it up front:
-            // each upload URL is signed for the size of these exact bytes.
-            let mut spec_bytes: HashMap<String, Vec<u8>> = HashMap::new();
-            for (service_name, spec_value) in &openapi_specs {
-                let wrapped_spec = serde_json::json!({ "v1": spec_value });
-                spec_bytes.insert(
-                    service_name.clone(),
-                    super::s3_upload::json_upload_bytes(&wrapped_spec)?,
-                );
-            }
-            let content_lengths: HashMap<String, usize> = spec_bytes
-                .iter()
-                .map(|(name, bytes)| (name.clone(), bytes.len()))
-                .collect();
-
-            let upload_urls = super::s3_upload::get_openapi_upload_urls(
-                &application_id,
-                version,
-                &content_lengths,
-                &auth_mode,
-            )?;
-
-            let mut s3_keys = HashMap::new();
-            for (service_name, bytes) in spec_bytes {
-                if let Some(entry) = upload_urls.get(&service_name) {
-                    super::s3_upload::upload_json_to_s3(bytes, &entry.upload_url)?;
-                    s3_keys.insert(service_name, entry.s3_key.clone());
+        let openapi_s3_keys: HashMap<String, String> =
+            if !website && !dry_run && !openapi_specs.is_empty() {
+                // Wrap each spec as { "v1": specObject } to match the expected
+                // Record<string, OpenAPIObject> shape, and serialize it up front:
+                // each upload URL is signed for the size of these exact bytes.
+                let mut spec_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+                for (service_name, spec_value) in &openapi_specs {
+                    let wrapped_spec = serde_json::json!({ "v1": spec_value });
+                    spec_bytes.insert(
+                        service_name.clone(),
+                        super::s3_upload::json_upload_bytes(&wrapped_spec)?,
+                    );
                 }
-            }
+                let content_lengths: HashMap<String, usize> = spec_bytes
+                    .iter()
+                    .map(|(name, bytes)| (name.clone(), bytes.len()))
+                    .collect();
 
-            log_ok!(
-                stdout,
-                "Uploaded OpenAPI specs to S3 ({} specs)",
-                s3_keys.len()
-            );
+                let upload_urls = super::s3_upload::get_openapi_upload_urls(
+                    &application_id,
+                    version,
+                    &content_lengths,
+                    &auth_mode,
+                )?;
 
-            s3_keys
-        } else {
-            HashMap::new()
-        };
+                let mut s3_keys = HashMap::new();
+                for (service_name, bytes) in spec_bytes {
+                    if let Some(entry) = upload_urls.get(&service_name) {
+                        super::s3_upload::upload_json_to_s3(bytes, &entry.upload_url)?;
+                        s3_keys.insert(service_name, entry.s3_key.clone());
+                    }
+                }
+
+                log_ok!(
+                    stdout,
+                    "Uploaded OpenAPI specs to S3 ({} specs)",
+                    s3_keys.len()
+                );
+
+                s3_keys
+            } else {
+                HashMap::new()
+            };
 
         // Detect projects where DB_HOST is user-managed (set in .env.local)
         let mut user_managed_db_projects: HashSet<String> = HashSet::new();
@@ -1286,7 +1337,14 @@ impl CliCommand for CreateCommand {
         if dry_run {
             log_warn!(stdout, "[DRY RUN] Skipping upload to platform");
 
-            let manifest_file = app_root.join(".forklaunch").join("release-manifest.json");
+            let manifest_file = output_root
+                .join(".forklaunch")
+                .join("release-manifest.json");
+            if let Some(bytes) = &website_bytes {
+                let path = output_root.join(".forklaunch/release-website.tar.gz");
+                fs::write(&path, bytes)?;
+                log_info!(stdout, "Website archive written to {}", path.display());
+            }
             fs::write(
                 &manifest_file,
                 serde_json::to_string_pretty(&release_manifest)?,
@@ -1315,6 +1373,7 @@ impl CliCommand for CreateCommand {
                 release_manifest,
                 field_inventory,
                 &auth_mode,
+                snapshot.as_ref().zip(website_bytes),
             )?;
 
             log_ok!(stdout, "Uploaded release to platform");
@@ -1635,6 +1694,7 @@ fn upload_release(
     manifest: ReleaseManifest,
     field_inventory: Option<FieldInventory>,
     auth_mode: &AuthMode,
+    website: Option<(&super::website::Snapshot, Vec<u8>)>,
 ) -> Result<()> {
     let request_body = CreateReleaseRequest {
         application_id: application_id.to_string(),
@@ -1647,6 +1707,9 @@ fn upload_release(
             .filter(|s| !s.is_empty()),
     };
 
+    if let Some((snapshot, bytes)) = website {
+        return super::website::publish(snapshot, bytes, serde_json::to_value(&request_body)?);
+    }
     let (url, sign_path) = if auth_mode.is_hmac() {
         (
             format!("{}/releases/internal", get_platform_management_api_url()),

@@ -22,7 +22,10 @@ pub(crate) fn generate_license(
         .unwrap()
         .contents_utf8()
         .unwrap()
-        .replace("{{year}}", &chrono::Utc::now().format("%Y").to_string());
+        .replace(
+            "{{year}}",
+            &crate::core::clock::today_utc().year().to_string(),
+        );
     let license_template = Template::new(source.as_str())?;
 
     Ok(Some(RenderedTemplate {
@@ -43,7 +46,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .content;
-        let year = chrono::Utc::now().format("%Y").to_string();
+        let year = crate::core::clock::today_utc().year().to_string();
         assert!(
             license.contains(&format!("Copyright (c) {year} zebra\n")),
             "{license}"

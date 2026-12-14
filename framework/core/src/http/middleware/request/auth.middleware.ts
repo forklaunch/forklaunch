@@ -12,7 +12,10 @@ import { hasPermissionChecks } from '../../guards/hasPermissionChecks';
 import { hasRoleChecks } from '../../guards/hasRoleChecks';
 import { hasScopeChecks } from '../../guards/hasScopeChecks';
 import { hasSubscriptionChecks } from '../../guards/hasSubscriptionChecks';
-import { isHmacMethod } from '../../guards/isHmacMethod';
+import {
+  hasUnsupportedHmacChecks,
+  isHmacMethod
+} from '../../guards/isHmacMethod';
 import { meta } from '../../telemetry/pinoLogger';
 import { authLogContext, jwtFailureReason } from './authLogContext';
 import {
@@ -89,6 +92,10 @@ const invalidInstantiation = [
   500,
   'Invalid instantiation of authorization method.'
 ] as const;
+const authorizationNotConfigured = [
+  500,
+  'No authorization method configured for this route.'
+] as const;
 
 /**
  * Parses a HMAC token part.
@@ -146,8 +153,12 @@ async function checkAuthorizationToken<
   globalOptions?: ExpressLikeGlobalAuthOptions<SV, SessionSchema>,
   access?: 'public' | 'authenticated' | 'protected' | 'internal'
 ): Promise<readonly [400 | 401 | 403 | 500, string] | undefined> {
+  // Fail closed: only `access: 'public'` routes skip authentication, and they
+  // return before this is called. A non-public route that reaches here with
+  // no auth method is a misconfiguration; registration rejects it, and this
+  // rejects it again at request time in case the contract was changed later.
   if (authorizationMethod == null) {
-    return undefined;
+    return authorizationNotConfigured;
   }
 
   const collapsedAuthorizationMethod = {
@@ -163,6 +174,11 @@ async function checkAuthorizationToken<
     BaseRequest
   > &
     Exclude<ExpressLikeGlobalAuthOptions<SV, SessionSchema>, false | undefined>;
+
+  // Recheck the effective configuration in case it changed after registration.
+  if (hasUnsupportedHmacChecks(collapsedAuthorizationMethod, access)) {
+    return invalidInstantiation;
+  }
 
   if (authorizationToken == null) {
     return authorizationTokenRequired;
@@ -249,16 +265,18 @@ async function checkAuthorizationToken<
       let verificationResult = false;
       const signedPaths = hmacSignedPaths(req);
       for (const path of signedPaths) {
-        verificationResult = Boolean(await auth.verificationFunction({
-          method: req?.method ?? '',
-          path,
-          body: req?._rawBody ?? req?.body,
-          timestamp: requestTimestamp,
-          nonce: parsedNonce,
-          signature: parsedSignature,
-          secretKey,
-          keyId: parsedKeyId
-        }));
+        verificationResult = Boolean(
+          await auth.verificationFunction({
+            method: req?.method ?? '',
+            path,
+            body: req?._rawBody ?? req?.body,
+            timestamp: requestTimestamp,
+            nonce: parsedNonce,
+            signature: parsedSignature,
+            secretKey,
+            keyId: parsedKeyId
+          })
+        );
         if (verificationResult) {
           if (path !== signedPaths[0]) warnMountRelativeHmacPath();
           break;
@@ -377,133 +395,144 @@ async function checkAuthorizationToken<
     }
   }
 
-  if (hasScopeChecks(collapsedAuthorizationMethod)) {
-    if (collapsedAuthorizationMethod.surfaceScopes) {
-      const resourceScopes = await collapsedAuthorizationMethod.surfaceScopes(
-        sessionPayload,
-        req as ResolvedForklaunchRequest<
-          SV,
-          P,
-          ReqBody,
-          ReqQuery,
-          ReqHeaders,
-          VersionedReqs,
-          SessionSchema,
-          BaseRequest
-        >
-      );
+  const resolvedRequest = req as ResolvedForklaunchRequest<
+    SV,
+    P,
+    ReqBody,
+    ReqQuery,
+    ReqHeaders,
+    VersionedReqs,
+    SessionSchema,
+    BaseRequest
+  >;
 
-      if (collapsedAuthorizationMethod.scopeHeirarchy) {
-        if (collapsedAuthorizationMethod.requiredScope) {
-          if (
-            !resourceScopes.has(collapsedAuthorizationMethod.requiredScope) ||
-            !Array.from(resourceScopes).every(
-              (scope) =>
-                (collapsedAuthorizationMethod.scopeHeirarchy?.indexOf(scope) ??
-                  -1) > -1
-            )
-          ) {
-            return invalidScope;
-          }
-        }
-      }
+  // `requiredScope` is enforced on its own. It used to be checked only when
+  // `surfaceScopes` and `scopeHeirarchy` were both set, so a route declaring
+  // just `requiredScope` let every caller through.
+  const scopeChecked = hasScopeChecks(collapsedAuthorizationMethod);
+  if (scopeChecked) {
+    if (!collapsedAuthorizationMethod.surfaceScopes) {
+      return [500, 'No scope surfacing function provided.'];
+    }
+
+    const resourceScopes = await collapsedAuthorizationMethod.surfaceScopes(
+      sessionPayload,
+      resolvedRequest
+    );
+
+    const requiredScope = collapsedAuthorizationMethod.requiredScope as string;
+    if (!resourceScopes.has(requiredScope)) {
+      return invalidScope;
+    }
+
+    // A declared hierarchy also rejects surfaced scopes outside it.
+    const scopeHeirarchy = collapsedAuthorizationMethod.scopeHeirarchy;
+    if (
+      scopeHeirarchy &&
+      !Array.from(resourceScopes).every(
+        (scope) => scopeHeirarchy.indexOf(scope) > -1
+      )
+    ) {
+      return invalidScope;
     }
   }
 
   // 'authenticated' routes only need a valid token (already verified above).
   // 'internal' routes use HMAC (already verified above, no RBAC).
-  // Only 'protected' routes require RBAC checks.
-  if (access === 'authenticated' || access === 'internal') {
-    // Token/HMAC already validated — skip RBAC, proceed to subscription/feature checks
-  } else if (hasPermissionChecks(collapsedAuthorizationMethod)) {
-    if (!collapsedAuthorizationMethod.surfacePermissions) {
-      return [500, 'No permission surfacing function provided.'];
+  // Every other route enforces each RBAC declaration it makes: permissions
+  // AND roles when both are declared (roles used to be ignored whenever
+  // permissions were present).
+  if (access !== 'authenticated' && access !== 'internal') {
+    const permissionChecked = hasPermissionChecks(collapsedAuthorizationMethod);
+    const roleChecked = hasRoleChecks(collapsedAuthorizationMethod);
+
+    // Once a role or permission check is active, an explicit empty allow
+    // set grants nothing. Omit it for a deny-only rule. The Rust adapter
+    // preserves the same distinction in TypeScriptRbacPolicy.
+    if (permissionChecked) {
+      if (!collapsedAuthorizationMethod.surfacePermissions) {
+        return [500, 'No permission surfacing function provided.'];
+      }
+
+      const resourcePermissions =
+        await collapsedAuthorizationMethod.surfacePermissions(
+          sessionPayload,
+          resolvedRequest
+        );
+
+      if (
+        'allowedPermissions' in collapsedAuthorizationMethod &&
+        collapsedAuthorizationMethod.allowedPermissions
+      ) {
+        if (
+          resourcePermissions.intersection(
+            collapsedAuthorizationMethod.allowedPermissions
+          ).size === 0
+        ) {
+          return invalidAuthorizationTokenPermissions;
+        }
+      }
+
+      if (
+        'forbiddenPermissions' in collapsedAuthorizationMethod &&
+        collapsedAuthorizationMethod.forbiddenPermissions
+      ) {
+        if (
+          resourcePermissions.intersection(
+            collapsedAuthorizationMethod.forbiddenPermissions
+          ).size !== 0
+        ) {
+          return invalidAuthorizationTokenPermissions;
+        }
+      }
     }
 
-    const resourcePermissions =
-      await collapsedAuthorizationMethod.surfacePermissions(
+    if (roleChecked) {
+      if (!collapsedAuthorizationMethod.surfaceRoles) {
+        return [500, 'No role surfacing function provided.'];
+      }
+
+      const resourceRoles = await collapsedAuthorizationMethod.surfaceRoles(
         sessionPayload,
-        req as ResolvedForklaunchRequest<
-          SV,
-          P,
-          ReqBody,
-          ReqQuery,
-          ReqHeaders,
-          VersionedReqs,
-          SessionSchema,
-          BaseRequest
-        >
+        resolvedRequest
       );
 
-    if (
-      'allowedPermissions' in collapsedAuthorizationMethod &&
-      collapsedAuthorizationMethod.allowedPermissions
-    ) {
       if (
-        resourcePermissions.intersection(
-          collapsedAuthorizationMethod.allowedPermissions
-        ).size === 0
+        'allowedRoles' in collapsedAuthorizationMethod &&
+        collapsedAuthorizationMethod.allowedRoles
       ) {
-        return invalidAuthorizationTokenPermissions;
+        if (
+          resourceRoles.intersection(collapsedAuthorizationMethod.allowedRoles)
+            .size === 0
+        ) {
+          return invalidAuthorizationTokenRoles;
+        }
+      }
+
+      if (
+        'forbiddenRoles' in collapsedAuthorizationMethod &&
+        collapsedAuthorizationMethod.forbiddenRoles
+      ) {
+        if (
+          resourceRoles.intersection(
+            collapsedAuthorizationMethod.forbiddenRoles
+          ).size !== 0
+        ) {
+          return invalidAuthorizationTokenRoles;
+        }
       }
     }
 
+    // A protected route must have declared something to check. A scope-only
+    // route is valid (it was checked above).
     if (
-      'forbiddenPermissions' in collapsedAuthorizationMethod &&
-      collapsedAuthorizationMethod.forbiddenPermissions
+      access === 'protected' &&
+      !permissionChecked &&
+      !roleChecked &&
+      !scopeChecked
     ) {
-      if (
-        resourcePermissions.intersection(
-          collapsedAuthorizationMethod.forbiddenPermissions
-        ).size !== 0
-      ) {
-        return invalidAuthorizationTokenPermissions;
-      }
+      return invalidAuthorizationMethod;
     }
-  } else if (hasRoleChecks(collapsedAuthorizationMethod)) {
-    if (!collapsedAuthorizationMethod.surfaceRoles) {
-      return [500, 'No role surfacing function provided.'];
-    }
-
-    const resourceRoles = await collapsedAuthorizationMethod.surfaceRoles(
-      sessionPayload,
-      req as ResolvedForklaunchRequest<
-        SV,
-        P,
-        ReqBody,
-        ReqQuery,
-        ReqHeaders,
-        VersionedReqs,
-        SessionSchema,
-        BaseRequest
-      >
-    );
-
-    if (
-      'allowedRoles' in collapsedAuthorizationMethod &&
-      collapsedAuthorizationMethod.allowedRoles
-    ) {
-      if (
-        resourceRoles.intersection(collapsedAuthorizationMethod.allowedRoles)
-          .size === 0
-      ) {
-        return invalidAuthorizationTokenRoles;
-      }
-    }
-
-    if (
-      'forbiddenRoles' in collapsedAuthorizationMethod &&
-      collapsedAuthorizationMethod.forbiddenRoles
-    ) {
-      if (
-        resourceRoles.intersection(collapsedAuthorizationMethod.forbiddenRoles)
-          .size !== 0
-      ) {
-        return invalidAuthorizationTokenRoles;
-      }
-    }
-  } else if (access === 'protected') {
-    return invalidAuthorizationMethod;
   }
 
   if (hasSubscriptionChecks(collapsedAuthorizationMethod)) {
@@ -513,16 +542,7 @@ async function checkAuthorizationToken<
 
     const subscription = await collapsedAuthorizationMethod.surfaceSubscription(
       sessionPayload,
-      req as ResolvedForklaunchRequest<
-        SV,
-        P,
-        ReqBody,
-        ReqQuery,
-        ReqHeaders,
-        VersionedReqs,
-        SessionSchema,
-        BaseRequest
-      >
+      resolvedRequest
     );
 
     if (!subscription) {
@@ -538,16 +558,7 @@ async function checkAuthorizationToken<
     const availableFeatures =
       await collapsedAuthorizationMethod.surfaceFeatures(
         sessionPayload,
-        req as ResolvedForklaunchRequest<
-          SV,
-          P,
-          ReqBody,
-          ReqQuery,
-          ReqHeaders,
-          VersionedReqs,
-          SessionSchema,
-          BaseRequest
-        >
+        resolvedRequest
       );
 
     const requiredFeatures =
@@ -598,7 +609,8 @@ function hmacSignedPaths(req: {
   url?: string;
 }): string[] {
   const relative = req?.path ?? '';
-  const wire = (req?.originalUrl ?? req?.url ?? relative).split('?')[0] || relative;
+  const wire =
+    (req?.originalUrl ?? req?.url ?? relative).split('?')[0] || relative;
   const paths = [wire];
   if (relative !== wire && acceptMountRelativeHmacPaths()) paths.push(relative);
   return paths;

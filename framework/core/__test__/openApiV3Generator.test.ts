@@ -59,10 +59,16 @@ describe('openApiV3Generator tests', () => {
         '/api': {
           get: {
             operationId: undefined,
+            'x-forklaunch-access': 'public',
             tags: ['api'],
             summary: 'Test Contract: Test Contract Summary',
             parameters: [
-              { name: 'test', in: 'path', required: true, schema: { type: 'string' } },
+              {
+                name: 'test',
+                in: 'path',
+                required: true,
+                schema: { type: 'string' }
+              },
               { name: 'test', in: 'header', schema: { type: 'string' } },
               { name: 'test', in: 'query', schema: { type: 'string' } }
             ],
@@ -152,5 +158,68 @@ describe('openApiV3Generator tests', () => {
         })
       })
     });
+  });
+
+  test('marks access level and roles with x-forklaunch extensions', () => {
+    const route = (path: string, contractDetails: Record<string, unknown>) => ({
+      basePath: '/guard',
+      path,
+      method: 'get',
+      contractDetails: {
+        name: path,
+        summary: path,
+        responses: { 200: testSchema },
+        ...contractDetails
+      }
+    });
+    const jwt = { jwt: { signatureKey: 'k' } };
+    const spec = generateOpenApiSpecs(
+      mockSchemaValidator,
+      ['http://x'],
+      ['x'],
+      {
+        basePath: '/api',
+        routes: [
+          route('/public', { access: 'public' }),
+          route('/me', { access: 'authenticated', auth: jwt }),
+          route('/admin', {
+            access: 'protected',
+            auth: {
+              ...jwt,
+              allowedRoles: new Set(['owner', 'admin']),
+              allowedPermissions: new Set(['billing:write'])
+            }
+          }),
+          route('/svc', {
+            access: 'internal',
+            auth: { hmac: { secretKeys: { default: 'k' } } }
+          }),
+          // Undeclared access is derived from the auth, never public.
+          route('/legacy', {
+            auth: { ...jwt, forbiddenRoles: new Set(['x']) }
+          }),
+          route('/legacy-hmac', { auth: { hmac: { secretKeys: { a: 'k' } } } })
+        ],
+        routers: [],
+        _fetchMap: {},
+        sdk: {},
+        sdkPaths: {}
+      } as never
+    )[OPENAPI_DEFAULT_VERSION];
+
+    const op = (path: string) =>
+      (spec.paths as Record<string, Record<string, Record<string, unknown>>>)[
+        `/api${path}`
+      ].get;
+
+    expect(op('/public')['x-forklaunch-access']).toBe('public');
+    expect(op('/public')['x-forklaunch-roles']).toBeUndefined();
+    expect(op('/me')['x-forklaunch-access']).toBe('authenticated');
+    expect(op('/admin')['x-forklaunch-access']).toBe('protected');
+    expect(op('/admin')['x-forklaunch-roles']).toEqual(['admin', 'owner']);
+    expect(op('/admin')['x-forklaunch-permissions']).toEqual(['billing:write']);
+    expect(op('/svc')['x-forklaunch-access']).toBe('internal');
+    expect(op('/legacy')['x-forklaunch-access']).toBe('protected');
+    expect(op('/legacy-hmac')['x-forklaunch-access']).toBe('internal');
   });
 });

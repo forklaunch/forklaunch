@@ -42,7 +42,7 @@ pub(crate) fn scan_field_inventory(
     let mut entities = super::audit::scan_field_inventory(modules_path)?;
     entities.extend(super::rust_artifact::entity_reports(rust));
     Ok(FieldInventory {
-        generated_at: chrono::Utc::now().to_rfc3339(),
+        generated_at: crate::core::clock::report_now(),
         entities,
         storage: crate::core::static_analysis::storage_analyzer::scan_storage_usage(modules_path),
     })

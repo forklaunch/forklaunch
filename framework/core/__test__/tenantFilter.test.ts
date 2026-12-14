@@ -3,7 +3,10 @@ import {
   setupTenantFilter,
   getSuperAdminContext,
   createTenantFilterDef,
-  TENANT_FILTER_NAME
+  getTenantScopeOptOutReason,
+  MissingTenantContextError,
+  TENANT_FILTER_NAME,
+  withoutTenantScope
 } from '../src/persistence/tenantFilter';
 
 describe('createTenantFilterDef', () => {
@@ -135,6 +138,81 @@ describe('createTenantFilterDef', () => {
         );
         expect(result).toEqual({ organizationId: 'org-abc' });
       }
+    });
+
+    describe('with no tenant bound (fail closed)', () => {
+      const scoped = () =>
+        makeMockEm({ organizationId: { name: 'organizationId' } });
+      const cond = createTenantFilterDef().cond as (
+        ...args: unknown[]
+      ) => unknown;
+
+      it('throws for a tenant-scoped entity when tenantId is missing', () => {
+        for (const args of [{}, { tenantId: undefined }, undefined]) {
+          expect(() =>
+            cond(args, 'read', scoped(), undefined, 'TenantEntity')
+          ).toThrow(MissingTenantContextError);
+        }
+      });
+
+      it('throws for update and delete too', () => {
+        for (const type of ['update', 'delete'] as const) {
+          expect(() =>
+            cond({}, type, scoped(), undefined, 'TenantEntity')
+          ).toThrow(MissingTenantContextError);
+        }
+      });
+
+      it('throws for an entity scoped by the relation only', () => {
+        const em = makeMockEm({ organization: { name: 'organization' } });
+        expect(() => cond({}, 'read', em, undefined, 'Member')).toThrow(
+          /Tenant context required to query 'Member'/
+        );
+      });
+
+      it('leaves entities without a tenant column unaffected', () => {
+        const em = makeMockEm({ name: { name: 'name' } });
+        expect(cond({}, 'read', em, undefined, 'Plan')).toEqual({});
+      });
+
+      it('returns no condition inside withoutTenantScope', () => {
+        expect(
+          withoutTenantScope('test: startup', () =>
+            cond({}, 'read', scoped(), undefined, 'TenantEntity')
+          )
+        ).toEqual({});
+      });
+
+      it('keeps the opt-out across awaits inside fn, and drops it after', async () => {
+        const result = await withoutTenantScope('test: job', async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          await Promise.resolve();
+          return cond({}, 'read', scoped(), undefined, 'TenantEntity');
+        });
+        expect(result).toEqual({});
+        expect(getTenantScopeOptOutReason()).toBeUndefined();
+        expect(() =>
+          cond({}, 'read', scoped(), undefined, 'TenantEntity')
+        ).toThrow(MissingTenantContextError);
+      });
+
+      it('still applies a bound tenant inside the opt-out', () => {
+        expect(
+          withoutTenantScope('test: job', () =>
+            cond({ tenantId: 'org-1' }, 'read', scoped(), undefined, 'T')
+          )
+        ).toEqual({ organizationId: 'org-1' });
+      });
+
+      it('exposes the reason and requires one', () => {
+        expect(
+          withoutTenantScope('better-auth user lookup', () =>
+            getTenantScopeOptOutReason()
+          )
+        ).toBe('better-auth user lookup');
+        expect(() => withoutTenantScope('', () => 1)).toThrow(/reason/);
+        expect(() => withoutTenantScope('   ', () => 1)).toThrow(/reason/);
+      });
     });
   });
 });

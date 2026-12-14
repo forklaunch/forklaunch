@@ -23,7 +23,8 @@ export class BaseRoleService<
   SchemaValidator extends AnySchemaValidator,
   MapperEntities extends RoleEntities = RoleEntities,
   MapperDomains extends RoleDtos = RoleDtos
-> implements RoleService {
+> implements RoleService
+{
   private evaluatedTelemetryOptions: {
     logging?: boolean;
     metrics?: boolean;
@@ -114,7 +115,7 @@ export class BaseRoleService<
       this.mappers.RoleMapper.entity as typeof Role,
       id as FilterQuery<InferEntity<MapperEntities['RoleMapper']>>,
       {
-        populate: ['id', '*']
+        populate: ['permissions']
       }
     );
 
@@ -136,7 +137,7 @@ export class BaseRoleService<
             id: { $in: ids }
           },
           {
-            populate: ['id', '*']
+            populate: ['permissions']
           }
         )
       ).map((role) =>

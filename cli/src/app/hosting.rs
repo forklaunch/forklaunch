@@ -19,7 +19,7 @@ use std::io::Write;
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde::Deserialize;
-use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
+use termcolor::{Color, ColorChoice, StandardStream, WriteColor};
 
 use crate::{
     CliCommand,
@@ -50,6 +50,8 @@ struct PlacementResponse {
     /// the first deploy was accepted. Absent on older platforms.
     #[serde(rename = "dedicatedAcknowledgements", default)]
     dedicated_acknowledgements: Vec<DedicatedAcknowledgement>,
+    #[serde(rename = "appliesOnNextDeploy", default)]
+    applies_on_next_deploy: bool,
     message: String,
 }
 
@@ -129,6 +131,47 @@ fn render(stdout: &mut StandardStream, placement: &PlacementResponse) -> Result<
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeployedVersion {
+    environment_name: String,
+    region: String,
+    deployed_version: Option<String>,
+}
+
+fn hosting_target(
+    rows: &[DeployedVersion],
+    region: &str,
+    environment: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    let mut target = None;
+    for row in rows {
+        if row.region != region || environment.is_some_and(|env| env != row.environment_name) {
+            bail!("Platform returned deployment state outside the requested target");
+        }
+        let Some(version) = row.deployed_version.as_deref().filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let candidate = (row.environment_name.clone(), version.to_owned());
+        if target
+            .as_ref()
+            .is_some_and(|existing| existing != &candidate)
+        {
+            bail!(
+                "Multiple deployed environments or versions found. Select one --environment with a single deployed release before changing hosting."
+            );
+        }
+        target = Some(candidate);
+    }
+    Ok(target)
+}
+
+// A placement may have been accepted without a move, or the platform may
+// already be running a migration. Only a pending cluster move needs a deploy.
+fn needs_placement_deploy(placement: &PlacementResponse, cluster_requested: bool) -> bool {
+    cluster_requested && placement.applies_on_next_deploy && placement.migration_id.is_none()
+}
+
 impl CliCommand for HostingCommand {
     fn command(&self) -> Command {
         command(
@@ -175,7 +218,7 @@ impl CliCommand for HostingCommand {
             Arg::new("environment")
                 .long("environment")
                 .short('e')
-                .help("Environment for --acknowledge-dedicated"),
+                .help("Deployment environment for a cluster move or dedicated acknowledgement"),
         )
         .arg(
             Arg::new("confirm_downtime")
@@ -247,6 +290,36 @@ impl CliCommand for HostingCommand {
             );
         };
 
+        let mut target = None;
+        if cluster_type.is_some() && matches.get_flag("confirm_downtime") {
+            let environment = matches.get_one::<String>("environment").map(String::as_str);
+            let mut url = url::Url::parse(&format!(
+                "{api_url}/applications/{application_id}/deployed-versions"
+            ))?;
+            url.query_pairs_mut().append_pair("region", &region);
+            if let Some(env) = environment {
+                url.query_pairs_mut().append_pair("environment", env);
+            }
+            #[derive(Deserialize)]
+            struct Versions {
+                versions: Vec<DeployedVersion>,
+            }
+            let versions: Versions = http_client::get(url.as_str())?.error_for_status()?.json()?;
+            target = hosting_target(&versions.versions, &region, environment)?;
+            if target.is_none() {
+                let placement: PlacementResponse = http_client::get(&format!(
+                    "{api_url}/applications/{application_id}/placement"
+                ))?
+                .error_for_status()?
+                .json()?;
+                if !placement.change_is_free {
+                    bail!(
+                        "No deployed release in the selected environment and region. Select a deployed target before changing hosting."
+                    );
+                }
+            }
+        }
+
         let mut body = serde_json::json!({ "region": region });
         if let Some(cluster_type) = &cluster_type {
             body["clusterType"] = serde_json::json!(cluster_type);
@@ -294,6 +367,31 @@ impl CliCommand for HostingCommand {
             log_ok!(stdout, "{}", placement.message);
         }
 
+        if needs_placement_deploy(&placement, cluster_type.is_some()) {
+            let (environment, version) = target.context(
+                "Placement recorded. Run deploy create for the current release to apply it.",
+            )?;
+            let create = crate::deploy::create::CreateCommand::new();
+            let mut args = vec![
+                "create",
+                "--environment",
+                &environment,
+                "--region",
+                &region,
+                "--release",
+                &version,
+                "--full",
+                "--no-wait",
+            ];
+            if let Some(path) = matches.get_one::<String>("base_path") {
+                args.extend(["--path", path]);
+            }
+            let deploy = create
+                .command()
+                .version(env!("CARGO_PKG_VERSION"))
+                .try_get_matches_from(args)?;
+            create.handler(&deploy).with_context(|| format!("Placement recorded. Check deploy info before retrying forklaunch deploy create --environment {environment} --region {region} --release {version} --full"))?;
+        }
         Ok(())
     }
 }
@@ -308,6 +406,37 @@ mod tests {
     /// subcommand can be exercised on its own.
     fn hosting_cmd() -> Command {
         HostingCommand::new().command().version("0.0.0-test")
+    }
+
+    #[test]
+    fn only_a_pending_cluster_move_starts_a_deploy() {
+        let mut response: PlacementResponse = serde_json::from_value(serde_json::json!({
+            "changeIsFree": false, "appliesOnNextDeploy": true, "message": "pending"
+        }))
+        .unwrap();
+        assert!(needs_placement_deploy(&response, true));
+        assert!(!needs_placement_deploy(&response, false));
+        response.migration_id = Some("active".to_string());
+        assert!(!needs_placement_deploy(&response, true));
+        response.migration_id = None;
+        response.applies_on_next_deploy = false;
+        assert!(!needs_placement_deploy(&response, true));
+    }
+
+    #[test]
+    fn redeploy_requires_one_target_and_version() {
+        let row = |env: &str, v: &str| DeployedVersion {
+            environment_name: env.into(),
+            region: "us-east-2".into(),
+            deployed_version: Some(v.into()),
+        };
+        assert_eq!(
+            hosting_target(&[row("demo", "1"), row("demo", "1")], "us-east-2", None).unwrap(),
+            Some(("demo".into(), "1".into()))
+        );
+        assert!(hosting_target(&[row("demo", "1"), row("prod", "1")], "us-east-2", None).is_err());
+        assert!(hosting_target(&[row("demo", "1"), row("demo", "2")], "us-east-2", None).is_err());
+        assert!(hosting_target(&[row("demo", "1")], "us-east-2", Some("prod")).is_err());
     }
 
     #[test]

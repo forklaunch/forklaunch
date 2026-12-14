@@ -161,11 +161,17 @@ export class PinoLogger {
       meta.trace_id = activeSpanContext.traceId;
       meta.span_id = activeSpanContext.spanId;
       meta.trace_flags = activeSpanContext.traceFlags;
-      meta = {
-        // @ts-expect-error accessing private property
-        ...activeSpan.attributes,
-        ...meta
+      // Request URLs can contain private query values. Filter a copy so log
+      // enrichment preserves route templates without changing the live span.
+      const { attributes } = activeSpan as typeof activeSpan & {
+        attributes?: Attributes;
       };
+      const inherited = { ...attributes };
+      delete inherited['url.query'];
+      delete inherited['url.full'];
+      delete inherited['http.url'];
+      delete inherited['http.target'];
+      meta = { ...inherited, ...meta };
     }
 
     meta = {

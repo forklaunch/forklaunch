@@ -125,7 +125,7 @@ export const listContentLicenses = handlers.get(
     responses: { 200: array(LicenseSchema) }
   },
   async (req, res) => {
-    res.status(200).json(await governanceServiceFactory().listLicenses(req.query.organizationId));
+    res.status(200).json(await governanceServiceFactory({ context: { tenantId: req.query.organizationId } }).listLicenses(req.query.organizationId));
   }
 );
 
@@ -176,7 +176,7 @@ export const revokeContentLicense = handlers.post(
     try {
       res
         .status(200)
-        .json(await governanceServiceFactory().revokeLicense(req.body.organizationId, req.params.id));
+        .json(await governanceServiceFactory({ context: { tenantId: req.body.organizationId } }).revokeLicense(req.body.organizationId, req.params.id));
     } catch (error) {
       const mapped = governanceStatus(error);
       if (!mapped) throw error;

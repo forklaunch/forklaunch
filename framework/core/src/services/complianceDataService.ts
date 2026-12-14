@@ -15,6 +15,10 @@ export interface ComplianceOrm {
 import { MetricsDefinition } from '../http/types/openTelemetryCollector.types';
 import { withEncryptionContext } from '../persistence/encryptedType';
 import {
+  bindTenantFilter,
+  withoutTenantScope
+} from '../persistence/tenantFilter';
+import {
   getEntityComplianceFields,
   getEntityUserIdField
 } from '../persistence/complianceTypes';
@@ -150,7 +154,15 @@ export class ComplianceDataService {
     fn: (tenantId?: string) => Promise<T>
   ): Promise<T[]> {
     const tenantIds = scope?.tenantIds ?? [];
-    if (tenantIds.length === 0) return [await fn(undefined)];
+    if (tenantIds.length === 0) {
+      // No tenant named: the subject's rows are looked up in every tenant.
+      return [
+        await withoutTenantScope(
+          'compliance erase/export with no tenant named reaches every tenant',
+          () => fn(undefined)
+        )
+      ];
+    }
     const results: T[] = [];
     for (const tenantId of tenantIds) {
       results.push(await withEncryptionContext(tenantId, () => fn(tenantId)));
@@ -196,6 +208,8 @@ export class ComplianceDataService {
     failures: ComplianceEntityFailure[]
   ): Promise<number> {
     const em = this.orm.em.fork();
+    // Each pass reads only its own tenant's rows.
+    bindTenantFilter(em, tenantId);
     let recordsDeleted = 0;
 
     const allMetadata = [...this.orm.getMetadata().getAll().values()];
@@ -282,6 +296,8 @@ export class ComplianceDataService {
     failures: ComplianceEntityFailure[]
   ): Promise<void> {
     const em = this.orm.em.fork();
+    // Each pass reads only its own tenant's rows.
+    bindTenantFilter(em, tenantId);
 
     const allMetadata = [...this.orm.getMetadata().getAll().values()];
 

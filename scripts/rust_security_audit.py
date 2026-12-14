@@ -14,7 +14,16 @@ EXCEPTIONS = ROOT / "cli/tests/fixtures/rust_security_advisories.json"
 
 
 def finding(scope, kind, value):
-    return dict(zip(FIELDS, (scope, kind, value["advisory"]["id"],
+    # Withdrawn versions have package metadata but no RustSec advisory.
+    # Keep them visible in the report and outside the advisory exception list.
+    advisory = value["advisory"]
+    if kind == "yanked" and advisory is None:
+        identifier = None
+    elif isinstance(advisory, dict) and isinstance(advisory.get("id"), str) and advisory["id"]:
+        identifier = advisory["id"]
+    else:
+        raise ValueError(f"Missing advisory identifier for {scope} {kind}")
+    return dict(zip(FIELDS, (scope, kind, identifier,
                             value["package"]["name"], value["package"]["version"])))
 
 
@@ -52,7 +61,7 @@ def main():
         if result.returncode == 1:
             assert entries, "scanner failed without reportable findings"
         for entry in entries:
-            if tuple(entry[field] for field in FIELDS) not in allowed_keys:
+            if entry["kind"] == "yanked" or tuple(entry[field] for field in FIELDS) not in allowed_keys:
                 unexpected.append(entry)
         reports[scope] = {"database": report["database"], "lockfile": report["lockfile"], "findings": entries}
         print(f"{scope}: {len(entries)} advisory findings", file=sys.stderr)

@@ -42,7 +42,7 @@ futures-util = { version = "0.3", features = ["sink"], optional = true }
 forklaunch-common = { version = "0.5.2", path = "../common" }
 forklaunch-core = { version = "0.5.2", path = "../core", features = ["openapi", "auth", "http"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 tracing = "0.1"
 opentelemetry = "0.33"
 

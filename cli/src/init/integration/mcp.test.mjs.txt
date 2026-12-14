@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createServer, serviceName } from './dist/index.js';
+
+test('the server exposes only explicitly approved tools', async () => {
+  assert.equal(serviceName, '{{service}}');
+  const server = createServer();
+  const client = new Client({ name: 'local-test', version: '0.1.0' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(left);
+    await client.connect(right);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name), []);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

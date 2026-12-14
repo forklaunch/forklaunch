@@ -180,7 +180,9 @@ export async function clearTestDatabase(options?: {
 
       for (const entity of remaining) {
         try {
-          await em.nativeDelete(entity, {});
+          // Clearing every row is cross-tenant by design: skip ORM filters,
+          // or the fail-closed tenant filter (@forklaunch/core) throws.
+          await em.nativeDelete(entity, {}, { filters: false });
           progressed = true;
         } catch (error) {
           const message = (error as Error).message ?? '';

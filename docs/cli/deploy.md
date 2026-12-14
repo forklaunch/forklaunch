@@ -14,6 +14,16 @@ The `deploy` command takes a release and deploys it to a specific environment an
 forklaunch deploy <subcommand> [options]
 ```
 
+## Changing cluster placement
+
+To move a deployed application, select its environment and region and acknowledge the cutover.
+
+```bash
+forklaunch app hosting --cluster-type org-shared --environment staging --region us-east-1 --confirm-downtime
+```
+
+When the platform records a pending move, the CLI requests a full deployment of the version running in that environment and region. It prints the deployment ID once accepted. A placement selection before the first deployment is saved for the initial launch.
+
 ## Subcommands
 
 ### create

@@ -203,7 +203,8 @@ impl TypeScriptSessionResolver for SessionResolver<'_> {
         Ok((!self.missing_permissions).then(|| self.principal.permissions.clone()))
     }
     async fn roles(&self, _: &Value) -> Result<Option<Vec<String>>, ErrorResponse> {
-        panic!("permission rules take precedence over role callbacks")
+        tokio::task::yield_now().await;
+        Ok(Some(self.principal.roles.clone()))
     }
     async fn subscription(&self, _: &Value) -> Result<Option<bool>, ErrorResponse> {
         tokio::task::yield_now().await;

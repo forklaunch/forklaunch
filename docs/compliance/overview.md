@@ -50,6 +50,14 @@ ForkLaunch provides several security controls that map to compliance requirement
 - **Container security**: ECS Fargate with no SSH access to containers
 - **Network segmentation**: load balancers in public subnets, services in private subnets
 
+## Audit readiness
+
+Sign in with `forklaunch login` and set `platform_application_id` in your manifest. Run `forklaunch compliance audit --environment staging --risk-score` to upload a report and see audit readiness, the risk level and findings. Replace `staging` with your environment name. The platform requires `--environment` to score an audit. The GDPR assessment (`--dpia`) uses the same scale. Offline audits show local checks only.
+
+**Higher readiness is better.** Readiness equals 100 minus the platform risk score rounded to the nearest whole number. For example, a risk score of 37 gives 63/100 readiness and a High risk level. The score reflects the checks performed and does not certify compliance.
+
+The platform response in `--json` and `--output` keeps the original `riskScore` and `riskLevel` fields. Lower risk scores are better.
+
 ## Tenant Isolation Check
 
 `forklaunch compliance audit-tenancy` reads your TypeScript and Rust code and reports places that could read or write another organization's rows. For example: a query with no tenant bound, the tenant filter switched off, raw SQL without a tenant condition, or a new row with a blank tenant. It runs offline and needs no login.

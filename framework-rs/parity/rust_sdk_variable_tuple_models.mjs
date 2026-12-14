@@ -57,7 +57,7 @@ for(const item of generated)assert.ok(item.sequences>0);
 const work=mkdtempSync(path.join(tmpdir(),'fl-variable-tuple-models-'));
 try{
  mkdirSync(path.join(work,'src'));
- writeFileSync(path.join(work,'Cargo.toml'),'[package]\nname="fl-variable-tuple-conformance"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\nserde={version="1",features=["derive"]}\nserde_json="=1.0.151"\n');
+ writeFileSync(path.join(work,'Cargo.toml'),'[package]\nname="fl-variable-tuple-conformance"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\nserde={version="1",features=["derive"]}\nserde_json="=1.0.157"\n');
  let count=0;
  const source=generated.map((item,index)=>{
   const checks=fixtures[index].cases.map(({value,valid})=>{count++;return `{let wire=${JSON.stringify(JSON.stringify(value))};let decoded=serde_json::from_str::<${item.root}>(wire);assert_eq!(decoded.is_ok(),${valid},"case ${index}: {wire}");${valid?'assert_eq!(serde_json::to_value(decoded.unwrap()).unwrap(),serde_json::from_str::<serde_json::Value>(wire).unwrap());':''}}`;}).join('\n');
