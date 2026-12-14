@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{ArgMatches, Command};
 use compute::ComputeCommand;
 use controller::ControllerCommand;
+use controls::ControlsCommand;
 use create::CreateCommand;
 use domain::DomainCommand;
 use hosting::HostingCommand;
@@ -17,6 +18,7 @@ use crate::{CliCommand, core::command::command};
 
 mod compute;
 mod controller;
+mod controls;
 mod create;
 mod domain;
 mod hosting;
@@ -30,6 +32,7 @@ mod website;
 
 #[derive(Debug)]
 pub(crate) struct AppCommand {
+    controls: ControlsCommand,
     create: CreateCommand,
     compute: ComputeCommand,
     services: ServicesCommand,
@@ -47,6 +50,7 @@ pub(crate) struct AppCommand {
 impl AppCommand {
     pub(crate) fn new() -> Self {
         Self {
+            controls: ControlsCommand,
             create: CreateCommand::new(),
             compute: ComputeCommand::new(),
             services: ServicesCommand::new(),
@@ -67,6 +71,7 @@ impl CliCommand for AppCommand {
     fn command(&self) -> Command {
         command("app", "Manage platform applications")
             .subcommand_required(true)
+            .subcommand(self.controls.command())
             .subcommand(self.create.command())
             .subcommand(self.compute.command())
             .subcommand(self.services.command())
@@ -83,6 +88,7 @@ impl CliCommand for AppCommand {
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
         match matches.subcommand() {
+            Some(("controls", matches)) => self.controls.handler(matches),
             Some(("create", matches)) => self.create.handler(matches),
             Some(("compute", matches)) => self.compute.handler(matches),
             Some(("services", matches)) => self.services.handler(matches),
