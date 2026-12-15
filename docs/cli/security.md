@@ -91,6 +91,24 @@ fl security report --card ./card.json --app example-api --out ./coverage --pdf
 
 The label must start with an ASCII letter or digit and contain at most 64 letters, digits, dots, hyphens or underscores. The coverage review keeps the original score and records gaps in the saved evidence. Even a successfully generated review returns 3 because archived scores cannot establish current deployment conditions. Omit `--pdf` for HTML and JSON only.
 
+## Inspect individual checks on a saved run
+
+The CLI reads the signed-in application's saved results. A command that only inspects a report exits successfully when it can read and validate it, even if some checks failed. Add `--gate` and the expected commit to make the result block CI. These commands never start a new assessment.
+
+```sh
+fl app readiness checks --run "$RUN_ID"
+fl app readiness checks --card "$CARD_ID" --json
+fl app readiness checks --run "$RUN_ID" --gate --commit "$GITHUB_SHA" --json
+```
+
+Use a full 40-character commit from the revision you want to release. An older report cannot clear a gate for a new commit. To require specific evidence, repeat `--require-check ID` using IDs from the check list. A required ID needs a passing result even if it was excluded from the original scope. The platform can detect missing results referenced by the saved checklist. It cannot infer an expected test that was never listed.
+
+Select one record. `--run` also checks run completion. `--card` evaluates the saved artifact in its own right. A template publisher can use `--template-run` to inspect a template separately. Template results cannot clear the application's gate. Use `--path` for another application root.
+
+The check gate covers recorded deterministic results. An applicable failure blocks it. Missing, duplicate, inconsistent, unfinished or unresolved evidence prevents a pass. Excluded checks never count as passes. A partial check can pass while the broader requirement remains unverified, and partial passes alone never clear the gate: at least one passing check must fully cover its requirement. Neither the overall score nor a count of formal proofs can substitute for a check.
+
+The JSON output contains `checkGate` (the dashboard export) and `gate` (the CI decision, or `null` for inspection). Read the exit code even when saving the output. If the platform cannot return a valid record the command exits unsuccessfully and may produce no JSON. Keep files and CI logs private because they can contain project paths and saved evidence.
+
 ## Check and export an existing report
 
 ```sh

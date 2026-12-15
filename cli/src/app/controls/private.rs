@@ -16,26 +16,41 @@ use uuid::Uuid;
 use super::test_filename;
 use crate::{
     constants::get_platform_management_api_url,
-    core::{command::command, validate::require_auth},
+    core::{
+        command::command,
+        exit_code::{EXIT_STILL_RUNNING, ExitWith},
+        validate::require_auth,
+    },
 };
 
+/// How long `--wait` keeps reading the run before it gives up with exit 3.
+const WAIT_LIMIT: Duration = Duration::from_secs(20 * 60);
+const WAIT_INTERVAL: Duration = Duration::from_secs(15);
+
 pub(super) fn command_for(name: &'static str, about: &'static str) -> Command {
-    command(name, about).arg(
-        Arg::new("card")
-            .long("card")
-            .required(true)
-            .help("Saved report ID from 'app readiness reports'")
-            .value_parser(|s: &str| {
-                if (1..=128).contains(&s.len())
-                    && s.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-                {
-                    Ok(s.to_owned())
-                } else {
-                    Err("Expected a saved report ID")
-                }
-            }),
-    )
+    command(name, about)
+        .arg(
+            Arg::new("wait")
+                .long("wait")
+                .action(clap::ArgAction::SetTrue)
+                .help("Keep reading the run until it finishes (up to 20 minutes)"),
+        )
+        .arg(
+            Arg::new("card")
+                .long("card")
+                .required(true)
+                .help("Saved report ID from 'app readiness reports'")
+                .value_parser(|s: &str| {
+                    if (1..=128).contains(&s.len())
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    {
+                        Ok(s.to_owned())
+                    } else {
+                        Err("Expected a saved report ID")
+                    }
+                }),
+        )
 }
 
 pub(super) fn handle(app: Uuid, args: &ArgMatches, start: bool) -> Result<()> {
@@ -59,13 +74,23 @@ pub(super) fn handle(app: Uuid, args: &ArgMatches, start: bool) -> Result<()> {
     let commit = report.report_card.commit_for(app, card)?;
     let endpoint = format!("{url}/sandbox");
     let request = if start {
-        client.post(endpoint).json(&serde_json::json!({}))
+        client.post(&endpoint).json(&serde_json::json!({}))
     } else {
-        client.get(endpoint)
+        client.get(&endpoint)
     };
-    let run: Snapshot = read(request.bearer_auth(&token), 64 * 1024)
+    let mut run: Snapshot = read(request.bearer_auth(&token), 64 * 1024)
         .context("Could not confirm private tests. Check 'app controls status' before requesting another run.")?;
     run.validate(app, card, &commit)?;
+    if args.get_flag("wait") {
+        let started = std::time::Instant::now();
+        while run.pending() && started.elapsed() < WAIT_LIMIT {
+            std::thread::sleep(WAIT_INTERVAL);
+            // Only reads while waiting: a start is never repeated.
+            run = read(client.get(&endpoint).bearer_auth(&token), 64 * 1024)
+                .context("Could not read the private test run while waiting")?;
+            run.validate(app, card, &commit)?;
+        }
+    }
     writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&run)?)?;
     run.check_outcome()
 }
@@ -145,10 +170,25 @@ struct Control {
 }
 
 impl Snapshot {
+    fn pending(&self) -> bool {
+        matches!(self.state.as_str(), "preparing" | "queued" | "running")
+    }
+
+    /// Exit 0 only for a finished run whose every control passed. A run that is
+    /// still going exits 3 so CI never reads "not finished" as success.
     fn check_outcome(&self) -> Result<()> {
         match self.state.as_str() {
-            "preparing" | "queued" | "running" => Ok(()),
+            state @ ("preparing" | "queued" | "running") => Err(ExitWith::new(
+                EXIT_STILL_RUNNING,
+                format!(
+                    "Private tests are still {state}. Read 'app controls status' again, or add --wait."
+                ),
+            )),
             "passed" => {
+                ensure!(
+                    self.controls.as_ref().is_some_and(|c| !c.is_empty()),
+                    "The run finished without any control results. No control was verified."
+                );
                 ensure!(
                     self.controls.iter().flatten().all(|c| c.status == "passed"),
                     "The selected tests passed, but some controls remain unverified. Check their test paths on the saved commit."
@@ -326,6 +366,27 @@ mod tests {
         assert!(validated(row.clone()).is_err());
         row["runId"] = Value::Null;
         assert!(validated(row).is_ok());
+    }
+
+    #[test]
+    fn unfinished_or_empty_runs_never_exit_successfully() {
+        for state in ["preparing", "queued", "running"] {
+            let mut row = snapshot();
+            row["state"] = json!(state);
+            let run: Snapshot = serde_json::from_value(row).unwrap();
+            assert!(run.pending());
+            let error = run.check_outcome().unwrap_err();
+            assert_eq!(
+                crate::core::exit_code::exit_code_for(&error),
+                EXIT_STILL_RUNNING
+            );
+        }
+        let mut row = snapshot();
+        row.as_object_mut().unwrap().remove("controls");
+        let run: Snapshot = serde_json::from_value(row).unwrap();
+        assert!(!run.pending());
+        let error = run.check_outcome().unwrap_err();
+        assert_eq!(crate::core::exit_code::exit_code_for(&error), 1);
     }
 
     #[test]
