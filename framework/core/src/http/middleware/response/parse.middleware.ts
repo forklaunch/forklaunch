@@ -171,10 +171,17 @@ export function parse<
       ? defaultErrorResponse()
       : schemaValidator.parse(declaredResponse, res.bodyData);
 
-  const parsedHeaders = schemaValidator.parse(
-    headers ?? schemaValidator.unknown,
-    res.getHeaders()
-  );
+  // Declared response headers describe the route's successful reply (a stream's
+  // Content-Type, say). A refusal or error reply is sent before the handler runs
+  // or instead of its result, so it never carries them; checking it against
+  // them turned every 401 on a streaming route into a 500.
+  const parsedHeaders =
+    statusCode >= 400
+      ? { ok: true as const }
+      : schemaValidator.parse(
+          headers ?? schemaValidator.unknown,
+          res.getHeaders()
+        );
   const parseErrors: string[] = missingResponseSchema
     ? [`Response: Undocumented response status ${statusCode}`]
     : [];
