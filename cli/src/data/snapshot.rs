@@ -162,7 +162,7 @@ fn read_response(response: reqwest::blocking::Response) -> Result<Value> {
             .unwrap_or(text);
         match status.as_u16() {
             401 => bail!("Not signed in, or the session expired. Run `forklaunch login`."),
-            403 => bail!("Taking snapshots needs an organization admin role: {message}"),
+            403 => bail!("This action needs an organization admin role: {message}"),
             404 => bail!("Not found: {message}"),
             429 => bail!("{message}"),
             _ => bail!("Request failed ({status}): {message}"),
@@ -232,12 +232,14 @@ impl CliCommand for SnapshotCommand {
         .subcommand(self.create.command())
         .subcommand(self.list.command())
         .subcommand(self.info.command())
+        .subcommand(RestoreCommand.command())
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
         match matches.subcommand() {
             Some(("create", m)) => self.create.handler(m),
             Some(("list", m)) => self.list.handler(m),
+            Some(("restore", m)) => RestoreCommand.handler(m),
             Some(("info", m)) => self.info.handler(m),
             _ => unreachable!(),
         }
@@ -476,5 +478,159 @@ mod tests {
         let snapshot: Snapshot = serde_json::from_value(value).unwrap();
         assert_eq!(status_label(&snapshot.status), "taking snapshot");
         assert_eq!(snapshot.size_bytes, None);
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct RestoreCommand;
+
+impl CliCommand for RestoreCommand {
+    fn command(&self) -> Command {
+        app_args(
+            command("restore", "Restore a dedicated Postgres instance into a private copy")
+        .long_about("Restore the ENTIRE dedicated RDS instance, including every service database on it. The current database and application connections stay unchanged. A second organization admin must approve within 30 minutes. AWS bills for the copy until removed. Contact support for cutover or cleanup.")
+        .arg(resource_arg())
+        .arg(
+                Arg::new("window").long("window").action(ArgAction::SetTrue).help("Show the available UTC backup window"))
+        .arg(
+                Arg::new("time").long("time").value_name("UTC").help("Request point-in-time recovery, e.g. 2026-12-12T10:00:00Z"))
+        .arg(
+                Arg::new("snapshot").long("snapshot").visible_alias("snapshot-id").value_name("ID").help("Request restore of an available RDS snapshot"))
+        .arg(
+                Arg::new("inspect").long("inspect").value_name("REQUEST_ID").help("Review the instance and recovery point before approving"))
+        .arg(
+                Arg::new("approve").long("approve").value_name("REQUEST_ID").requires("confirm").help("Approve a different admin's request and provision a billed copy"))
+        .arg(
+                Arg::new("confirm").long("confirm-instance-copy").requires("approve").conflicts_with_all(["window","time","snapshot","inspect","status"]).action(ArgAction::SetTrue).help("Confirm the cost and full-instance scope"))
+        .arg(
+                Arg::new("status").long("status").value_name("REQUEST_ID").help("Check the copy and show its private endpoint when available"))
+        .group(
+                clap::ArgGroup::new("operation").args(["window","time","snapshot","inspect","approve","status"]).required(true)))
+    }
+    fn handler(&self, m: &ArgMatches) -> Result<()> {
+        let app = application_id_from(m)?;
+        let resource = m
+            .get_one::<String>("resource")
+            .context("missing --resource")?;
+        let url = format!(
+            "{}/applications/{}/resources/{}/restore",
+            get_platform_management_api_url(),
+            urlencoding::encode(&app),
+            urlencoding::encode(resource)
+        );
+        let body = restore_body(m)?;
+        let response = post(&url, body)
+            .context("Cannot reach restore service. Check status before retrying an approval.")?;
+        let result = read_response(response)?;
+        if m.get_flag("json") {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+        for key in [
+            "status",
+            "environment",
+            "region",
+            "source",
+            "target",
+            "earliest",
+            "latest",
+            "snapshotId",
+            "time",
+            "requestId",
+            "approveBy",
+            "endpoint",
+        ] {
+            if let Some(value) = result[key].as_str() {
+                println!("{key:12} {value}");
+            }
+        }
+        if let Some(id) = result["requestId"].as_str() {
+            let base =
+                format!("forklaunch data db restore --application-id {app} --resource {resource}");
+            match result["status"].as_str() {
+                Some("approval-required" | "request") => {
+                    println!(
+                        "A second organization admin must review and approve the full instance copy. AWS charges apply until cleanup."
+                    );
+                    println!("  {base} --inspect {id}");
+                    println!("  {base} --approve {id} --confirm-instance-copy");
+                }
+                Some("available") => println!(
+                    "Private copy ready. Application connections are unchanged. Contact support for cutover or cleanup."
+                ),
+                _ => println!("Check again with {base} --status {id}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn restore_body(m: &ArgMatches) -> Result<Value> {
+    if m.get_flag("window") {
+        return Ok(json!({"action":"window"}));
+    }
+    if let Some(time) = m.get_one::<String>("time") {
+        return Ok(json!({"action":"request","time":time}));
+    }
+    if let Some(id) = m.get_one::<String>("snapshot") {
+        return Ok(json!({"action":"request","snapshotId":id}));
+    }
+    for action in ["inspect", "approve", "status"] {
+        if let Some(id) = m.get_one::<String>(action) {
+            return Ok(json!({"action":action,"requestId":id}));
+        }
+    }
+    bail!("Choose one restore operation")
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    fn parse(args: &[&str]) -> Result<Value> {
+        let m = RestoreCommand.command().version("1").try_get_matches_from(
+            ["restore", "--resource", "db"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )?;
+        restore_body(&m)
+    }
+    #[test]
+    fn approval_requires_explicit_confirmation_and_cannot_change_source() {
+        assert!(parse(&["--approve", "id"]).is_err());
+        assert!(
+            parse(&[
+                "--approve",
+                "id",
+                "--confirm-instance-copy",
+                "--time",
+                "other"
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--window", "--confirm-instance-copy"]).is_err());
+        assert_eq!(
+            parse(&["--approve", "id", "--confirm-instance-copy"]).unwrap(),
+            json!({"action":"approve","requestId":"id"})
+        );
+    }
+    #[test]
+    fn distinguishes_time_snapshot_and_read_only_operations() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--snapshot", "s", "--time", "t"]).is_err());
+        assert_eq!(
+            parse(&["--time", "t"]).unwrap(),
+            json!({"action":"request","time":"t"})
+        );
+        assert_eq!(
+            parse(&["--snapshot", "s"]).unwrap(),
+            json!({"action":"request","snapshotId":"s"})
+        );
+        assert_eq!(parse(&["--window"]).unwrap(), json!({"action":"window"}));
+        for action in ["inspect", "status"] {
+            assert_eq!(
+                parse(&[&format!("--{action}"), "r"]).unwrap(),
+                json!({"action":action,"requestId":"r"})
+            );
+        }
     }
 }
