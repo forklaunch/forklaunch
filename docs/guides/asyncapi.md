@@ -18,7 +18,7 @@ Define your WebSocket event schemas using the `EventSchema` type:
 
 ```typescript
 // ws/event-schemas.ts
-import { EventSchema } from '@forklaunch/framework/ws';
+import { EventSchema } from '@forklaunch/core/ws';
 import { schemaValidator } from '@/validators';
 import { object, string, number, boolean } from '@forklaunch/blueprint-core';
 
@@ -85,7 +85,7 @@ export const chatEventSchemas: EventSchema<typeof schemaValidator> = {
 
 ```typescript
 // ws/asyncapi-gen.ts
-import { generateAsyncApi } from '@forklaunch/framework/ws';
+import { generateAsyncApi } from '@forklaunch/core/ws';
 import { chatEventSchemas } from './event-schemas';
 import fs from 'fs';
 
@@ -335,8 +335,8 @@ Complete WebSocket API with AsyncAPI generation:
 
 ```typescript
 // ws/game-events.ts
-import { EventSchema } from '@forklaunch/framework/ws';
-import { generateAsyncApi } from '@forklaunch/framework/ws';
+import { EventSchema } from '@forklaunch/core/ws';
+import { generateAsyncApi } from '@forklaunch/core/ws';
 import { schemaValidator } from '@/validators';
 import { object, string, number, boolean, array } from '@forklaunch/blueprint-core';
 

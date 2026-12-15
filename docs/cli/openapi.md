@@ -6,7 +6,7 @@ description: Export OpenAPI specifications for your services.
 
 ## Overview
 
-The `openapi` command exports OpenAPI 3.0 specifications from your ForkLaunch services, enabling API documentation, client SDK generation, and integration with API tools.
+The `openapi` command exports OpenAPI 3.1 specifications from your ForkLaunch services, enabling API documentation, client SDK generation, and integration with API tools.
 
 ## Usage
 
@@ -36,9 +36,9 @@ forklaunch openapi export [options]
 $ forklaunch openapi export
 
 [INFO] Exporting OpenAPI specifications...
-[OK] Exported users → .forklaunch/openapi/users.json
-[OK] Exported payments → .forklaunch/openapi/payments.json
-[OK] Exported notifications → .forklaunch/openapi/notifications.json
+[OK] Exported users → .forklaunch/openapi/users/openapi.json
+[OK] Exported payments → .forklaunch/openapi/payments/openapi.json
+[OK] Exported notifications → .forklaunch/openapi/notifications/openapi.json
 [OK] Exported 3 services successfully
 ```
 
@@ -48,13 +48,13 @@ $ forklaunch openapi export
 $ forklaunch openapi export --output ./docs/api
 
 [INFO] Exporting OpenAPI specifications...
-[OK] Exported users → docs/api/users.json
-[OK] Exported payments → docs/api/payments.json
+[OK] Exported users → docs/api/users/openapi.json
+[OK] Exported payments → docs/api/payments/openapi.json
 ```
 
 ## OpenAPI Specification Structure
 
-ForkLaunch automatically generates complete OpenAPI 3.0 specifications from your service code.
+ForkLaunch automatically generates complete OpenAPI 3.1 specifications from your service code.
 
 ### Example Service Code
 
@@ -175,10 +175,10 @@ Use exported specs with documentation tools:
 forklaunch openapi export
 
 # Generate docs with Redoc
-npx redoc-cli bundle .forklaunch/openapi/payments.json
+npx redoc-cli bundle .forklaunch/openapi/payments/openapi.json
 
 # Or use Swagger UI
-npx swagger-ui-watcher .forklaunch/openapi/payments.json
+npx swagger-ui-watcher .forklaunch/openapi/payments/openapi.json
 ```
 
 ### Generate Client SDKs
@@ -191,7 +191,7 @@ forklaunch openapi export
 
 # Generate TypeScript client
 npx openapi-generator-cli generate \
-  -i .forklaunch/openapi/payments.json \
+  -i .forklaunch/openapi/payments/openapi.json \
   -g typescript-fetch \
   -o ./clients/payments
 ```
@@ -205,7 +205,7 @@ Use specs with testing tools:
 forklaunch openapi export
 
 # Run contract tests with Dredd
-dredd .forklaunch/openapi/payments.json http://localhost:3000
+dredd .forklaunch/openapi/payments/openapi.json http://localhost:3000
 ```
 
 ## Customizing Specifications
@@ -248,10 +248,10 @@ export const createChargeRoute = forklaunch.post('/charges', {
 forklaunch openapi export
 
 # Validate with openapi-validator
-npx @ibm/openapi-validator .forklaunch/openapi/payments.json
+npx @ibm/openapi-validator .forklaunch/openapi/payments/openapi.json
 
 # Or with Swagger CLI
-npx swagger-cli validate .forklaunch/openapi/payments.json
+npx swagger-cli validate .forklaunch/openapi/payments/openapi.json
 ```
 
 ## Best Practices
