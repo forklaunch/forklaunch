@@ -40,6 +40,7 @@ impl CliCommand for DbCommand {
             .subcommand(self.rows.command())
             .subcommand(self.query.command())
             .subcommand(self.snapshot.command())
+            .subcommand(super::snapshot::RestoreCommand.command())
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
@@ -48,6 +49,7 @@ impl CliCommand for DbCommand {
             Some(("schema", m)) => self.schema.handler(m),
             Some(("rows", m)) => self.rows.handler(m),
             Some(("query", m)) => self.query.handler(m),
+            Some(("restore", m)) => super::snapshot::RestoreCommand.handler(m),
             Some(("snapshot", m)) => self.snapshot.handler(m),
             _ => unreachable!(),
         }
