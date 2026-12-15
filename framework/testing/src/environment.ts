@@ -7,6 +7,8 @@ export interface TestEnvConfig {
   redis?: StartedTestContainer;
   kafka?: StartedTestContainer;
   s3?: StartedTestContainer;
+  /** The bucket the S3 container was created with; `test-bucket` by default. */
+  s3Bucket?: string;
   hmacSecret?: string;
   /** Defaults to `http://localhost:3000/.well-known/jwks.json`. */
   jwksPublicKeyUrl?: string;
@@ -47,6 +49,7 @@ export function setupTestEnvironment(config: TestEnvConfig): void {
     redis,
     kafka,
     s3,
+    s3Bucket = 'test-bucket',
     hmacSecret = 'test-secret-key',
     jwksPublicKeyUrl = 'http://localhost:3000/.well-known/jwks.json',
     customVars = {}
@@ -83,11 +86,16 @@ export function setupTestEnvironment(config: TestEnvConfig): void {
   }
 
   if (s3) {
-    process.env.S3_ENDPOINT = `http://${s3.getHost()}:${s3.getMappedPort(9000)}`;
+    const s3Url = `http://${s3.getHost()}:${s3.getMappedPort(9000)}`;
+    // Generated apps read S3_URL. Without it their S3 client falls back to
+    // real AWS S3, with these MinIO credentials. S3_ENDPOINT stays for
+    // callers that read it.
+    process.env.S3_URL = s3Url;
+    process.env.S3_ENDPOINT = s3Url;
     process.env.S3_ACCESS_KEY_ID = 'minioadmin';
     process.env.S3_SECRET_ACCESS_KEY = 'minioadmin';
     process.env.S3_REGION = 'us-east-1';
-    process.env.S3_BUCKET = 'test-bucket';
+    process.env.S3_BUCKET = s3Bucket;
     process.env.S3_FORCE_PATH_STYLE = 'true'; // Required for MinIO
   }
 
