@@ -52,6 +52,14 @@ import { ExpressApplicationOptions } from './types/expressOptions.types';
  * app.listen(3000, () => console.log('Server running on port 3000'));
  * ```
  */
+/** Express announces itself with `X-Powered-By: Express` unless told not to;
+ * telling clients the server stack only helps an attacker pick an exploit. */
+function quietExpress() {
+  const app = express();
+  app.disable('x-powered-by');
+  return app;
+}
+
 export class Application<
   SV extends AnySchemaValidator,
   SessionSchema extends SessionObject<SV>
@@ -85,7 +93,7 @@ export class Application<
   ) {
     super(
       schemaValidator,
-      express(),
+      quietExpress(),
       // In OpenAPI export mode the app never serves requests — `listen` just
       // generates the spec and exits — so request body parsers are unnecessary.
       // Constructing them eagerly can hard-crash the export when runtime config

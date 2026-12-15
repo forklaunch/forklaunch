@@ -17,6 +17,17 @@ import {
 import { ParamsDictionary } from '../../types/contractDetails.types';
 import { sendValidationDiagnostic } from '../internal/validationDiagnostic';
 
+/** True when any string in the value, at any depth, contains U+0000. */
+function containsNul(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return value.includes('\u0000');
+  if (depth > 32 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value))
+    return value.some((item) => containsNul(item, depth + 1));
+  return Object.entries(value).some(
+    ([key, item]) => key.includes('\u0000') || containsNul(item, depth + 1)
+  );
+}
+
 /**
  * Pre-handler function to parse and validate input.
  *
@@ -78,6 +89,28 @@ export function parse<
     headers: req.headers,
     body: req.body
   };
+
+  // PostgreSQL text cannot hold a NUL character, so one reaching a query or an
+  // insert fails as a server error (a 500 on any search box or form). No text
+  // field in an API has a use for it: refuse it as a client error up front.
+  if (
+    collapsedOptions !== 'none' &&
+    (containsNul(request.params) ||
+      containsNul(request.query) ||
+      containsNul(request.body))
+  ) {
+    res.type('text/plain');
+    res.status(400);
+    if (hasSend(res)) {
+      const diagnostic = `Request: text values cannot contain a null character.\n\nCorrelation id: ${
+        req.context.correlationId ?? 'No correlation ID'
+      }`;
+      sendValidationDiagnostic(res, () => res.send(diagnostic));
+    } else {
+      next?.(new Error('Request is not sendable.'));
+    }
+    return;
+  }
 
   const schemaValidator = req.schemaValidator as SchemaValidator;
 
