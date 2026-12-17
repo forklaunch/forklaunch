@@ -50,11 +50,11 @@
   },
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
-    "@mikro-orm/core": "7.2.13"
+    "@mikro-orm/core": "7.2.14"
   },
   "devDependencies": {
     "depcheck": "^1.4.7",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "typedoc": "^0.28.20",
     "typescript": "^7.0.2"
   },
