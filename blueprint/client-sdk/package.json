@@ -19,7 +19,7 @@
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
     "@forklaunch/universal-sdk": "^1.4.2",
-    "better-auth": "^1.7.29"
+    "better-auth": "^1.7.30"
   },
   "devDependencies": {
     "@forklaunch/blueprint-billing-base": "workspace:^",
