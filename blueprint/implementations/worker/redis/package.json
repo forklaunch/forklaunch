@@ -75,11 +75,11 @@
   },
   "devDependencies": {
     "depcheck": "^1.4.7",
-    "eslint": "^10.16.0",
-    "prettier": "^3.10.2",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
     "typedoc": "^0.28.20",
-    "typescript": "^7.0.2",
-    "typescript-eslint": "^8.74.0"
+    "typescript": "^7.1.2",
+    "typescript-eslint": "^8.76.0"
   },
   "publishConfig": {
     "access": "public"
