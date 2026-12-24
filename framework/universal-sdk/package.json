@@ -49,14 +49,14 @@
     "ajv": "^8.20.0",
     "ajv-draft-04": "^1.0.0",
     "ajv-formats": "^3.0.1",
-    "qs": "^6.17.1"
+    "qs": "^6.17.2"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "fetch-mock": "^12.6.0",
-    "openapi3-ts": "^4.6.2",
-    "prettier": "^3.10.2",
+    "openapi3-ts": "^4.6.3",
+    "prettier": "^3.10.3",
     "tsup": "^9.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

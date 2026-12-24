@@ -42,21 +42,21 @@
     "test": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1184.0",
-    "@aws-sdk/client-sts": "^3.1184.0",
-    "@aws-sdk/lib-storage": "^3.1184.0",
-    "@aws-sdk/s3-presigned-post": "^3.1184.0",
-    "@aws-sdk/s3-request-presigner": "^3.1184.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/client-sts": "^3.1194.0",
+    "@aws-sdk/lib-storage": "^3.1194.0",
+    "@aws-sdk/s3-presigned-post": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@forklaunch/common": "workspace:^",
     "@forklaunch/core": "workspace:^"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "globals": "^17.15.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "ts-node": "^10.9.2",
     "tsup": "^9.0.0",
-    "typescript": "^7.0.2",
-    "typescript-eslint": "^8.74.0"
+    "typescript": "^7.1.2",
+    "typescript-eslint": "^8.76.0"
   }
 }
