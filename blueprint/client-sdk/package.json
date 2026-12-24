@@ -19,7 +19,7 @@
   "dependencies": {
     "@forklaunch/common": "^2.0.0",
     "@forklaunch/universal-sdk": "^1.4.2",
-    "better-auth": "^1.7.29"
+    "better-auth": "^1.7.31"
   },
   "devDependencies": {
     "@forklaunch/blueprint-billing-base": "workspace:^",
@@ -29,6 +29,6 @@
     "@forklaunch/blueprint-iam-better-auth": "workspace:^",
     "@forklaunch/blueprint-sample-worker": "workspace:^",
     "@forklaunch/core": "^4.8.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
