@@ -41,20 +41,20 @@
     "test": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "ioredis": "^6.1.1",
-    "jose": "6.2.19",
-    "testcontainers": "^12.2.2"
+    "ioredis": "^6.2.0",
+    "jose": "6.3.1",
+    "testcontainers": "^12.2.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@mikro-orm/core": "^7.2.13",
-    "@types/node": "^26.6.11",
+    "@mikro-orm/core": "^7.2.16",
+    "@types/node": "^26.6.12",
     "globals": "^17.15.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "ts-node": "^10.9.2",
     "tsup": "^9.0.0",
-    "typescript": "^7.0.2",
-    "typescript-eslint": "^8.74.0",
+    "typescript": "^7.1.2",
+    "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
