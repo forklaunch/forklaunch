@@ -1,5 +1,7 @@
 use std::io::Write;
 
+mod checks;
+
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgMatches, Command};
 use reqwest::Method;
@@ -51,6 +53,7 @@ impl CliCommand for ReadinessCommand {
         .subcommand(self.configure.command())
         .subcommand(self.run.command())
         .subcommand(self.reports.command())
+        .subcommand(checks::command())
     }
 
     fn handler(&self, matches: &ArgMatches) -> Result<()> {
@@ -59,6 +62,7 @@ impl CliCommand for ReadinessCommand {
             Some(("configure", m)) => self.configure.handler(m),
             Some(("run", m)) => self.run.handler(m),
             Some(("reports", m)) => self.reports.handler(m),
+            Some(("checks", m)) => checks::show(m),
             _ => self.show.handler(matches),
         }
     }
@@ -78,11 +82,14 @@ fn application_id(matches: &ArgMatches) -> Result<String> {
 }
 
 fn get_json(matches: &ArgMatches, suffix: &str) -> Result<serde_json::Value> {
-    let app_id = application_id(matches)?;
+    get_for_app(&application_id(matches)?, suffix)
+}
+
+fn get_for_app(app_id: &str, suffix: &str) -> Result<serde_json::Value> {
     let url = format!(
         "{}/applications/{}/readiness{}",
         get_platform_management_api_url(),
-        urlencoding::encode(&app_id),
+        urlencoding::encode(app_id),
         suffix
     );
     let response = http_client::get(&url).with_context(|| ERROR_FAILED_TO_SEND_REQUEST)?;

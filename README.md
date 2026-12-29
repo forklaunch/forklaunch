@@ -38,7 +38,7 @@ ForkLaunch gives you a middle path:
 - **Type-safe Express** — Express ergonomics with static typing via Zod or TypeBox
 - **CLI-generated architecture** — Services, workers, and libraries created and wired with a single command
 - **Infrastructure as code** — Auth, database, cache, storage, queues through ergonomic DI
-- **Auto-generated APIs and SDKs** — OpenAPI, AsyncAPI, and typed client SDKs from your route definitions
+- **Generated APIs and SDKs** — OpenAPI and typed client SDKs from your route definitions; AsyncAPI for WebSocket events (automatic in Rust, one `generateAsyncApi` call in TypeScript)
 - **Full observability** — OpenTelemetry metrics, logs, and traces out of the box
 - **Incremental adoption** — Drop into any existing Express app, no rewrite required
 

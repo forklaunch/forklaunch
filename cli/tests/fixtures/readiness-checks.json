@@ -1,0 +1,49 @@
+{
+  "schema": "readiness-checks/v1",
+  "applicationId": "my-app",
+  "cardId": "one",
+  "subject": "application",
+  "runId": "run1",
+  "runStatus": "completed",
+  "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "generatedAt": "2026-12-13T22:10:06.747Z",
+  "scorerVersion": "8",
+  "decision": "passed",
+  "counts": {
+    "pass": 1,
+    "fail": 0,
+    "review": 0,
+    "not-run": 0,
+    "not-applicable": 0
+  },
+  "issues": [],
+  "missing": [],
+  "rows": [
+    {
+      "id": "build",
+      "criterion": "compile",
+      "status": "pass",
+      "detail": "All packages built.",
+      "severity": "",
+      "sufficient": true,
+      "evidence": [
+        "build.log"
+      ],
+      "fix": "",
+      "requirements": [
+        {
+          "id": "compile",
+          "label": "Packages compile",
+          "rail": "quality",
+          "status": "pass",
+          "source": "exact-check",
+          "origin": "default",
+          "reason": "",
+          "proofRole": "",
+          "proofVerdict": "",
+          "partial": false
+        }
+      ]
+    }
+  ]
+}
