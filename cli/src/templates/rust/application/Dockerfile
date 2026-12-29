@@ -22,6 +22,7 @@ RUN cargo build --release --workspace --bins ${FORKLAUNCH_FIPS:+--features fips}
 COPY --from=builder /app/target/release /app/target/release
 # Deployed PostgreSQL URLs verify the server against the AWS RDS CA bundle.
 ADD --chmod=0644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/certs/rds-global-bundle.pem
+RUN chmod 0755 /app/certs
 
 ENV HOST=0.0.0.0
 ENV PROTOCOL=http
