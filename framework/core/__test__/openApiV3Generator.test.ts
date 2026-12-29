@@ -1,3 +1,4 @@
+import { ZodSchemaValidator } from '@forklaunch/validator/zod';
 import {
   literal,
   mockSchemaValidator,
@@ -69,8 +70,19 @@ describe('openApiV3Generator tests', () => {
                 required: true,
                 schema: { type: 'string' }
               },
-              { name: 'test', in: 'header', schema: { type: 'string' } },
-              { name: 'test', in: 'query', schema: { type: 'string' } }
+              // The mock schema rejects a missing value, so both are required.
+              {
+                name: 'test',
+                in: 'header',
+                required: true,
+                schema: { type: 'string' }
+              },
+              {
+                name: 'test',
+                in: 'query',
+                required: true,
+                schema: { type: 'string' }
+              }
             ],
             responses: {
               '200': {
@@ -221,5 +233,52 @@ describe('openApiV3Generator tests', () => {
     expect(op('/svc')['x-forklaunch-access']).toBe('internal');
     expect(op('/legacy')['x-forklaunch-access']).toBe('protected');
     expect(op('/legacy-hmac')['x-forklaunch-access']).toBe('internal');
+  });
+  test('marks required query values and headers', () => {
+    const zod = new ZodSchemaValidator();
+    const spec = generateOpenApiSpecs(zod, ['http://x'], ['x'], {
+      basePath: '/api',
+      routes: [
+        {
+          basePath: '/jobs',
+          path: '/failed',
+          method: 'get',
+          contractDetails: {
+            name: 'failed',
+            summary: 'failed',
+            access: 'public',
+            query: {
+              organizationId: zod.string,
+              limit: zod.optional(zod.number)
+            },
+            requestHeaders: {
+              'idempotency-key': zod.string,
+              'x-trace': zod.optional(zod.string)
+            },
+            responses: { 200: zod.string }
+          }
+        }
+      ],
+      routers: [],
+      _fetchMap: {},
+      sdk: {},
+      sdkPaths: {}
+    } as never)[OPENAPI_DEFAULT_VERSION];
+
+    const parameters = (
+      spec.paths as Record<
+        string,
+        Record<string, { parameters: { name: string; required?: boolean }[] }>
+      >
+    )[Object.keys(spec.paths as object)[0]].get.parameters;
+    const required = Object.fromEntries(
+      parameters.map((p) => [p.name, p.required === true])
+    );
+    expect(required).toEqual({
+      organizationId: true,
+      limit: false,
+      'idempotency-key': true,
+      'x-trace': false
+    });
   });
 });

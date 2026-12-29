@@ -289,11 +289,23 @@ function generateOperationObject<SV extends AnySchemaValidator>(
     };
   }
 
+  // A header or query value is required when its schema rejects a missing
+  // value. Without the flag, clients and test generators cannot tell an
+  // optional filter from one the server will refuse to run without.
+  const required = (schema: unknown) => {
+    try {
+      return !typedSchemaValidator.validate(schema, undefined);
+    } catch {
+      return true;
+    }
+  };
+
   if (requestHeaders) {
     for (const key in requestHeaders) {
       operationObject.parameters?.push({
         name: key,
         in: 'header',
+        ...(required(requestHeaders[key]) ? { required: true } : {}),
         schema: typedSchemaValidator.openapi(requestHeaders[key])
       });
     }
@@ -304,6 +316,7 @@ function generateOperationObject<SV extends AnySchemaValidator>(
       operationObject.parameters?.push({
         name: key,
         in: 'query',
+        ...(required(query[key]) ? { required: true } : {}),
         schema: typedSchemaValidator.openapi(query[key])
       });
     }
