@@ -95,6 +95,15 @@ export type DatabaseConfig =
 /**
  * Manages test containers (PostgreSQL, MySQL, MongoDB, Redis, etc.) for E2E testing
  */
+/**
+ * MinIO no longer publishes community images (`minio/minio` cannot be
+ * pulled). This is the image generated docker-compose files use, pinned to
+ * the same digest; keep it in step with `MINIO_IMAGE` in
+ * `cli/src/core/docker.rs`. It ships both `minio` and `mc`.
+ */
+export const MINIO_IMAGE =
+  'cgr.dev/chainguard/minio@sha256:32c504bea4574d8f29d719b37bc0dad920ecf3e22b81dc5cea0bb105af2ce10f';
+
 export class TestContainerManager {
   private containers: StartedTestContainer[] = [];
 
@@ -355,7 +364,7 @@ export class TestContainerManager {
       region = 'us-east-1'
     } = config;
 
-    const container = await new GenericContainer('minio/minio:latest')
+    const container = await new GenericContainer(MINIO_IMAGE)
       .withExposedPorts(9000, 9001)
       .withEnvironment({
         MINIO_ROOT_USER: rootUser,
@@ -363,10 +372,9 @@ export class TestContainerManager {
         MINIO_REGION: region
       })
       .withCommand(['server', '/data', '--console-address', ':9001'])
+      .withWaitStrategy(Wait.forHttp('/minio/health/ready', 9000))
+      .withStartupTimeout(STARTUP_TIMEOUT_MS)
       .start();
-
-    // Wait for MinIO to be ready
-    await new Promise((resolve) => setTimeout(resolve, 2000));
 
     // Create default bucket if specified
     if (defaultBucket) {
@@ -381,7 +389,15 @@ export class TestContainerManager {
           rootUser,
           rootPassword
         ]);
-        await container.exec(['mc', 'mb', `local/${defaultBucket}`]);
+        const made = await container.exec([
+          'mc',
+          'mb',
+          '--ignore-existing',
+          `local/${defaultBucket}`
+        ]);
+        if (made.exitCode !== 0) {
+          throw new Error(made.output);
+        }
       } catch (error) {
         // Bucket creation might fail, but container is still usable
         console.warn('Could not create default bucket:', error);
