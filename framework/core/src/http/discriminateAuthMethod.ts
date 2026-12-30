@@ -1,5 +1,5 @@
 import { AnySchemaValidator } from '@forklaunch/validator';
-import { JWK, JWTPayload, jwtVerify } from 'jose';
+import { decodeProtectedHeader, JWK, JWTPayload, jwtVerify } from 'jose';
 import { ParsedQs } from 'qs';
 import { createHmacToken } from './createHmacToken';
 import {
@@ -33,20 +33,112 @@ const DEFAULT_TTL = process.env.JWKS_TTL
   ? parseInt(process.env.JWKS_TTL)
   : 60 * 1000 * 5;
 
-const cachedJwks = {
-  value: null as JWK[] | null,
-  lastUpdated: null as Date | null,
-  ttl: DEFAULT_TTL
+/**
+ * Shortest time between two fetches of one JWKS URL while keys are cached. It
+ * bounds how often anyone can make a service call its identity provider by
+ * sending tokens signed with unknown keys.
+ */
+const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000;
+
+/** A fetch every request waits for must not hang. */
+const JWKS_FETCH_TIMEOUT_MS = 5 * 1000;
+
+/**
+ * How long cached keys stay usable while the endpoint keeps failing. Without a
+ * limit, a key the provider withdrew would be trusted for as long as the
+ * endpoint is down.
+ */
+const JWKS_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+
+type JwksCacheEntry = {
+  keys: JWK[] | null;
+  /** When `keys` was last fetched successfully. */
+  fetchedAt: number;
+  /** When a fetch was last started, successful or not. */
+  attemptedAt: number;
+  ttl: number;
+  /** The fetch in progress, shared by every caller that needs one. */
+  inFlight: Promise<JWK[]> | null;
 };
+
+/** One entry per URL, so two identity providers never share keys. */
+const jwksCache = new Map<string, JwksCacheEntry>();
+
+function jwksCacheEntry(jwksPublicKeyUrl: string): JwksCacheEntry {
+  let entry = jwksCache.get(jwksPublicKeyUrl);
+  if (!entry) {
+    entry = {
+      keys: null,
+      fetchedAt: 0,
+      attemptedAt: 0,
+      ttl: DEFAULT_TTL,
+      inFlight: null
+    };
+    jwksCache.set(jwksPublicKeyUrl, entry);
+  }
+  return entry;
+}
+
+async function fetchJwks(
+  jwksPublicKeyUrl: string
+): Promise<{ keys: JWK[]; ttl: number }> {
+  const response = await fetch(jwksPublicKeyUrl, {
+    signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS)
+  });
+  if (!response.ok) {
+    throw new Error(`JWKS endpoint answered with status ${response.status}`);
+  }
+  const body = (await response.json()) as { keys?: unknown } | null;
+  if (!Array.isArray(body?.keys) || body.keys.length === 0) {
+    throw new Error('JWKS endpoint returned no keys');
+  }
+  const maxAge = /max-age=(\d+)/i.exec(
+    response.headers.get('cache-control') ?? ''
+  )?.[1];
+  return {
+    keys: body.keys as JWK[],
+    ttl: maxAge === undefined ? DEFAULT_TTL : parseInt(maxAge) * 1000
+  };
+}
+
+/** Fetches the keys, replacing the cached ones only on success. */
+function refreshJwks(
+  jwksPublicKeyUrl: string,
+  entry: JwksCacheEntry
+): Promise<JWK[]> {
+  entry.inFlight ??= (async () => {
+    entry.attemptedAt = Date.now();
+    try {
+      const { keys, ttl } = await fetchJwks(jwksPublicKeyUrl);
+      entry.keys = keys;
+      entry.ttl = ttl;
+      entry.fetchedAt = Date.now();
+      return keys;
+    } catch (error) {
+      if (entry.keys && Date.now() - entry.fetchedAt < JWKS_MAX_STALE_MS) {
+        return entry.keys;
+      }
+      entry.keys = null;
+      throw error;
+    } finally {
+      entry.inFlight = null;
+    }
+  })();
+  return entry.inFlight;
+}
+
+function jwksCoolingDown(entry: JwksCacheEntry): boolean {
+  return Date.now() - entry.attemptedAt < JWKS_REFRESH_COOLDOWN_MS;
+}
 
 /**
  * Retrieves and caches the JSON Web Key Set (JWKS) from a given public key URL.
  *
- * This function fetches the JWKS from the specified URL and caches the result in memory
- * to avoid unnecessary network requests. The cache is considered valid for a duration
- * specified by the `cache-control` header in the JWKS HTTP response (in seconds), or
- * falls back to a default TTL if the header is not present. If the cache is still valid,
- * the cached keys are returned immediately.
+ * Keys are cached per URL for the `max-age` of the response's `cache-control`
+ * header, or a default TTL without one, and never refetched more than once per
+ * cooldown. Concurrent callers share one fetch. A failed fetch (error status,
+ * timeout, or a body without keys) never replaces cached keys: they stay in use
+ * for up to a day while the endpoint recovers.
  *
  * @param {string} jwksPublicKeyUrl - The URL to fetch the JWKS from.
  * @returns {Promise<JWK[]>} A promise that resolves to an array of JWK objects.
@@ -56,33 +148,42 @@ const cachedJwks = {
  * // Use jwks for JWT verification, etc.
  */
 export async function getCachedJwks(jwksPublicKeyUrl: string): Promise<JWK[]> {
+  const entry = jwksCacheEntry(jwksPublicKeyUrl);
   if (
-    cachedJwks.value &&
-    cachedJwks.lastUpdated &&
-    Date.now() - cachedJwks.lastUpdated.getTime() < cachedJwks.ttl
+    entry.keys &&
+    (Date.now() - entry.fetchedAt < entry.ttl || jwksCoolingDown(entry))
   ) {
-    return cachedJwks.value;
-  } else {
-    const jwksResponse = await fetch(jwksPublicKeyUrl);
-    const text = await jwksResponse.text();
-    if (!text) {
-      if (cachedJwks.value) {
-        return cachedJwks.value;
-      }
-      throw new Error(
-        `JWKS endpoint returned empty response (status ${jwksResponse.status})`
-      );
-    }
-    const jwks = (JSON.parse(text) as { keys: JWK[] }).keys;
-    cachedJwks.value = jwks;
-    cachedJwks.lastUpdated = new Date();
-    cachedJwks.ttl =
-      parseInt(
-        jwksResponse.headers.get('cache-control')?.split('=')[1] ??
-          `${DEFAULT_TTL / 1000}`
-      ) * 1000;
-    return jwks;
+    return entry.keys;
   }
+  return refreshJwks(jwksPublicKeyUrl, entry);
+}
+
+/**
+ * The keys to retry a refused token with, or null when a retry cannot help.
+ *
+ * Only a token whose `kid` names none of the keys it was checked against can
+ * have been signed with a newer key. An expired or altered token names a known
+ * key and never causes a fetch.
+ */
+async function getRotatedJwks(
+  jwksPublicKeyUrl: string,
+  token: string,
+  checkedKeys: JWK[]
+): Promise<JWK[] | null> {
+  let kid: string | undefined;
+  try {
+    kid = decodeProtectedHeader(token).kid;
+  } catch {
+    return null;
+  }
+  if (kid !== undefined && checkedKeys.some((key) => key.kid === kid)) {
+    return null;
+  }
+  const entry = jwksCacheEntry(jwksPublicKeyUrl);
+  if (entry.inFlight || !jwksCoolingDown(entry)) {
+    await refreshJwks(jwksPublicKeyUrl, entry);
+  }
+  return entry.keys && entry.keys !== checkedKeys ? entry.keys : null;
 }
 
 /**
@@ -220,14 +321,14 @@ export async function discriminateAuthMethod<
       } else if ('jwksPublicKey' in jwt) {
         jwks = [jwt.jwksPublicKey];
       }
-      verificationFunction = async (token) => {
+      const verifyWith = async (token: string, keys: JWK[]) => {
         // Keep the last failure so the middleware can log WHY (expired vs
         // bad signature) instead of a bare "invalid token". The caller's
         // catch maps any throw to the same 403 as an undefined return.
         let lastError: unknown;
         // In FIPS mode an Ed25519 key cannot be loaded at all; skip it
         // rather than fail on it (see publicKeyUsable).
-        for (const key of jwks.filter((jwk) => publicKeyUsable(jwk))) {
+        for (const key of keys.filter((jwk) => publicKeyUsable(jwk))) {
           try {
             // Pinned per key to asymmetric algorithms only, so a token
             // cannot pick `none` or an HMAC algorithm keyed on public
@@ -239,13 +340,23 @@ export async function discriminateAuthMethod<
             return payload;
           } catch (error) {
             lastError = error;
-            cachedJwks.value = null;
-            cachedJwks.lastUpdated = null;
-            cachedJwks.ttl = DEFAULT_TTL;
-            continue;
           }
         }
         if (lastError !== undefined) throw lastError;
+      };
+      verificationFunction = async (token) => {
+        try {
+          return await verifyWith(token, jwks);
+        } catch (error) {
+          // A refused token never discards the cached keys: anyone can send
+          // one, and real tokens still need those keys.
+          const rotated =
+            'jwksPublicKeyUrl' in jwt
+              ? await getRotatedJwks(jwt.jwksPublicKeyUrl, token, jwks)
+              : null;
+          if (!rotated) throw error;
+          return verifyWith(token, rotated);
+        }
       };
     }
     authMethod = {
