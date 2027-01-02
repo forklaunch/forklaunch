@@ -71,7 +71,6 @@ tempfile = "3.27.0"
 dirs = "7.0.0"
 colored = "3.1.1"
 derive_more = { version = "2.1.1", features = ["from"] }
-tungstenite = { version = "0.30", features = ["native-tls"] }
 urlencoding = "2.1"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 ignore = "0.4"
